@@ -91,6 +91,7 @@ export interface RelayInput {
     task_cards?: import('./task-graphs.js').TaskCardRef[];
   };
 }
+export * from './handoff.js';
 export interface RuntimeEvent {
   /** Model-context placement, not another execution of the original event. */
   surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number };
@@ -111,11 +112,15 @@ export type DeliveryState = 'prepared' | 'sending' | 'completing' | 'confirmed' 
 export interface MessageApprovalContext {
   target: string;
   sender: { type: 'agent'; agent_id: string };
-  recipient: { kind: 'owner' | 'user' | 'agent' | 'group' | 'unknown' };
+  recipient: {
+    kind: 'owner' | 'user' | 'agent' | 'group' | 'unknown';
+    name?: string;
+    includes_owner?: boolean;
+  };
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, pickDefaultLevel as pickDefaultReasoningLevel, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
 export { DESKTOP_SHELL_PROTOCOL, headlessUnixPlatforms, isHeadlessUnixPlatform, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
@@ -130,6 +135,7 @@ export { TRAJECTORY_VERSION, TRAJECTORY_MAX_BYTES, type TrajectoryRun, type Traj
 /** Native attempts grouped into one product reply and its model notices. */
 export interface ModelRunProjection {
   id: string; sessionId: string; turn: number; state: 'running' | 'switching' | 'completed'; terminal?: unknown; switched?: string;
+  effortReset?: { from: string; to?: string };
   attempts: { turn: number; route: { provider: string; model: string }; error?: { message: string; code: string } }[];
 }
 
@@ -216,6 +222,7 @@ export * from './work-events.js';
 export * from './work-progress.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
+export * from './permission-presentation.js';
 export * from './default-emojis.js';
 export * from './attachment-media.js';
 export * from './chat-codec.js';
@@ -226,5 +233,12 @@ export { intelligentUICatalog, interactiveTools } from './intelligent-ui-catalog
 export { definitionsForRole, effectiveFeatures, normalizeLegacyScheduleTools } from './capabilities.js';
 export {normalizeKnowledge, DEFAULT_DREAMING_SCHEDULE, type KnowledgeConfiguration} from './knowledge.js';
 export {normalizeSkillDenylist, normalizeSkillDenylistName} from './configuration.js';
+export {
+  isAbsoluteWorkspacePath,
+  isPosixAbsoluteWorkspacePath,
+  isWindowsAbsoluteWorkspacePath,
+  workspacePathPlatformForRuntime,
+  type WorkspacePathPlatform,
+} from './workspace-path.js';
 
 export type * from './memory-evaluation.js';

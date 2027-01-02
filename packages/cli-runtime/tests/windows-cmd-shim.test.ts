@@ -9,6 +9,7 @@ import {
   resetWindowsCmdShimCacheForTests,
   resolveWindowsCmdShim,
 } from '../src/drivers/windows-cmd-shim.js';
+import { formatWindowsCommandLine } from '../src/drivers/windows-job-runner.js';
 
 const MODERN_NPM_SHIM = [
   '@ECHO off',
@@ -170,7 +171,7 @@ describe('windows-cmd-shim strict whitelist unwrapping', () => {
     ).toThrow(/Invalid Windows worker argument/);
   });
 
-  it('passes windowsVerbatimArguments=false from CliProcess when spawning an unwrapped Windows .cmd shim', async () => {
+  it('passes windowsVerbatimArguments=false from CliProcess for unwrapped Windows .cmd shims both directly and via WindowsJobRunner', async () => {
     const dir = makeTempDir();
     const binDir = join(dir, 'Alice Smith', 'npm');
     const scriptDir = join(binDir, 'node_modules', '@acme', 'cli', 'bin');
@@ -178,9 +179,11 @@ describe('windows-cmd-shim strict whitelist unwrapping', () => {
     const shimPath = join(binDir, 'claude.cmd');
     const scriptPath = join(scriptDir, 'cli.js');
     const nodePath = join(binDir, 'node.exe');
+    const fakeRunner = join(dir, 'WindowsJobRunner.exe');
     writeFileSync(shimPath, MODERN_NPM_SHIM);
     writeFileSync(scriptPath, '');
     writeFileSync(nodePath, '');
+    writeFileSync(fakeRunner, 'MZ');
 
     const spawnMock = vi.fn(() => {
       const child = Object.assign(new EventEmitter(), {
@@ -194,24 +197,57 @@ describe('windows-cmd-shim strict whitelist unwrapping', () => {
       return child;
     });
 
+    const shimArgs = ['--tools', '', '--json', '{"a":1}'];
     vi.doMock('node:child_process', () => ({ spawn: spawnMock }));
     const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     try {
       const { CliProcess } = await import('../src/drivers/cli-process.js');
-      const proc = new CliProcess(shimPath, ['--tools', '', '--json', '{"a":1}'], dir);
-      await proc.close();
+      // 1. Direct unwrapped spawn when WindowsJobRunner is disabled.
+      const directProc = new CliProcess(shimPath, shimArgs, dir, {
+        env: { NANO_DISABLE_WINDOWS_JOB_RUNNER: '1' },
+      });
+      await directProc.close();
+
+      // 2. Wrapped spawn when WindowsJobRunner is active: runner receives the unwrapped node.exe spec.
+      const wrappedProc = new CliProcess(shimPath, shimArgs, dir, {
+        env: {
+          NANO_DISABLE_WINDOWS_JOB_RUNNER: '0',
+          NANO_WINDOWS_JOB_RUNNER_PATH: fakeRunner,
+        },
+      });
+      await wrappedProc.close();
     } finally {
       Object.defineProperty(process, 'platform', platformDesc);
       vi.doUnmock('node:child_process');
     }
 
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-    const [cmd, args, opts] = spawnMock.mock.calls[0] as unknown as [string, string[], Record<string, unknown>];
-    expect(cmd).toBe(nodePath);
-    expect(args).toEqual([scriptPath, '--tools', '', '--json', '{"a":1}']);
-    expect(opts.windowsVerbatimArguments).toBe(false);
-    expect(opts.shell).toBe(false);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    const [directCmd, directArgs, directOpts] = spawnMock.mock.calls[0] as unknown as [
+      string,
+      string[],
+      Record<string, unknown>,
+    ];
+    expect(directCmd).toBe(nodePath);
+    expect(directArgs).toEqual([scriptPath, ...shimArgs]);
+    expect(directOpts.windowsVerbatimArguments).toBe(false);
+    expect(directOpts.shell).toBe(false);
+
+    const [wrappedCmd, wrappedArgs, wrappedOpts] = spawnMock.mock.calls[1] as unknown as [
+      string,
+      string[],
+      Record<string, unknown>,
+    ];
+    expect(wrappedCmd).toBe(fakeRunner);
+    expect(wrappedArgs).toEqual(['--spec-env', 'NANO_JOB_RUNNER_SPEC']);
+    expect(wrappedOpts.windowsVerbatimArguments).toBe(false);
+    expect(wrappedOpts.shell).toBe(false);
+    const runnerEnv = wrappedOpts.env as Record<string, string>;
+    expect(JSON.parse(runnerEnv.NANO_JOB_RUNNER_SPEC!)).toEqual({
+      application: nodePath,
+      commandLine: formatWindowsCommandLine(nodePath, [scriptPath, ...shimArgs], false),
+      parentPid: process.pid,
+    });
   });
 
   it('deduplicates mixed-case NODE_PATH overrides, honors case-insensitive env keys, and invalidates caches cleanly', async () => {

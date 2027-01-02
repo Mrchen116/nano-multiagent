@@ -161,7 +161,7 @@ it('keeps the approval identity inside a resolution independently of transport r
   notify('approval.request',{sessionId:binding.sessionId,requestId:'original-permission',toolName:'bash',callId:'tool'});
   await expect.poll(()=>frames.some(p=>p.kind==='permission_request')).toBe(true);
   notify('approval.resolved',{sessionId:binding.sessionId,requestId:'original-permission',outcome:'timed-out'});
-  await expect.poll(()=>frames.find(p=>p.kind==='permission_resolved')).toMatchObject({permission_request:{request_id:'original-permission'},decision:'timed-out'});
+  await expect.poll(()=>frames.find(p=>p.kind==='permission_resolved')).toMatchObject({permission_request:{request_id:'original-permission'},decision:'timed_out'});
  }finally{await product.stop();store.close();}
 });
 

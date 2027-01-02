@@ -65,22 +65,8 @@ export async function atomicPrivate(path: string, value: unknown) {
   await renameWithRetry(temporary, path);
   await syncDirectoryIfSupported(dirname(path));
 }
-export async function processBirth(pid: number): Promise<string | undefined> {
-  if (process.platform === "win32")
-    return await windowsHost("birth", {pid:String(pid)}) || undefined;
-  try {
-    const { stdout } = await exec("/bin/ps", [
-      "-p",
-      String(pid),
-      "-o",
-      "stat=,lstart=",
-    ]);
-    const match = stdout.trim().match(/^(\S+)\s+(.+)$/);
-    return match && !match[1]!.includes("Z") ? match[2] : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { processBirth } from "./process-identity.js";
+import { processBirth, groupCommand } from "./process-identity.js";
 export async function gatewayState(
   config: string,
 ): Promise<GatewayState | undefined> {
@@ -710,6 +696,162 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
 const STARTUP_LOG_AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
 const MAX_STARTUP_FAILURE_LOG_BYTES = 256 * 1024;
 
+export interface GatewayLogBaseline {
+  size: bigint;
+  dev: bigint;
+  ino: bigint;
+  birthtimeNs: bigint;
+}
+
+export interface GatewayLogProgress {
+  rotated: boolean;
+  hasNewOutput: boolean;
+  readOffset: number;
+}
+
+/** Capture file identity and byte length for `gateway.log` before launching the Gateway.
+ *
+ * Args:
+ *   logPath: Path to `gateway.log`.
+ *
+ * Returns:
+ *   File stat baseline (`size`, `dev`, `ino`, `birthtimeNs`), or `null` when the file does not exist.
+ */
+export async function captureGatewayLogBaseline(
+  logPath: string,
+): Promise<GatewayLogBaseline | null> {
+  try {
+    const info = await stat(logPath, { bigint: true });
+    return {
+      size: info.size,
+      dev: info.dev,
+      ino: info.ino,
+      birthtimeNs: info.birthtimeNs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Detect `gateway.log` rotation or replacement since `before` and compute where current-launch output starts.
+ *
+ * Args:
+ *   before: File baseline captured before spawning the Gateway (`null` if no log existed yet).
+ *   current: Latest file baseline (`null` if `gateway.log` does not currently exist).
+ *
+ * Returns:
+ *   Rotation status, whether new bytes have been written in this launch, and the byte offset to read from.
+ */
+export function inspectGatewayLogProgress(
+  before: GatewayLogBaseline | null,
+  current: GatewayLogBaseline | null,
+): GatewayLogProgress {
+  if (!current) {
+    return {
+      rotated: false,
+      hasNewOutput: false,
+      readOffset: before ? Number(before.size) : 0,
+    };
+  }
+  const rotated =
+    before !== null &&
+    (current.size < before.size ||
+      current.ino !== before.ino ||
+      current.dev !== before.dev ||
+      current.birthtimeNs !== before.birthtimeNs);
+  const hasNewOutput = rotated
+    ? current.size > 0n
+    : current.size > (before?.size ?? 0n);
+  const readOffset = rotated ? 0 : Number(before?.size ?? 0n);
+  return { rotated, hasNewOutput, readOffset };
+}
+
+/** Poll for a launched Gateway to become ready, failing fast on startup crashes even after log rotation.
+ *
+ * Args:
+ *   options: Startup wait configuration including resolved config path, log baseline, timing, and optional child exit probe.
+ *
+ * Returns:
+ *   Verified `GatewayState` once the Gateway publishes ownership (and readiness unless `acceptUnready` is set).
+ */
+export async function waitForGatewayStartup(options: {
+  configPath: string;
+  logPath: string;
+  logBaseline: GatewayLogBaseline | null;
+  startupSeconds: number;
+  pollSeconds: number;
+  acceptUnready?: boolean;
+  hasExited?: () => boolean;
+}): Promise<GatewayState> {
+  const {
+    configPath,
+    logPath,
+    logBaseline,
+    startupSeconds,
+    pollSeconds,
+    acceptUnready = false,
+    hasExited,
+  } = options;
+  const extractLogFailure = async () => {
+    const progress = inspectGatewayLogProgress(
+      logBaseline,
+      await captureGatewayLogBaseline(logPath),
+    );
+    if (!progress.hasNewOutput) return undefined;
+    return readRecentGatewayLogFailure(logPath, progress.readOffset);
+  };
+  const deadline = Date.now() + startupSeconds * 1000;
+  const runtimeLockPath = join(dirname(configPath), ".gateway-runtime.lock");
+  while (Date.now() < deadline) {
+    checkDesktopStart();
+    const state = await gatewayState(configPath);
+    if (state && (state.ready || acceptUnready) && (await ownedState(configPath, state))) {
+      return state;
+    }
+    if (hasExited?.()) {
+      await delay(50);
+      const finalState = await gatewayState(configPath);
+      if (finalState?.ready && (await ownedState(configPath, finalState))) {
+        return finalState;
+      }
+      const detail = await extractLogFailure();
+      throw new Error(
+        `Gateway exited before becoming ready${detail ? `: ${detail}` : ""}; inspect ${logPath}`,
+      );
+    }
+    if (!hasExited) {
+      const progress = inspectGatewayLogProgress(
+        logBaseline,
+        await captureGatewayLogBaseline(logPath),
+      );
+      if (progress.hasNewOutput && !(await ownedState(configPath))) {
+        const locked = await lockfile
+          .check(configPath, { realpath: false, lockfilePath: runtimeLockPath })
+          .catch(() => false);
+        if (!locked) {
+          await delay(250);
+          const stillUnlocked = !(await lockfile
+            .check(configPath, { realpath: false, lockfilePath: runtimeLockPath })
+            .catch(() => false));
+          if (stillUnlocked && !(await ownedState(configPath))) {
+            const detail = await extractLogFailure();
+            if (detail && /(Error|Exception|Invalid|Cannot find|ERR_)/i.test(detail)) {
+              throw new Error(
+                `Gateway exited before becoming ready: ${detail}; inspect ${logPath}`,
+              );
+            }
+          }
+        }
+      }
+    }
+    await delay(exitFile ? Math.min(100, pollSeconds * 1000) : pollSeconds * 1000);
+  }
+  const detail = await extractLogFailure();
+  throw new Error(
+    `Gateway startup timed out${detail ? `: ${detail}` : ""}; inspect ${logPath}`,
+  );
+}
+
 /** Read and redact the first startup failure line appended at or after `logStartByteOffset`.
  *
  * Args:
@@ -778,7 +920,7 @@ export async function stopForDesktopExit(configPath: string, deadline: number) {
   if (!state) return;
   // Only our detached foreground CLI owns this group. A stale Desktop pointer
   // alone must never authorize killing a manually launched node or its shell.
-  const {stdout} = await exec("/bin/ps", ["-ww", "-p", String(state.pid), "-o", "pgid=,command="]);
+  const stdout = await groupCommand(state.pid);
   const match = stdout.trim().match(/^(\d+)\s+(.+)$/);
   const command = `${state.node_exec} ${state.entry} --foreground --config ${path}`;
   if (!match || Number(match[1]) !== state.pid || !state.entry || !state.node_exec ||
@@ -894,8 +1036,22 @@ export async function manageGateway(
         (await processBirth(state.pid)) === state.process_start
       )
         await delay(poll * 1000);
-      if ((await processBirth(state.pid)) === state.process_start)
-        process.kill(state.pid, "SIGKILL");
+      if ((await processBirth(state.pid)) === state.process_start) {
+        const { terminateRuntimeTree } = await import("@nano/cli-runtime");
+        try {
+          await terminateRuntimeTree(state.pid);
+        } catch {
+          // Fall through to single-process SIGKILL so non-PGID-leader gateways never stay SIGSTOPped.
+        } finally {
+          if ((await processBirth(state.pid)) === state.process_start) {
+            try {
+              process.kill(state.pid, "SIGKILL");
+            } catch {
+              // Process already exited.
+            }
+          }
+        }
+      }
       for (
         let i = 0;
         i < 50 && (await processBirth(state.pid)) === state.process_start;
@@ -925,62 +1081,20 @@ export async function manageGateway(
       }
     }
     const log = join(dirname(path), "gateway.log");
-    const logStartSize = await stat(log).then(
-      (s) => s.size,
-      () => 0,
-    );
+    const logBaseline = await captureGatewayLogBaseline(log);
     await rm(statePath(path), { force: true });
-    const extractLogFailure = () => readRecentGatewayLogFailure(log, logStartSize);
     // Desktop binding can acknowledge its verified process while IM observes the first heartbeat.
     // CLI starts, updates and configuration restarts still require a ready runtime.
-    const waitForStartup = async (hasExited?: () => boolean) => {
-      const deadline = Date.now() + startup * 1000;
-      const runtimeLockPath = join(dirname(path), ".gateway-runtime.lock");
-      while (Date.now() < deadline) {
-        checkDesktopStart();
-        const state = await gatewayState(path);
-        if (state && (state.ready || action === "ensure-started") && await ownedState(path, state)) return state;
-        if (hasExited?.()) {
-          await delay(50);
-          const finalState = await gatewayState(path);
-          if (finalState?.ready && await ownedState(path, finalState)) return finalState;
-          const detail = await extractLogFailure();
-          throw new Error(
-            `Gateway exited before becoming ready${detail ? `: ${detail}` : ""}; inspect ${log}`,
-          );
-        }
-        if (!hasExited) {
-          const currentSize = await stat(log).then(
-            (s) => s.size,
-            () => 0,
-          );
-          if (currentSize > logStartSize && !(await ownedState(path))) {
-            const locked = await lockfile
-              .check(path, { realpath: false, lockfilePath: runtimeLockPath })
-              .catch(() => false);
-            if (!locked) {
-              await delay(250);
-              const stillUnlocked = !(await lockfile
-                .check(path, { realpath: false, lockfilePath: runtimeLockPath })
-                .catch(() => false));
-              if (stillUnlocked && !(await ownedState(path))) {
-                const detail = await extractLogFailure();
-                if (detail && /(Error|Exception|Invalid|Cannot find|ERR_)/i.test(detail)) {
-                  throw new Error(
-                    `Gateway exited before becoming ready: ${detail}; inspect ${log}`,
-                  );
-                }
-              }
-            }
-          }
-        }
-        await delay(exitFile ? Math.min(100, poll * 1000) : poll * 1000);
-      }
-      const detail = await extractLogFailure();
-      throw new Error(
-        `Gateway startup timed out${detail ? `: ${detail}` : ""}; inspect ${log}`,
-      );
-    };
+    const waitForStartup = (hasExited?: () => boolean) =>
+      waitForGatewayStartup({
+        configPath: path,
+        logPath: log,
+        logBaseline,
+        startupSeconds: startup,
+        pollSeconds: poll,
+        acceptUnready: action === "ensure-started",
+        hasExited,
+      });
     const background = async () => {
       let childExited = false;
       const fd = await open(log, "a", 0o600);

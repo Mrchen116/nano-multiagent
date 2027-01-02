@@ -29,8 +29,18 @@ jobs:
       frontend: ${{ steps.scope.outputs.frontend }}
       desktop: ${{ steps.scope.outputs.desktop }}
       mac15: ${{ steps.mac.outputs.mac15 }}
-      mac26: ${{ steps.mac.outputs.mac26 }}
-      mini_safe: ${{ steps.mac.outputs.mini_safe }}
+      mac_reused: ${{ steps.scope.outputs.mac_reused }}
+      mac26: ${{ steps.scope.outputs.mac26 || steps.mac.outputs.mac26 }}
+      tooling: ${{ steps.scope.outputs.tooling }}
+      smoke: ${{ steps.scope.outputs.smoke }}
+      shards: ${{ steps.scope.outputs.shards }}
+      mini_candidate: >-
+        ${{ github.event_name == 'pull_request' && vars.MINI_CANDIDATE_ENABLED == 'true' &&
+        steps.scope.outputs.package_mac == 'true' && steps.mac.outputs.mini_safe == 'true' &&
+        github.base_ref == 'develop' && github.repository_id == '1157761512' &&
+        github.actor_id == '45305047' && github.triggering_actor == 'Mrchen116' &&
+        github.event.pull_request.head.repo.id == 1157761512 && github.event.pull_request.user.id == 45305047 }}
+      mini_safe: ${{ steps.scope.outputs.mini_safe || steps.mac.outputs.mini_safe }}
       package_mac: ${{ steps.scope.outputs.package_mac }}
       package_win: ${{ steps.scope.outputs.package_win }}
       package_node: ${{ steps.scope.outputs.package_node }}
@@ -41,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Resolve immutable PR change manifest
+      - name: Resolve immutable PR change manifest ${{ github.sha }}
         id: pr_manifest
         if: github.event_name == 'pull_request'
         env:
@@ -77,22 +87,15 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
           DEVELOP_BASE: ${{ steps.green.outputs.base }}
           CHANGE_MANIFEST: ${{ github.event_name == 'pull_request' && format('{0}/pr-change-manifest.json', runner.temp) || '' }}
-        run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --change-manifest "$CHANGE_MANIFEST" --github-output "$GITHUB_OUTPUT"
-      - name: Verify recent full macOS 15 run from trusted base
-        id: daily
-        if: >-
-          vars.MAC_CI_B_ENABLED == 'true' && github.event_name == 'pull_request' &&
-          github.base_ref == 'develop' && github.repository_id == '1157761512' &&
-          github.event.pull_request.head.repo.id == 1157761512
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.token || '' }}
         run: |
-          set -o pipefail
-          if ! git show "$PR_BASE:scripts/ci_mac.py" | python3 -I - --proof >> "$GITHUB_OUTPUT"; then
-            echo "::warning::Cannot verify Mac evidence, retaining per-PR 15"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/develop ]]; then
+            python3 -m scripts.ci_develop
+          else
+            python3 scripts/ci_change_scope.py --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --change-manifest "$CHANGE_MANIFEST" --github-output "$GITHUB_OUTPUT"
           fi
       - name: Select Mac checks
         id: mac
@@ -102,14 +105,16 @@ jobs:
           CHANGE_MANIFEST: ${{ github.event_name == 'pull_request' && format('{0}/pr-change-manifest.json', runner.temp) || '' }}
           DESKTOP: ${{ steps.scope.outputs.desktop }}
           PACKAGE_MAC: ${{ steps.scope.outputs.package_mac }}
-          GREEN: ${{ steps.daily.outputs.green }}
-          MINI_DESKTOP: >-
-            ${{ vars.MINI_DESKTOP_ENABLED == 'true' && github.event_name == 'pull_request' &&
-            github.base_ref == 'develop' && github.repository_id == '1157761512' &&
-            github.event.pull_request.head.repo.id == 1157761512 &&
-            github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
-            github.triggering_actor == 'Mrchen116' }}
         run: python3 scripts/ci_mac.py
+
+      - name: Summarize PR retries independently of test verdicts
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! python3 scripts/ci_flakes.py >> "$GITHUB_STEP_SUMMARY"; then
+            echo "::warning::PR retry history unavailable. Check Actions API access."
+          fi
 
   windows-smoke:
     needs: changes
@@ -117,6 +122,10 @@ jobs:
     uses: ./.github/workflows/windows-regression.yml
     with:
       suite: smoke
+
+  desktop-cache:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/desktop-rust-cache.yml
 
   windows-nightly:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
@@ -129,7 +138,7 @@ jobs:
     if: github.event_name == 'pull_request' && (needs.changes.outputs.package_mac == 'true' || needs.changes.outputs.package_win == 'true')
     uses: ./.github/workflows/desktop-candidate.yml
     with:
-      package_mac: ${{ needs.changes.outputs.package_mac == 'true' }}
+      package_mac: ${{ needs.changes.outputs.package_mac == 'true' && needs.changes.outputs.mini_candidate != 'true' }}
       package_win: ${{ needs.changes.outputs.package_win == 'true' }}
       commit: ${{ github.sha }}
       version: ''
@@ -144,10 +153,33 @@ jobs:
       commit: ${{ github.sha }}
       version: ''
 
+  develop-smoke:
+    name: Develop integration smoke
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nano/product-contracts build
+      - run: pnpm exec vitest run apps/im-server/tests/selfhost-bootstrap.test.ts
+
   tooling:
     name: Documentation, parity and Python tooling
+    if: github.event_name != 'push' || github.ref != 'refs/heads/develop'
     runs-on: ubuntu-24.04
-    steps:
+    steps: &tooling-steps
       - uses: actions/checkout@v4
         with:
           # Diff-aware parity and test quality gates compare the PR head with its base branch.
@@ -215,6 +247,13 @@ jobs:
       - name: 生产源码行数与职责拆分
         run: python3 scripts/check_source_size.py
 
+  develop-tooling:
+    name: Develop tooling
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.outputs.tooling == 'true'
+    runs-on: ubuntu-24.04
+    steps: *tooling-steps
+
   backend-checks:
     name: TypeScript typecheck and contracts
     needs: changes
@@ -242,7 +281,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
 
       - name: Install frozen runtime dependencies
@@ -291,13 +330,14 @@ jobs:
           overwrite: true
 
   backend-tests:
-    name: TypeScript backend tests (${{ matrix.shard }}/6)
+    name: TypeScript backend tests (${{ matrix.shard }}/6)${{ matrix.partner && format(' + ({0}/6)', matrix.partner) || '' }}
     needs: changes
     if: needs.changes.outputs.backend_tests == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        # Pair slow and fast shards. Keep the same six Vitest partitions.
+        include: ${{ fromJSON(needs.changes.outputs.shards || '[{"shard":2,"partner":4},{"shard":3,"partner":5},{"shard":1,"partner":6}]') }}
     # Keep native runtime regression tests on the validated runner image.
     runs-on: ubuntu-24.04
     steps:
@@ -317,7 +357,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -334,29 +374,35 @@ jobs:
       - name: Build workspace
         run: pnpm build
       - name: Native runtime and IM regressions
+        id: first
         run: pnpm test --shard=${{ matrix.shard }}/6
+      - name: Companion shard ${{ matrix.partner }}/6
+        if: ${{ !cancelled() && matrix.partner && (steps.first.outcome == 'success' || steps.first.outcome == 'failure') }}
+        run: pnpm test --shard=${{ matrix.partner }}/6
 
   ios-mini:
-    name: "Mini iOS #${{ github.event.number }} ${{ github.sha }} ${{ needs.changes.outputs.ios_journey }}"
+    name: "Mini iOS #${{ github.event.number || 'develop' }} ${{ github.sha }} ${{ needs.changes.outputs.ios_journey }}"
     needs: changes
     if: >-
       vars.MINI_IOS_ENABLED == 'true' && needs.changes.outputs.ios_test == 'true' &&
-      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
-      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
-      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
-      github.triggering_actor == 'Mrchen116'
+      github.repository_id == '1157761512' && github.actor_id == '45305047' && github.triggering_actor == 'Mrchen116' &&
+      ((github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.event.pull_request.head.repo.id == 1157761512 && github.event.pull_request.user.id == 45305047) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.outputs.mini_safe == 'true'))
     runs-on: ubuntu-latest
     permissions:
       actions: read
       statuses: read
     timeout-minutes: 110
     outputs:
+      attempt: ${{ steps.handoff.outputs.attempt }}
       route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
       - name: Wait for authenticated Mini result v3
         id: wait
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MINI_ASYNC: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mini_safe == 'true' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
@@ -366,7 +412,12 @@ jobs:
           reason=no-claim
           while true; do
             if result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
-              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | if .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | if env.MINI_ASYNC=="true" and ((.target_url // "") | startswith("https://github.com/"+env.GITHUB_REPOSITORY+"/actions/runs/"+env.GITHUB_RUN_ID+"/job/")) and (.description=="claimed" or .description=="standby" or .description=="offer") then "deferred"
+                elif .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+              if [[ $result == deferred ]]; then
+                echo route=deferred >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               case "$result" in
                 standby:*)
                   stamp=${result#standby:}
@@ -393,72 +444,225 @@ jobs:
           echo "Mini → hosted ($reason, ${SECONDS}s)"
           echo "Hosted iOS ($reason). After diagnosing infrastructure failure, rerun the Mini iOS job and its dependents to re-evaluate routing. See docs/development/testing.md." >> "$GITHUB_STEP_SUMMARY"
           echo "route=hosted" >> "$GITHUB_OUTPUT"
+      - &handoff
+        name: Acknowledge asynchronous Mini dispatch
+        id: handoff
+        if: steps.wait.outputs.route == 'deferred'
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - &resolve-standby
         name: Resolve Mac standby
         id: resolve
         if: steps.wait.outputs.route == 'standby'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          IOS_JOURNEY: ${{ needs.changes.outputs.ios_journey }}
+          DESKTOP_TEST: ${{ needs.changes.outputs.package_mac != 'true' }}
+        run: &collect-mini |
+          set -euo pipefail
+          resolve() (
+            lane=$1
+            key=${2:-route}
+            context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
+            case "$lane" in
+              ios) flag=$IOS_JOURNEY ;;
+              archive) flag=false; context+=/archive ;;
+              candidate) flag=false; context+=/candidate ;;
+              desktop) flag=$DESKTOP_TEST; context+=/desktop ;;
+              *) exit 1 ;;
+            esac
+            base="repos/$GITHUB_REPOSITORY"
+            ticket="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane/$flag"
+            last_contact=$SECONDS
+            while (( SECONDS < 3300 )); do
+              if (( SECONDS - last_contact > 240 )); then
+                echo "::error::Lost contact with Mini, no confirmed test result"
+                exit 1
+              fi
+              if ! result=$(timeout 12 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
+                jq -r --arg key "$context" 'first(.[] | select(.creator.id==45305047 and .context==$key) | if .description=="claimed" or .description=="offer" or .description=="standby" then "seen:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+                sleep 10; continue
+              fi
+              case "$result" in
+                seen:*)
+                  last_contact=$((SECONDS - $(date +%s) + ${result#seen:}))
+                  sleep 10 ;;
+                '') sleep 10 ;;
+                fail) exit 1 ;;
+                asset:*)
+                  [[ $lane == candidate && $result =~ ^asset:([0-9]+):([a-f0-9]{64})$ ]] || exit 1
+                  id=${BASH_REMATCH[1]}
+                  digest=${BASH_REMATCH[2]}
+                  if ! timeout 180 gh api -H 'Accept: application/octet-stream' "$base/releases/assets/$id" > candidate.tar; then
+                    echo candidate=hosted >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  echo "$digest  candidate.tar" | sha256sum -c - || exit 1
+                  python3 - <<'PYTHON' || exit 1
+          import hashlib, json, os, pathlib, tarfile
+          dest = pathlib.Path("candidate")
+          dest.mkdir()
+          with tarfile.open("candidate.tar", "r:") as tar:
+              for entry in tar:
+                  if entry.isdir() and entry.name == ".":
+                      continue
+                  if not entry.isfile() or len(pathlib.PurePosixPath(entry.name).parts) != 1:
+                      raise ValueError("Unsafe candidate entry")
+                  tar.extract(entry, dest, filter="data")
+          manifest = json.loads((dest / "manifest.desktop-darwin-arm64.json").read_bytes())
+          if manifest["source_commit"] != os.environ["GITHUB_SHA"] or manifest["macos_distribution"] != "unsigned-test":
+              raise ValueError("Wrong package identity")
+          dmg = dest / "Crewden-Desktop-arm64.dmg"
+          with dmg.open("rb") as stream:
+              if dmg.stat().st_size != manifest["installer"]["size"] or hashlib.file_digest(stream, "sha256").hexdigest() != manifest["installer"]["sha256"]:
+                  raise ValueError("DMG differs from tested installer")
+          PYTHON
+                  echo candidate=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+                pass) [[ $lane != candidate ]] || exit 1; echo "$key"=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+                cloud|cloud:*) echo "$key"=hosted >> "$GITHUB_OUTPUT"; exit 0 ;;
+                host:*)
+                  [[ $lane != candidate ]] || exit 1
+                  child=${result#host:}
+                  [[ $child =~ ^[0-9]+$ ]]
+                  echo "Hosted candidate https://github.com/$GITHUB_REPOSITORY/actions/runs/$child" >> "$GITHUB_STEP_SUMMARY"
+                  while (( SECONDS < 4800 )); do
+                    if ! run=$(timeout 12 gh api "$base/actions/runs/$child"); then sleep 15; continue; fi
+                    jq -e --arg title "Standby $ticket" '
+                      .event=="workflow_dispatch" and .head_branch=="develop" and
+                      .path==".github/workflows/mini-standby.yml" and .actor.id==45305047 and
+                      .display_title==$title and .run_attempt==1' <<<"$run" >/dev/null
+                    if [[ $(jq -r .status <<<"$run") == completed ]]; then
+                      jq -e '.conclusion=="success"' <<<"$run" >/dev/null
+                      timeout 15 gh api "$base/actions/runs/$child/attempts/1/jobs" |
+                        jq -e --arg lane "$lane" '
+                          [.jobs[]|select(.name=="hosted" and .conclusion=="success")] |
+                          length==1 and (.[0].steps | map(select(.conclusion=="success").name) |
+                          contains(["Require exclusive cloud grant","Execute selected Mac checks"]) and
+                          ($lane!="ios" or contains(["Exercise iOS simulator"])))' >/dev/null
+                      echo "$key"=remote >> "$GITHUB_OUTPUT"; exit 0
+                    fi
+                    sleep 15
+                  done
+                  exit 1 ;;
+                *) exit 1 ;;
+              esac
+            done
+            exit 1
+          )
+          if [[ $GITHUB_JOB != mini-results ]]; then
+            resolve "${GITHUB_JOB%-mini}"
+            exit 0
+          fi
+          collect() {
+            if [[ $2 != deferred ]]; then return 0; fi
+            if [[ $3 != "$GITHUB_RUN_ATTEMPT" ]]; then
+              # A partial rerun has no fresh lease. Require the complete hosted suite.
+              echo "$1=hosted" >> "$GITHUB_OUTPUT"
+              return 0
+            fi
+            resolve "$1" "$1"
+          }
+          collect ios "$IOS_ROUTE" "$IOS_ATTEMPT" & ios=$!
+          collect desktop "$DESKTOP_ROUTE" "$DESKTOP_ATTEMPT" & desktop=$!
+          collect archive "$ARCHIVE_ROUTE" "$ARCHIVE_ATTEMPT" & archive=$!
+          collect candidate "${CANDIDATE_ROUTE:-}" "${CANDIDATE_ATTEMPT:-}" & candidate=$!
+          failed=0
+          for pid in "$ios" "$desktop" "$archive" "$candidate"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
+
+  candidate-mini:
+    name: "Mini candidate #${{ github.event.number }} ${{ github.sha }} false"
+    needs: changes
+    if: needs.changes.outputs.mini_candidate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    timeout-minutes: 3
+    outputs:
+      route: ${{ steps.wait.outputs.route }}
+      attempt: ${{ steps.handoff.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for authenticated Mini result v3
+        id: wait
+        env:
+          MINI_ASYNC: 'true'
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/mini-wait.sh candidate
+      - *handoff
+
+  candidate-host:
+    needs: candidate-mini
+    if: needs.candidate-mini.outputs.route == 'hosted'
+    uses: ./.github/workflows/desktop-candidate.yml
+    with: &cloud-candidate
+      package_mac: true
+      package_win: false
+      commit: ${{ github.sha }}
+      version: ''
+      im_image: ''
+      usage_distribution: ''
+
+  fallback-candidate:
+    needs: mini-results
+    if: ${{ !cancelled() && needs.mini-results.outputs.candidate == 'hosted' }}
+    uses: ./.github/workflows/desktop-candidate.yml
+    with: *cloud-candidate
+
+  mini-results:
+    name: Verify asynchronous Mini results
+    needs: [changes, ios-mini, archive-mini, desktop-mini, candidate-mini, backend-checks]
+    if: >-
+      ${{ !cancelled() && (needs.ios-mini.outputs.route == 'deferred' ||
+      needs.archive-mini.outputs.route == 'deferred' || needs.candidate-mini.outputs.route == 'deferred' ||
+      needs.desktop-mini.outputs.route == 'deferred') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      statuses: read
+      contents: read
+    timeout-minutes: 85
+    outputs:
+      ios: ${{ steps.results.outputs.ios }}
+      desktop: ${{ steps.results.outputs.desktop }}
+      archive: ${{ steps.results.outputs.archive }}
+      candidate: ${{ steps.results.outputs.candidate }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Verify asynchronous Mini results
+        id: results
+        env:
+          GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           IOS_JOURNEY: ${{ needs.changes.outputs.ios_journey }}
           DESKTOP_TEST: ${{ needs.changes.outputs.package_mac != 'true' }}
-        run: |
-          set -euo pipefail
-          lane=${GITHUB_JOB%-mini}
-          context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
-          case "$lane" in
-            ios) flag=$IOS_JOURNEY ;;
-            archive) flag=false; context+=/archive ;;
-            desktop) flag=$DESKTOP_TEST; context+=/desktop ;;
-            *) exit 1 ;;
-          esac
-          base="repos/$GITHUB_REPOSITORY"
-          ticket="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane/$flag"
-          last_contact=$SECONDS
-          while (( SECONDS < 3300 )); do
-            if (( SECONDS - last_contact > 240 )); then
-              echo "::error::Lost contact with Mini, no confirmed test result"
-              exit 1
-            fi
-            if ! result=$(timeout 12 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
-              jq -r --arg key "$context" 'first(.[] | select(.creator.id==45305047 and .context==$key) | if .description=="claimed" or .description=="offer" or .description=="standby" then "seen:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
-              sleep 10; continue
-            fi
-            case "$result" in
-              seen:*)
-                last_contact=$((SECONDS - $(date +%s) + ${result#seen:}))
-                sleep 10 ;;
-              '') sleep 10 ;;
-              fail) exit 1 ;;
-              pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
-              cloud:*) echo route=hosted >> "$GITHUB_OUTPUT"; exit 0 ;;
-              host:*)
-                child=${result#host:}
-                [[ $child =~ ^[0-9]+$ ]]
-                echo "Hosted candidate https://github.com/$GITHUB_REPOSITORY/actions/runs/$child" >> "$GITHUB_STEP_SUMMARY"
-                while (( SECONDS < 4800 )); do
-                  if ! run=$(timeout 12 gh api "$base/actions/runs/$child"); then sleep 15; continue; fi
-                  jq -e --arg title "Standby $ticket" '
-                    .event=="workflow_dispatch" and .head_branch=="develop" and
-                    .path==".github/workflows/mini-standby.yml" and .actor.id==45305047 and
-                    .display_title==$title and .run_attempt==1' <<<"$run" >/dev/null
-                  if [[ $(jq -r .status <<<"$run") == completed ]]; then
-                    jq -e '.conclusion=="success"' <<<"$run" >/dev/null
-                    timeout 15 gh api "$base/actions/runs/$child/attempts/1/jobs" |
-                      jq -e --arg lane "$lane" '
-                        [.jobs[]|select(.name=="hosted" and .conclusion=="success")] |
-                        length==1 and (.[0].steps | map(select(.conclusion=="success").name) |
-                        contains(["Require exclusive cloud grant","Execute selected Mac checks"]) and
-                        ($lane!="ios" or contains(["Exercise iOS simulator"])))' >/dev/null
-                    echo route=remote >> "$GITHUB_OUTPUT"; exit 0
-                  fi
-                  sleep 15
-                done
-                exit 1 ;;
-              *) exit 1 ;;
-            esac
-          done
-          exit 1
+          IOS_ROUTE: ${{ needs.ios-mini.outputs.route }}
+          IOS_ATTEMPT: ${{ needs.ios-mini.outputs.attempt }}
+          DESKTOP_ROUTE: ${{ needs.desktop-mini.outputs.route }}
+          DESKTOP_ATTEMPT: ${{ needs.desktop-mini.outputs.attempt }}
+          ARCHIVE_ROUTE: ${{ needs.archive-mini.outputs.route }}
+          ARCHIVE_ATTEMPT: ${{ needs.archive-mini.outputs.attempt }}
+          CANDIDATE_ROUTE: ${{ needs.candidate-mini.outputs.route }}
+          CANDIDATE_ATTEMPT: ${{ needs.candidate-mini.outputs.attempt }}
+        run: *collect-mini
+      - name: Upload verified Mini PR package
+        id: upload
+        if: ${{ !cancelled() && steps.results.outputs.candidate == 'mini' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-test-desktop-darwin-arm64-${{ github.sha }}
+          path: candidate/
+          compression-level: 0
+          if-no-files-found: error
 
   ios-test:
     name: iOS test
@@ -470,7 +674,7 @@ jobs:
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
-    steps:
+    steps: &ios-test-steps
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -478,7 +682,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -516,15 +720,14 @@ jobs:
         run: xcrun simctl delete "$NANO_IOS_SIMULATOR_ID"
 
   archive-mini:
-    name: "Mini archive #${{ github.event.number }} ${{ github.sha }} false"
+    name: "Mini archive #${{ github.event.number || 'develop' }} ${{ github.sha }} false"
     needs: changes
     if: >-
       vars.MINI_ARCHIVE_ENABLED == 'true' && needs.changes.outputs.ios_archive == 'true' &&
-      needs.changes.outputs.mini_safe == 'true' &&
-      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
-      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
-      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
-      github.triggering_actor == 'Mrchen116'
+      github.repository_id == '1157761512' && github.actor_id == '45305047' && github.triggering_actor == 'Mrchen116' &&
+      ((needs.changes.outputs.mini_safe == 'true' && github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.event.pull_request.head.repo.id == 1157761512 && github.event.pull_request.user.id == 45305047) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.outputs.mini_safe == 'true'))
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -532,19 +735,22 @@ jobs:
       statuses: read
     timeout-minutes: 110
     outputs:
+      attempt: ${{ steps.handoff.outputs.attempt }}
       route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Wait for authenticated Mini result v3
         id: wait
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MINI_ASYNC: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mini_safe == 'true' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/mini-wait.sh archive
+      - *handoff
       - *resolve-standby
 
   ios-archive:
@@ -557,7 +763,7 @@ jobs:
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
-    steps:
+    steps: &ios-archive-steps
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -565,7 +771,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -589,15 +795,14 @@ jobs:
         run: ./src/IM/ios/scripts/build.sh archive
 
   desktop-mini:
-    name: "Mini desktop #${{ github.event.number }} ${{ github.sha }} ${{ needs.changes.outputs.package_mac != 'true' }}"
+    name: "Mini desktop #${{ github.event.number || 'develop' }} ${{ github.sha }} ${{ needs.changes.outputs.package_mac != 'true' }}"
     needs: changes
     if: >-
       vars.MINI_DESKTOP_ENABLED == 'true' && needs.changes.outputs.mac26 == 'true' &&
-      needs.changes.outputs.mini_safe == 'true' &&
-      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
-      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
-      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
-      github.triggering_actor == 'Mrchen116'
+      github.repository_id == '1157761512' && github.actor_id == '45305047' && github.triggering_actor == 'Mrchen116' &&
+      ((needs.changes.outputs.mini_safe == 'true' && github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.event.pull_request.head.repo.id == 1157761512 && github.event.pull_request.user.id == 45305047) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.outputs.mini_safe == 'true'))
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -605,25 +810,28 @@ jobs:
       statuses: read
     timeout-minutes: 110
     outputs:
+      attempt: ${{ steps.handoff.outputs.attempt }}
       route: ${{ steps.resolve.outputs.route || steps.wait.outputs.route }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Wait for authenticated Mini result v3
         id: wait
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MINI_ASYNC: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mini_safe == 'true' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/mini-wait.sh desktop
+      - *handoff
       - *resolve-standby
 
   mac-15:
     name: Desktop wire contracts (macos-15)
     needs: changes
-    if: needs.changes.outputs.mac15 == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && needs.changes.outputs.mac15 == 'true'
     runs-on: macos-15
     steps: &mac-wire
       - uses: actions/checkout@v4
@@ -632,7 +840,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -642,11 +850,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.event_name != 'pull_request' }}
           workspaces: apps/desktop
       - name: Run Mac wire contracts
         env:
           npm_config_cache: ${{ runner.temp }}/npm-cache
-        run: bash .github/scripts/mac-wire.sh ${{ needs.changes.outputs.package_mac != 'true' }}
+        run: bash .github/scripts/mac-wire.sh ${{ github.job == 'mac-15' || needs.changes.outputs.package_mac != 'true' }}
 
   mac-26:
     name: Desktop wire contracts (macos-26)
@@ -658,29 +867,85 @@ jobs:
     runs-on: macos-26
     steps: *mac-wire
 
+  fallback-ios:
+    needs: [changes, mini-results]
+    if: ${{ !cancelled() && needs.mini-results.outputs.ios == 'hosted' }}
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps: *ios-test-steps
+
+  fallback-archive:
+    needs: [changes, mini-results]
+    if: ${{ !cancelled() && needs.mini-results.outputs.archive == 'hosted' }}
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps: *ios-archive-steps
+
+  fallback-desktop:
+    needs: [changes, mini-results]
+    if: ${{ !cancelled() && needs.mini-results.outputs.desktop == 'hosted' }}
+    runs-on: macos-26
+    steps: *mac-wire
+
   mac-coverage:
     name: Mac CI coverage
-    needs: [changes, mac-15, desktop-mini, mac-26, archive-mini, ios-archive]
-    if: ${{ !cancelled() }}
+    needs: [changes, mac-15, desktop-mini, mac-26, archive-mini, ios-archive, mini-results, fallback-ios, fallback-archive, fallback-desktop, ios-mini, ios-test, candidate-mini, candidate-host, fallback-candidate]
+    # Skip only confirmed empty PR coverage. Missing scope or a failed
+    # classifier still goes through the fail-closed check below.
+    if: >-
+      ${{ !cancelled() && !(github.event_name == 'pull_request' &&
+        needs.changes.result == 'success' && needs.changes.outputs.desktop == 'false' &&
+        needs.changes.outputs.package_mac == 'false' && needs.changes.outputs.mac15 == 'false' &&
+        needs.changes.outputs.ios_test == 'false' && needs.changes.outputs.mac26 == 'false' && needs.changes.outputs.ios_archive == 'false') }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      - name: Report develop macOS 15 compatibility
+        if: needs.changes.outputs.mac15 == 'true'
+        env:
+          RESULT: ${{ needs.mac-15.result }}
+        run: |
+          echo "macOS 15 · $GITHUB_SHA · $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RESULT" == failure ]]; then
+            echo "::error::macOS 15 compatibility job failed on $GITHUB_SHA. Inspect the job before retrying."
+          fi
       - name: Require completed checks for every selected Mac lane
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -e '
-            def covered($mini; $host):
+            def covered($lane; $host):
+              ($lane + "-mini") as $mini |
+              .["mini-results"] as $results |
+              .["fallback-" + $lane].result as $late |
+              if .[$mini].outputs.route == "deferred" then
+                .[$mini].result == "success" and .[$host].result == "skipped" and
+                $results.result == "success" and
+                (if $results.outputs[$lane] == "hosted" then $late == "success"
+                 else ($results.outputs[$lane] == "mini" or $results.outputs[$lane] == "remote") and $late == "skipped" end)
+              else
               (.[$mini].result == "skipped" and .[$host].result == "success") or
               (.[$mini].result == "success" and (
                 ((.[$mini].outputs.route == "mini" or .[$mini].outputs.route == "remote") and .[$host].result == "skipped") or
-                (.[$mini].outputs.route == "hosted" and .[$host].result == "success")));
+                (.[$mini].outputs.route == "hosted" and .[$host].result == "success"))) end;
+            def packaged:
+              .["candidate-mini"] as $dispatch | .["mini-results"] as $results |
+              $dispatch.result == "success" and
+              (if $dispatch.outputs.route == "hosted" then .["candidate-host"].result == "success"
+               else $dispatch.outputs.route == "deferred" and $results.result == "success" and
+                 (if $results.outputs.candidate == "hosted" then .["fallback-candidate"].result == "success"
+                  else $results.outputs.candidate == "mini" and ($results.outputs.artifact | tonumber > 0) end)
+               end);
             .changes.outputs as $s |
+            ($s.mini_candidate != "true" or packaged) and
             .changes.result == "success" and
-            ($s.desktop == "false" or $s.mac15 == "true" or $s.mac26 == "true") and
+            ($s.desktop == "false" or $s.mac26 == "true" or $s.mac_reused == "true") and
             ($s.mac15 == "false" or .["mac-15"].result == "success") and
-            ($s.mac26 == "false" or covered("desktop-mini"; "mac-26")) and
-            ($s.ios_archive == "false" or covered("archive-mini"; "ios-archive"))
+            ($s.ios_test == "false" or covered("ios"; "ios-test")) and
+            ($s.mac26 == "false" or covered("desktop"; "mac-26")) and
+            ($s.ios_archive == "false" or covered("archive"; "ios-archive"))
           ' <<< "$RESULTS"
 
   desktop-contracts:
@@ -699,7 +964,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -709,6 +974,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.event_name != 'pull_request' }}
           workspaces: apps/desktop
       - name: Build matching IM and Node
         # Windows may resolve a pnpm hardlink to its extensionless store object during TS type lookup.
@@ -728,11 +994,14 @@ jobs:
         run: |
           $env:CREWDEN_TEST_UNC_PARENT = '\\127.0.0.1\' + $env:RUNNER_TEMP.Replace(':', '$')
           pnpm exec vitest run apps/node/tests/desktop-local-admin.test.ts -t 'resolves workspace file URLs'
+      - name: Exercise Windows device binding and native file permissions
+        if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
+        run: pnpm exec vitest run apps/node/tests/device-binding.test.ts
       - name: Exercise Windows update publication, workspace recovery and plugin paths
         if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
         run: >-
           pnpm exec vitest run apps/node/tests/desktop-update-publication.test.ts
-          apps/node/tests/windows-directory-recovery.test.ts apps/node/tests/device-binding.test.ts
+          apps/node/tests/windows-directory-recovery.test.ts
           apps/node/tests/event-plugin-host.test.ts
       - name: Exercise offline migrations on NTFS
         if: runner.os == 'Windows' && needs.changes.outputs.package_node != 'true'
@@ -809,7 +1078,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:

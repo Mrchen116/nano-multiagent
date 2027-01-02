@@ -1,10 +1,13 @@
 import {
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
+  inheritedWorkerRuntime,
   type AgentConfiguration,
+  type WorkerRuntimeCatalogItem,
   type ExternalCliMainRuntime,
   type ResolvedAcpWorkerLaunchConfig,
 } from '@nano/product-contracts';
+import { resolveWorkerDispatch, resolveWorkerModelForRuntime } from '../drivers/policy.js';
 import { hashAcpLaunchSignature, type WorkerRuntimeFingerprint } from './worker-warm-pool.js';
 
 export interface WorkerRuntimeSelectionInput {
@@ -23,44 +26,43 @@ export interface SyncableAcpWorker {
   bridge?: unknown;
 }
 
-/** Resolve an allowed external CLI worker runtime against the agent's worker policy and node catalog. */
-export function resolveAllowedWorkerRuntime(
+/**
+ * Resolve current grants and defaults for a new CLI worker.
+ * Store only the caller's choices so policy changes invalidate warm drivers.
+ */
+export function resolveCliWorkerSelection(
   config: AgentConfiguration,
-  requested?: string,
-): ExternalCliMainRuntime {
-  const policy = config.workerPolicy;
-  const nodeEnabled = (config.workerRuntimes ?? []).filter(
-    (rt): rt is ExternalCliMainRuntime => rt !== 'dsh',
-  );
-  const allowed = policy
-    ? policy.allowed_runtimes.filter((rt): rt is ExternalCliMainRuntime => rt !== 'dsh')
-    : nodeEnabled;
-  if (requested === 'dsh') {
-    throw new Error('External CLI main agents cannot delegate to DSH workers.');
+  catalog: readonly WorkerRuntimeCatalogItem[] | undefined,
+  requested: { runtime?: string; model?: string; reasoningEffort?: string },
+) {
+  // A received empty catalog revokes every grant. Only an absent catalog uses the legacy config.
+  const external = catalog?.filter(row => row.runtime !== 'dsh');
+  const enabled = (external
+    ? external.filter(row => row.enabled).map(row => row.runtime)
+    : config.workerRuntimes ?? (config.workerRuntime ? [config.workerRuntime] : [])
+  ).filter(isExternalCliMainRuntime);
+  const preferred = inheritedWorkerRuntime(enabled, config.mainRuntime ?? 'dsh');
+  if (!preferred) {
+    return { ok: false as const, code: 'worker_runtime_not_allowed' as const,
+      message: 'No external CLI worker runtime is available on this node.', available_workers: [] };
   }
-  if (requested) {
-    if (!isExternalCliMainRuntime(requested)) {
-      throw new Error(`Unsupported worker runtime: ${requested}`);
-    }
-    if (allowed.length > 0 && !allowed.includes(requested)) {
-      throw new Error(`Worker runtime "${requested}" is not allowed by worker_policy.`);
-    }
-    return requested;
-  }
-  if (policy?.default_runtime && policy.default_runtime !== 'dsh') {
-    return policy.default_runtime;
-  }
-  if (config.mainRuntime && config.mainRuntime !== 'dsh' && (!allowed.length || allowed.includes(config.mainRuntime))) {
-    return config.mainRuntime;
-  }
-  if (allowed.length > 0) return allowed[0]!;
-  throw new Error('No external CLI worker runtime is available on this node.');
+  const current = {
+    ...config,
+    workerRuntimes: enabled,
+    workerPolicy: config.workerPolicy ?? { default_runtime: preferred, allowed_runtimes: enabled },
+  };
+  const decision = resolveWorkerDispatch(current, external ?? [], [], requested);
+  if (!decision.ok) return decision;
+  if (!isExternalCliMainRuntime(decision.runtime)) throw new Error('Expected an external CLI worker.');
+  return { ...decision, runtime: decision.runtime };
 }
 
 /** Build the launch/capability fingerprint used to decide warm worker reuse vs. rebuild. */
 export function computeWorkerRuntimeFingerprint(params: {
   config: AgentConfiguration;
   worker: WorkerRuntimeSelectionInput;
+  catalog?: readonly WorkerRuntimeCatalogItem[];
+  isResume: boolean;
   hasComputerHost: boolean;
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
   resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
@@ -69,17 +71,19 @@ export function computeWorkerRuntimeFingerprint(params: {
   const acpLaunch = isCustomAcpWorkerRuntime(worker.runtime)
     ? params.resolveAcpLaunch?.(worker.runtime)
     : undefined;
-  const model =
-    worker.requestedModel ?? config.workerPolicy?.runtime_models?.[worker.runtime]?.default_model ?? undefined;
-  const reasoningEffort =
-    worker.requestedReasoningEffort ??
-    config.workerPolicy?.runtime_models?.[worker.runtime]?.reasoning_effort ??
-    undefined;
+  // A continuation retains the assigned runtime, while model restrictions still apply.
+  const request = { runtime: worker.runtime, model: worker.requestedModel, reasoningEffort: worker.requestedReasoningEffort };
+  const selection = params.isResume
+    ? resolveWorkerModelForRuntime(config, params.catalog ?? [], [], worker.runtime, request)
+    : resolveCliWorkerSelection(config, params.catalog, request);
+  if (!selection.ok) throw new Error(JSON.stringify(selection));
+  const { cliModel: model, cliReasoningEffort: reasoningEffort } = selection;
   const hasComputer = Boolean(params.hasComputerHost && config.toolAllowlist?.includes('computer_use'));
   return {
     hasThread: worker.hasThread,
     hasComputer,
     model,
+    resolvedModel: selection.resolvedModel,
     reasoningEffort,
     acpSignature: hashAcpLaunchSignature(acpLaunch, params.executableOverrides?.[worker.runtime]),
   };

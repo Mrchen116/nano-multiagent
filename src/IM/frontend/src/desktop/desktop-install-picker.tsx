@@ -47,11 +47,14 @@ export function DesktopDualInstallPicker({
   const text = (cn: string, en: string) => (zh ? cn : en);
   const [os, setOs] = useState<ComputerOsChoice>(detectSuggestedOs);
   const [entry, setEntry] = useState<ComputerInstallEntry>("desktop");
-  const [desktopPhase, setDesktopPhase] = useState<"initial" | "launched">("initial");
+  const [desktopPhase, setDesktopPhase] = useState<"initial" | "downloaded" | "launched">("initial");
 
   const supportsDesktop = os !== "linux";
   const activeEntry: ComputerInstallEntry = supportsDesktop ? entry : "headless";
   const updateSelection = (nextOs: ComputerOsChoice, nextEntry: ComputerInstallEntry) => {
+    if (nextOs !== os || nextEntry !== entry) {
+      setDesktopPhase("initial");
+    }
     setOs(nextOs);
     setEntry(nextEntry);
     onSelectionChange?.({ os: nextOs, entry: nextOs === "linux" ? "headless" : nextEntry });
@@ -77,30 +80,21 @@ export function DesktopDualInstallPicker({
         <button
           type="button"
           aria-pressed={os === "macos"}
-          onClick={() => {
-            updateSelection("macos", entry);
-            setDesktopPhase("initial");
-          }}
+          onClick={() => updateSelection("macos", entry)}
         >
           macOS
         </button>
         <button
           type="button"
           aria-pressed={os === "windows"}
-          onClick={() => {
-            updateSelection("windows", entry);
-            setDesktopPhase("initial");
-          }}
+          onClick={() => updateSelection("windows", entry)}
         >
           Windows 10 / 11 · x64
         </button>
         <button
           type="button"
           aria-pressed={os === "linux"}
-          onClick={() => {
-            updateSelection("linux", entry);
-            setDesktopPhase("initial");
-          }}
+          onClick={() => updateSelection("linux", entry)}
         >
           Linux / WSL
         </button>
@@ -115,7 +109,7 @@ export function DesktopDualInstallPicker({
             onClick={() => updateSelection(os, "desktop")}
           >
             <div>
-              <span className="desktop-chip">{text("推荐 · 主力桌面工作台", "Recommended · Desktop workspace")}</span>
+              <span className="desktop-chip butter">{text("推荐 · 主力桌面工作台", "Recommended · Desktop workspace")}</span>
             </div>
             <strong>{text("下载完整 Desktop 客户端", "Download Crewden Desktop")}</strong>
             <span className="desc">
@@ -188,7 +182,50 @@ export function DesktopDualInstallPicker({
                 href={desktopMaterials.download_url}
                 target="_blank"
                 rel="noreferrer"
-                onClick={() => onStartDesktopOrWindows?.(false)}
+                onClick={() => {
+                  onStartDesktopOrWindows?.(false);
+                  setDesktopPhase("downloaded");
+                }}
+              >
+                {text("重新下载安装包", "Download installer again")}
+              </a>
+              {os === "macos" && <MacInstallGuide materials={desktopMaterials} />}
+            </div>
+          </div>
+        ) : desktopPhase === "downloaded" ? (
+          <div className="desktop-action-box" aria-live="polite">
+            <h3>{text("安装包已开始下载", "Installer download started")}</h3>
+            <p>
+              {os === "macos"
+                ? text(
+                    "请先打开已下载的 .dmg 安装包完成安装，再回到这里点击下方按钮打开 Crewden Desktop 并连接此节点。",
+                    "Open the downloaded .dmg installer to finish installing, then return here and click the button below to open Crewden Desktop and connect this node.",
+                  )
+                : text(
+                    "请先运行已下载的 .exe 安装包完成安装，再回到这里点击下方按钮打开 Crewden Desktop 并连接此节点。",
+                    "Run the downloaded .exe installer to finish installing, then return here and click the button below to open Crewden Desktop and connect this node.",
+                  )}
+            </p>
+            <div className="desktop-action-row">
+              <a
+                className="desktop-btn primary mobile-full"
+                href={desktopMaterials.connect_url}
+                onClick={() => {
+                  onStartDesktopOrWindows?.(true);
+                  setDesktopPhase("launched");
+                }}
+              >
+                {text("安装完成，打开 Crewden Desktop 连接", "Finished installing? Open Crewden Desktop")}
+              </a>
+              <a
+                className="desktop-btn mobile-full"
+                href={desktopMaterials.download_url}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => {
+                  onStartDesktopOrWindows?.(false);
+                  setDesktopPhase("downloaded");
+                }}
               >
                 {text("重新下载安装包", "Download installer again")}
               </a>
@@ -217,7 +254,7 @@ export function DesktopDualInstallPicker({
                 rel="noreferrer"
                 onClick={() => {
                   onStartDesktopOrWindows?.(false);
-                  setDesktopPhase("launched");
+                  setDesktopPhase("downloaded");
                 }}
               >
                 {downloadLabel}

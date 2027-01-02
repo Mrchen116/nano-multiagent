@@ -186,7 +186,9 @@ pub fn finish_ui_boot(state: &Arc<HostSharedState>, storage_key: &str, sha: &str
                     return;
                 }
                 let _pause = SoloUpdatePauseGuard::new(&state_rb);
-                crate::host_server::stop_solo_node_only(&state_rb).await;
+                crate::host_server::stop_solo_node_only(&state_rb)
+                    .await
+                    .log_if_not_stopped(&state_rb.paths, "solo_update_rollback", crate::config::SOLO_STORAGE_KEY);
                 crate::local_im::stop_active_solo_im(&state_rb).await;
                 if let Ok(prev_bundle) = resolve_active_ui_bundle(
                     &state_rb.paths,
@@ -357,9 +359,14 @@ pub fn rollback_startup_promotion_if_needed(state: &HostSharedState, im_origin: 
 
 /// Synchronize `desktop-ui-active.json` when `update-worker.ts` completes or rolls back and hits `/desktop/internal/reload-assets`.
 pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str) {
-    let context = state.host_config.read().unwrap();
-    let storage_key = context.storage_key();
-    if expected_origin != context.im_origin && expected_origin != storage_key { return; }
+    let storage_key = {
+        let context = state.host_config.read().unwrap();
+        let storage_key = context.storage_key();
+        if expected_origin != context.im_origin && expected_origin != storage_key {
+            return;
+        }
+        storage_key
+    };
     let stored_owner = state
         .sessions
         .read()
@@ -367,6 +374,7 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
         .by_origin
         .get(&storage_key)
         .map(|s| s.owner_id.clone());
+    let mut activated_sha: Option<String> = None;
 
     if let (Some(owner_id), Ok(conn_dir)) = (stored_owner, state.paths.connection_dir(&storage_key)) {
         let cfg_path = conn_dir.join("config.yaml");
@@ -415,9 +423,24 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
                             }
                             let _ = write_ui_active_file(&state.paths, &ui_active);
                             prune_stale_update_cache(&state.paths, &[sha.to_string()]);
+                            activated_sha = Some(sha.to_string());
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if let Some(ref activated) = activated_sha {
+        let mut map = state.updater.by_origin.lock().unwrap();
+        if let Some(rt) = map.get_mut(&storage_key) {
+            if rt.target.as_ref().map(|t| t.sha256.as_str()) == Some(activated.as_str()) {
+                rt.phase = "up_to_date".to_string();
+                rt.mode = None;
+                rt.target = None;
+                rt.progress = None;
+                rt.error_code = None;
+                rt.node_operation_id = None;
             }
         }
     }

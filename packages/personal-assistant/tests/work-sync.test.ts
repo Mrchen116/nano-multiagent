@@ -309,7 +309,7 @@ test('quarantines a corrupt historical journal row and rolls over so peer agents
     payload: { scope: 'global_main', title: 'root' },
   });
   const raw = new DatabaseSync(f.path);
-  raw.prepare('INSERT INTO journal VALUES(3,?,?)').run('undefined:registered', corruptBody);
+  raw.prepare('INSERT INTO journal(seq,event_id,event) VALUES(3,?,?)').run('undefined:registered', corruptBody);
   raw.close();
   f.inbox.append({ ...event(4, 'peer-work'), root_agent_id: 'peer', session_id: 'peer-main' });
   f.inbox.append({ ...event(5, 'root-work'), root_agent_id: 'root', session_id: 'main' });

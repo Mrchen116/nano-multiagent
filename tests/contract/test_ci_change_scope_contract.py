@@ -105,6 +105,7 @@ def test_non_pr_events_always_run_full_ci(event_name: str) -> None:
     "path",
     [
         "docs/development/change-workflow.md",
+        "docs/changes/ids/1252.md",
         "AGENTS.md",
         "evals/README.md",
         "evals/RUN_REPORT_TEMPLATE.md",
@@ -443,7 +444,12 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "package_node",
         "windows_smoke",
         "mac15",
+        "mac_reused",
+        "smoke",
+        "shards",
+        "tooling",
         "mac26",
+        "mini_candidate",
         "mini_safe",
     }
 
@@ -478,17 +484,17 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     assert jobs["backend-tests"]["if"] == (
         "needs.changes.outputs.backend_tests == 'true'"
     )
-    assert jobs["backend-tests"]["name"] == (
+    from scripts import ci_develop
+    import json
+
+    backend = jobs["backend-tests"]
+    assert backend["name"] == (
         "TypeScript backend tests (${{ matrix.shard }}/6)"
+        "${{ matrix.partner && format(' + ({0}/6)', matrix.partner) || '' }}"
     )
-    assert jobs["backend-tests"]["strategy"]["matrix"]["shard"] == [
-        "1",
-        "2",
-        "3",
-        "4",
-        "5",
-        "6",
-    ]
+    expr = backend["strategy"]["matrix"]["include"]
+    assert expr.startswith("${{ fromJSON(needs.changes.outputs.shards || '")
+    assert json.loads(expr.split("'")[1]) == ci_develop.shard_matrix(range(1, 7))
     hosted = jobs["ios-test"]["if"]
     assert "needs.changes.outputs.ios_test == 'true'" in hosted
     assert "needs.ios-mini.result == 'skipped'" in hosted
@@ -707,7 +713,7 @@ def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
         step = job["steps"][-1]
         assert (
             step["run"]
-            == "bash .github/scripts/mac-wire.sh ${{ needs.changes.outputs.package_mac != 'true' }}"
+            == "bash .github/scripts/mac-wire.sh ${{ github.job == 'mac-15' || needs.changes.outputs.package_mac != 'true' }}"
         )
         assert "if" not in step and "continue-on-error" not in step
         assert step["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"
@@ -716,3 +722,30 @@ def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
         "cargo test"
     )
     assert "CREWDEN_NODE_BIN=" in script and "node -p 'process.execPath'" in script
+
+
+def test_change_unit_id_registry_files_do_not_expand_build_scope() -> None:
+    """Registry files and the standalone registry workflow stay tooling-only in ci.yml."""
+    for path in (
+        "docs/changes/ids/1264.md",
+        ".github/workflows/change-unit-id-registry.yml",
+    ):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--event-name",
+                "pull_request",
+                "--changed-files",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(proc.stdout)
+        assert {key: payload[key] for key in ALL_TRUE} == ALL_FALSE
+        assert not payload["package_mac"]
+        assert not payload["package_win"]
+        assert not payload["package_node"]
+        assert not payload["windows_smoke"]

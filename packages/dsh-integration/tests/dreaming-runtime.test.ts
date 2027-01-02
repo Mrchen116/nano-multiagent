@@ -1,10 +1,82 @@
 import { submitOwnerText } from './helpers/native-session.js';
 import { workDescendants } from './helpers/work-history.js';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
+import { buildProviderPatches, prepareProfile, type RuntimeClient } from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
+
+it.each([
+  { configured: 'medium', expected: 'low', fallback: false },
+  { configured: 'high', expected: 'max', fallback: true },
+])('maps Dreaming effort $configured on its configured route independently of the chat', async ({ configured, expected, fallback }) => {
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-dreaming-effort-');
+  const provider = 'deepseek-official', model = 'deepseek-v4-pro', backup = 'deepseek-flash';
+  const models = [model, backup].map(id => ({ id, maxTokens: 512 }));
+  const providers = { [provider]: { models, effortOverrides: { [model]: { medium: 'low', high: 'max' } } } };
+  const wire: Array<{ model: string; tools: { name: string }[]; max_tokens: number; output_config?: { effort: string } }> = [];
+  const server = createServer(async (req, res) => {
+    if (req.url === '/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: models.map(({ id }) => ({ id, name: id, context_window: 1048576, max_output_tokens: 256000,
+        client_requirements: { 'deepseek-harness': { min_version: '0.3.0' } }, api_capabilities: { anthropic_messages: {} } })) }));
+      return;
+    }
+    let raw = '';
+    for await (const part of req) raw += part;
+    const body = JSON.parse(raw);
+    wire.push(body);
+    if (fallback && wire.length === 1) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'Primary unavailable' } }));
+      return;
+    }
+    const reply = beginAnthropicReply(res, 'reply-' + wire.length, { model: body.model });
+    if (body.messages.at(-1).content.some((block: { text?: string }) => block.text === 'REQUEST_MAINTENANCE')) {
+      reply.blocks([{ type: 'tool_use', id: 'manual-run', name: 'memory_maintenance', input: { action: 'run', request_ref: 'maintain' } }]);
+      reply.finish('tool_use', 8);
+    } else {
+      reply.text('No changes needed.', true);
+      reply.finish('end_turn', 4);
+    }
+  });
+  let client: RuntimeClient | undefined;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+    await prepareProfile(home, buildProviderPatches(providers));
+    client = startClient({ env: { DEEPSEEK_BASE_URL: url, DEEPSEEK_API_KEY: 'synthetic' } });
+    registerNoopTaskHosts(client);
+    client.rpc.handle('model.check', () => ({ published: false }));
+    const sessionId = 'root', binding = { sessionId, agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
+    await client.rpc.request('initialize', { protocol: 1, providers, bindings: [binding], agents: [{
+      agentId: 'a', revision: '1', workspace: home, mode: 'global', provider, model, reasoningEffort: configured,
+      modelFallbacks: [{ provider, model: backup, reasoningEffort: 'low' }],
+      features: { dreaming: false }, toolAllowlist: ['memory_maintenance'], approval: { dangerouslySkipPermissions: true },
+    }] });
+    await client.rpc.request('session.ensure', binding);
+    if (!fallback) {
+      expect(await client.rpc.request('session.command', { sessionId, id: 'temp', action: 'effort', argument: 'high' })).toMatchObject({ success: true });
+    }
+    for (const [inputId, text] of [['experience', 'A verified outcome.'], ['maintain', 'REQUEST_MAINTENANCE']]) {
+      await submitOwnerText(client, sessionId, inputId, text);
+      await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId, inputId }) as any).terminal,
+        { timeout: 15000 }).toMatchObject({ kind: 'completed' });
+    }
+    expect(wire.at(-1)).toMatchObject({ model: fallback ? backup : model, max_tokens: 512, output_config: { effort: fallback ? 'low' : 'max' } });
+    expect(await client.rpc.request('knowledge.facts', {})).toMatchObject({ reviews: [{ kind: 'dreaming', status: 'completed' }] });
+    const maintenance = wire.find(body => body.tools.some(tool => tool.name === 'source_history'));
+    expect(maintenance).toMatchObject({ model, max_tokens: 8192, output_config: { effort: expected } });
+  } finally {
+    await removeHome(client, 'shutdown');
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}, 30000);
 
 // This journey launches two real DSH processes. Bound the maintenance and cold replay independently.
 const maintenanceBudgetMs = 25_000;

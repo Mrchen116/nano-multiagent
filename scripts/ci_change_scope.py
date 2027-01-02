@@ -73,6 +73,7 @@ DOCS_AND_META_FILES = frozenset(
         ".gitattributes",
         ".github/pull_request_template.md",
         ".github/labels.json",
+        ".github/workflows/change-unit-id-registry.yml",
         ".github/workflows/issue-triage.yml",
         ".github/workflows/desktop-candidate.yml",
         ".github/workflows/node-release.yml",
@@ -177,7 +178,12 @@ FRONTEND_SHARED_BACKEND_PREFIXES = (
     *FRONTEND_CORE_SHARED_PREFIXES,
     "src/IM/frontend/src/features/settings/",
 )
-FRONTEND_SHARED_BACKEND_FILES = FRONTEND_CORE_SHARED_FILES
+FRONTEND_SHARED_BACKEND_FILES = FRONTEND_CORE_SHARED_FILES | {
+    # The IM settings and control HTTP tests execute the Web credential clients.
+    "src/IM/frontend/src/features/node-secrets.ts",
+    "src/IM/frontend/src/features/chat/credential-handoff-crypto.ts",
+    "src/IM/frontend/src/random-uuid.ts",
+}
 
 FRONTEND_DESKTOP_PREFIXES = (
     *FRONTEND_CORE_SHARED_PREFIXES,
@@ -457,6 +463,45 @@ def _is_pure_python_tooling(path: str) -> bool:
     return _is_pure_local_script(path)
 
 
+# Only reviewed, component-local styles. The desktop shell, login layout,
+# iOS renderer and build configuration must keep their normal routes.
+DESKTOP_PANEL_STYLES = {
+    "src/IM/frontend/src/desktop/desktop-lan.css",
+    "src/IM/frontend/src/desktop/desktop-proxy-fields.css",
+    "src/IM/frontend/src/desktop/desktop-network-proxy.css",
+}
+WEB_TEST_ROOT = "src/IM/frontend/src/"
+BACKEND_TEST_ROOTS = (
+    "apps/im-server/tests/",
+    "packages/personal-assistant/tests/",
+    "packages/channels/tests/",
+)
+
+
+def _focused_change(paths: set[str]) -> str:
+    """Narrow only homogeneous changes. Both sides of a move must qualify."""
+    files = {
+        p for p in paths if not (p.startswith("docs/changes/") and p.endswith(".md"))
+    }
+    if not files or affected_journeys(files):
+        return ""
+    if all(p.startswith(BACKEND_TEST_ROOTS) and p.endswith(".test.ts") for p in files):
+        return "backend-tests"
+    if all(
+        p in DESKTOP_PANEL_STYLES
+        or p == WEB_TEST_ROOT + "test/css-scope-audit.ts"
+        or (p.startswith(WEB_TEST_ROOT + "features/settings/") and p.endswith(".css"))
+        or (
+            p.startswith(WEB_TEST_ROOT)
+            and p.endswith((".test.ts", ".test.tsx"))
+            and not p.startswith(FRONTEND_IOS_PREFIXES)
+        )
+        for p in files
+    ):
+        return "desktop-panel" if files & DESKTOP_PANEL_STYLES else "web"
+    return ""
+
+
 def classify_changed_paths(
     changed_paths: list[str], *, event_name: str = "pull_request"
 ) -> ScopeDecision:
@@ -479,6 +524,15 @@ def classify_changed_paths(
     reasons: list[str] = []
 
     paths = {Path(raw.strip()).as_posix() for raw in changed_paths}
+    focus = _focused_change(paths)
+    if focus:
+        flags.update(
+            repo_contracts=True,
+            backend_tests=focus == "backend-tests",
+            frontend=focus != "backend-tests",
+            desktop=focus == "desktop-panel",
+        )
+        return ScopeDecision(**flags, reasons=(f"focused change: {focus}",))
     affected = affected_journeys(paths)
     if affected or paths.intersection(
         {
@@ -650,13 +704,38 @@ def classify_changed_paths(
     return ScopeDecision(**flags, reasons=tuple(reasons))
 
 
+def needs_windows_smoke(
+    decision: ScopeDecision, package_paths: list[str] | None
+) -> bool:
+    """Select Windows integration checks for the same paths before and after merge."""
+    # Keep Windows selection additive, including both sides of moves and uncertain diffs.
+    return all(decision.as_dict().values()) or any(
+        Path(path)
+        .as_posix()
+        .startswith(
+            (
+                "apps/desktop/",
+                "apps/im-server/",
+                "apps/node/",
+                "packages/",
+                "packaging/",
+                "scripts/build-desktop",
+                "scripts/build-windows",
+                "tests/integration/windows",
+                "tests/contract/test_windows_regression",
+                ".github/workflows/windows-",
+            )
+        )
+        for path in (package_paths or [])
+    )
+
+
 def develop_diff_base(repo_root: Path, base: str, head: str) -> str | None:
-    """Return a green first-parent baseline within this ten-commit window."""
+    """Accept only a previous first-parent baseline, regardless of commit count."""
     history = subprocess.check_output(
         ["git", "rev-list", "--first-parent", head], cwd=repo_root, text=True
     ).splitlines()
-    # The last full checkpoint itself can be the base, never the current head.
-    if base in history[1 : 1 + len(history) % 10]:
+    if base in history[1:]:
         return base
     return None
 
@@ -703,6 +782,15 @@ def _git_touched_paths(
 
 def candidate_packages(paths: list[str]) -> dict[str, bool]:
     """Select full PR packages independently of the wider compilation/test scopes."""
+    focus = _focused_change(set(paths))
+    if focus in ("web", "desktop-panel"):
+        # The Windows installer exercises the real login viewport. Mac wire
+        # tests still run platform conformance when the DMG is not selected.
+        return {
+            "package_mac": False,
+            "package_win": focus == "desktop-panel",
+            "package_node": False,
+        }
     mac = win = node = False
     for path in paths:
         path = Path(path).as_posix()
@@ -894,7 +982,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.event_name == "push" and args.develop_base:
         base = develop_diff_base(repo_root, args.develop_base, args.head_sha)
         print(
-            f"develop baseline: {base or 'full checkpoint or invalid history'}",
+            f"develop baseline: {base or 'missing or invalid history'}",
             file=sys.stderr,
         )
 
@@ -940,26 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
             if package_paths is not None and not decision.unclassified
             else dict.fromkeys(packages, True)
         )
-    # Keep Windows selection additive, including both sides of moves and uncertain diffs.
-    windows_smoke = all(decision.as_dict().values()) or any(
-        Path(path)
-        .as_posix()
-        .startswith(
-            (
-                "apps/desktop/",
-                "apps/im-server/",
-                "apps/node/",
-                "packages/",
-                "packaging/",
-                "scripts/build-desktop",
-                "scripts/build-windows",
-                "tests/integration/windows",
-                "tests/contract/test_windows_regression",
-                ".github/workflows/windows-",
-            )
-        )
-        for path in (package_paths or [])
-    )
+    windows_smoke = needs_windows_smoke(decision, package_paths)
     outputs = {**decision.as_dict(), **packages, "windows_smoke": windows_smoke}
     if args.github_output:
         _write_github_output(Path(args.github_output), outputs)

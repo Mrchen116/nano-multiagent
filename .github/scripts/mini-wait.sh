@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# This job owns the check. A routing receipt alone is never a passing test.
+# The collector owns deferred checks. A routing receipt alone is never a passing test.
 set -euo pipefail
 lane=${1:?}
-case "$lane" in desktop|archive) ;; *) exit 1 ;; esac
+case "$lane" in desktop|archive|candidate) ;; *) exit 1 ;; esac
 context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane"
 base="repos/$GITHUB_REPOSITORY"
 # Checkout and runner preparation also consume the claim window.
@@ -16,7 +16,12 @@ reason=no-claim
 while true; do
   now=$(date +%s)
   if result=$(timeout 10 gh api "$base/commits/$HEAD_SHA/statuses?per_page=100" |
-      jq -r --arg key "$context" 'first(.[]|select(.creator.id==45305047 and .context==$key)| if .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+      jq -r --arg key "$context" 'first(.[]|select(.creator.id==45305047 and .context==$key)| if env.MINI_ASYNC=="true" and ((.target_url // "") | startswith("https://github.com/"+env.GITHUB_REPOSITORY+"/actions/runs/"+env.GITHUB_RUN_ID+"/job/")) and (.description=="claimed" or .description=="standby" or .description=="offer") then "deferred"
+      elif .description=="standby" then "standby:"+(.created_at|fromdateiso8601|tostring) else .description end) // empty'); then
+    if [[ $result == deferred ]]; then
+      echo route=deferred >> "$GITHUB_OUTPUT"
+      exit 0
+    fi
     case "$result" in
       standby:*)
         stamp=${result#standby:}
@@ -24,7 +29,7 @@ while true; do
         if (( now - stamp > 210 )); then reason=standby-expired; break; fi
         deadline=$((now+230)) ;;
       offer) echo route=standby >> "$GITHUB_OUTPUT"; exit 0 ;;
-      pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+      pass) [[ $lane != candidate ]] || exit 1; echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
       fail) echo "::error::Mini $lane failed"; exit 1 ;;
       claimed)
         if ! $claimed; then deadline=$((now+1290)); claimed=true; fi ;;

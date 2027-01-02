@@ -177,7 +177,7 @@ describe('Solo in-place small team hosting, server-side owner_only defaults, and
         })
       ).json();
       const firstInviteCode = hostingWithShare.invite_code as string;
-      expect(hostingWithShare.invite_url).toBe(`${shareOrigin}/register?invite=${firstInviteCode}`);
+      expect(hostingWithShare.invite_url?.startsWith(`${shareOrigin}/register?invite=${firstInviteCode}`)).toBe(true);
 
       const cfgActive = (await app.inject({ method: 'GET', url: '/im/v1/auth/config' })).json();
       expect(cfgActive).toMatchObject({

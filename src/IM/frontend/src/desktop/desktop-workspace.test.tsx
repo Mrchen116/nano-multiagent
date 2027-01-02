@@ -364,38 +364,32 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     act(() => { window.dispatchEvent(new Event("crewden:login-autostart-changed")); });
     await waitFor(() => expect(autostartSwitch).toHaveAttribute("aria-checked", "true"));
 
-    // Execution engines and safety review are directly visible on the full-width detail page (zero nested cards).
-    expect(within(localCard).getByText("内置默认引擎（开箱即用）")).toBeInTheDocument();
-    expect(within(localCard).getByText("随客户端内置 · 无需额外安装")).toBeInTheDocument();
+    // Execution engines and safety review are directly visible as two clean brand cards with instant switches.
+    expect(within(localCard).getByText("Crewden 内置引擎")).toBeInTheDocument();
+    expect(within(localCard).getByText(/随客户端内置 · 无需额外安装/)).toBeInTheDocument();
     expect(within(localCard).queryByText(/node\.exe|DSH/)).toBeNull();
     expect(within(localCard).getByLabelText("安全审核模型")).toBeInTheDocument();
     expect(within(localCard).getByText(/Antigravity/)).toBeInTheDocument();
     expect(within(localCard).getByText(/已发现 2 个模型/)).toBeInTheDocument();
-    // Uninstalled CLI must NOT claim engine default still works and checkbox renders explicit checkmark
+    // Uninstalled CLI must NOT claim engine default still works
     expect(within(localCard).queryByText(/仍可使用该引擎默认模型/)).toBeNull();
-    expect(within(localCard).getByText("安装后自动探测可用模型")).toBeInTheDocument();
-    const dshCheckIndicator = within(localCard).getByRole("checkbox", { name: /内置默认引擎/ });
-    expect(dshCheckIndicator).toHaveClass("checked");
-    expect(dshCheckIndicator).toHaveTextContent("✓");
+    expect(within(localCard).getAllByText(/安装后自动探测可用模型/).length).toBeGreaterThan(0);
+    const dshSwitch = within(localCard).getByRole("switch", { name: "Crewden 内置引擎" });
+    const codexSwitch = within(localCard).getByRole("switch", { name: "Codex" });
+    expect(dshSwitch).toHaveAttribute("aria-checked", "true");
+    expect(dshSwitch).toBeDisabled();
+    expect(within(localCard).getByTestId("desktop-last-enabled-lock-dsh")).toHaveTextContent("至少保留 1 项");
     // Refresh models button calls /desktop/v1/local-node/refresh-workers
     await user.click(within(localCard).getByRole("button", { name: "刷新模型" }));
     await waitFor(() => expect(refreshCalls).toHaveLength(1));
     expect(await within(localCard).findByText(/已发现 3 个模型/)).toBeInTheDocument();
-    // Zero-selection guard disables save and shows alert
-    const dshCheckbox = within(localCard).getByRole("checkbox", { name: /内置默认引擎/ });
-    const codexCheckbox = within(localCard).getByRole("checkbox", { name: /Codex CLI/ });
-    expect(dshCheckbox).toHaveAttribute("aria-checked", "true");
-    await user.click(dshCheckbox);
-    expect(within(localCard).getByText(/至少需要勾选 1 个/)).toBeInTheDocument();
-    expect(within(localCard).getByRole("button", { name: "保存设置" })).toBeDisabled();
-    // Multi-select dsh + codex without changing proxy/env hot-applies directly even when active_tasks > 0 (no restart modal!)
-    await user.click(dshCheckbox);
-    await user.click(codexCheckbox);
-    expect(dshCheckbox).toHaveAttribute("aria-checked", "true");
-    expect(codexCheckbox).toHaveAttribute("aria-checked", "true");
-    await user.click(within(localCard).getByRole("button", { name: "保存设置" }));
+    // Toggling Codex ON hot-applies directly even when active_tasks > 0 (no manual save button & no restart modal!)
+    await user.click(codexSwitch);
+    await waitFor(() => expect(savedConfigPayloads).toHaveLength(1));
+    expect(codexSwitch).toHaveAttribute("aria-checked", "true");
+    expect(dshSwitch).toBeEnabled();
     expect(within(localCard).queryByRole("button", { name: "确认立即保存并重启" })).toBeNull();
-    expect(await within(localCard).findByText(/已免重启热更新生效/)).toBeInTheDocument();
+    expect(await within(localCard).findByText(/已生效/)).toBeInTheDocument();
     expect(savedConfigPayloads[0]).toMatchObject({
       worker_runtimes: ["dsh", "codex"],
       worker_runtime: "dsh",

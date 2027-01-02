@@ -211,4 +211,39 @@ describe("Settings Center IA and role/mode gating", () => {
       expect(screen.queryByTestId("settings-center-nav")).not.toBeInTheDocument();
     });
   });
+
+  it("keeps Settings Center child state mounted when resizing across the 768px mobile breakpoint (A4)", async () => {
+    installApiMocks({ summaryAvailable: false });
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 810 });
+    renderRouter({ routes: appRoutes, initialEntries: ["/settings/general"] });
+
+    const pageEl = await screen.findByTestId("general-settings-page");
+    expect(screen.getByTestId("settings-center-nav")).toBeInTheDocument();
+
+    // Cross 768px downward to 750px and back up to 810px — DOM node must stay the exact same mounted instance.
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 750 });
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("settings-center-nav")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("general-settings-page")).toBe(pageEl);
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 810 });
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-center-nav")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("general-settings-page")).toBe(pageEl);
+  });
+
+  it("keeps Web General & Display page concise without redundant subtitle or duplicate card header (B5)", async () => {
+    installApiMocks({ summaryAvailable: false });
+    renderRouter({ routes: appRoutes, initialEntries: ["/settings/general"] });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "通用与显示" })).toBeInTheDocument();
+    expect(screen.getByText("界面语言")).toBeInTheDocument();
+    expect(screen.getByText("切换后立即生效。")).toBeInTheDocument();
+    expect(screen.queryByText("管理界面语言与显示偏好")).not.toBeInTheDocument();
+    expect(screen.queryByText("管理当前浏览器的界面语言。")).not.toBeInTheDocument();
+  });
 });

@@ -1,10 +1,12 @@
 import {chatRelayHttp,gatewayReplyCorrelation,checkNodeNotice,checkGatewayReply,checkNodeChatOperation,imToNodeFrame,nodeToImFrame,nodeRegistrationAck,type ImGatewayFrame} from '@nano/product-contracts/im-chat-http';
-import {inspectionReplies} from '@nano/product-contracts/node-rpc';
+import {inspectionReplies,rpcReplyTypes} from '@nano/product-contracts/node-rpc';
 import WebSocket from 'ws';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
+import { RelayDeliveryError } from './delivery-error.js';
+export { RelayDeliveryError } from './delivery-error.js';
 
 /** Carries the existing IM envelope without translating business payloads. */
 export type ProtocolFrame = ImGatewayFrame;
@@ -30,8 +32,9 @@ export interface RelayDiagnostic {
   delay_ms?: number;
   outage_ms?: number;
   revoked?: boolean;
+  clock_skew_ms?: number;
 }
-type DiagnosticDetails = Partial<Pick<RelayDiagnostic, 'reason' | 'error_type' | 'close_code' | 'close_reason' | 'http_status' | 'delay_ms' | 'outage_ms' | 'revoked' | 'attempt'>>;
+type DiagnosticDetails = Partial<Pick<RelayDiagnostic, 'reason' | 'error_type' | 'close_code' | 'close_reason' | 'http_status' | 'delay_ms' | 'outage_ms' | 'revoked' | 'attempt' | 'clock_skew_ms'>>;
 const safeCloseReasons = new Set(['heartbeat_timeout', 'authority_revoked', 'server_shutdown', 'connection replaced', 'revoked']);
 const safeTransportCodes = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN']);
 function errorType(error: unknown): string {
@@ -58,12 +61,6 @@ export interface WebRelayOptions {
   reconnectInitialMs?: number;
   reconnectMaxMs?: number;
 }
-/** A failed send whose delivery status tells the durable owner whether reconciliation is needed. */
-export class RelayDeliveryError extends Error {
-  constructor(message: string, readonly delivery: 'not-sent' | 'unknown' | 'rejected', readonly code?: string, readonly detail?: unknown) {
-    super(message); this.name = 'RelayDeliveryError';
-  }
-}
 interface Pending {
   frame: ProtocolFrame;
   resolve: (frame: ProtocolFrame) => void;
@@ -77,6 +74,7 @@ export class WebRelayConnection {
   private socket?: WebSocket;
   private readonly pending = new Map<string, Pending>();
   private correlated = false;
+  private observedClockSkewMs = 0;
   private readonly serverRequests = new Map<string, ReturnType<typeof setTimeout>>();
   private lastAgent = '';
   private readySince = 0;
@@ -100,6 +98,8 @@ export class WebRelayConnection {
   get state(): RelayState { return this.currentState; }
   get ready(): boolean { return this.state === 'ready'; }
   get registration(): RegistrationAck | undefined { return this.currentRegistration; }
+  /** Estimated local-minus-server wall clock skew in ms observed during the latest registration. */
+  get clockSkewMs(): number { return this.observedClockSkewMs; }
 
   /** Connects and resolves after the first registration ACK. Repeated calls share startup. */
   start(): Promise<RegistrationAck> {
@@ -130,8 +130,13 @@ export class WebRelayConnection {
     }
     const preserve = typeof payload.request_id === 'string' && this.serverRequests.has(payload.request_id);
     if (preserve) this.releaseServerRequest(payload.request_id as string);
-    if (!preserve && typeof payload.request_id === 'string' && inspectionReplies.has(type))
-      return Promise.reject(new RelayDeliveryError('Server inspection request expired', 'not-sent'));
+    if (!preserve && typeof payload.request_id === 'string') {
+      if (inspectionReplies.has(type))
+        return Promise.reject(new RelayDeliveryError('Server inspection request expired', 'not-sent'));
+      // Never rewrite an RPC reply's request_id to a random UUID: IM either still awaits it or logs it as late/uncorrelated.
+      if (rpcReplyTypes.has(type))
+        return this.enqueue({ type, payload }, options.priority, options.timeoutMs);
+    }
     return this.enqueue({ type, payload: this.correlated && !preserve ? {...payload,request_id:randomUUID()} : payload }, options.priority, options.timeoutMs);
   }
 
@@ -206,7 +211,10 @@ export class WebRelayConnection {
             this.resolveStart=undefined;this.rejectStart=undefined;return;
           }
           this.currentRegistration = frame.payload;
-          this.diagnose('ready', 'register', this.outageStartedAt === undefined ? {} : { outage_ms: Date.now() - this.outageStartedAt });
+          this.diagnose('ready', 'register', {
+            ...(this.outageStartedAt === undefined ? {} : { outage_ms: Date.now() - this.outageStartedAt }),
+            ...(Math.abs(this.observedClockSkewMs) >= 30_000 ? { clock_skew_ms: this.observedClockSkewMs } : {}),
+          });
           this.outageStartedAt = undefined;
           this.correlated = frame.payload.relay_request_ids === 1;
           this.readySince = Date.now(); this.heartbeatFailures = 0; this.heartbeatSuccesses = 0;
@@ -288,17 +296,26 @@ export class WebRelayConnection {
         const code = String(frame.payload.code);
         pending.reject(new RelayDeliveryError(`IM rejected the request: ${code}`, 'rejected', code, frame.payload.detail));
         if (pending.frame.type === 'node.register') { this.disconnect(generation, false, 'IM rejected registration'); return; }
-      } else pending.resolve(frame);
+      } else {
+        if (pending.frame.type === 'node.register') {
+          const serverTimeMs = typeof frame.payload.server_time_ms === 'number' && Number.isFinite(frame.payload.server_time_ms)
+            ? frame.payload.server_time_ms : undefined;
+          this.observedClockSkewMs = serverTimeMs === undefined ? 0 : Math.round(Date.now() - serverTimeMs);
+        }
+        pending.resolve(frame);
+      }
       this.pump(); return;
     }
     checkNodeNotice(frame.type,frame.payload);
     const serverId = typeof frame.payload.request_id==='string' && frame.type!=='ack' && frame.type!=='error' && !frame.type.endsWith('.result') ? frame.payload.request_id : undefined;
     if (serverId) {
       this.releaseServerRequest(serverId);
-      // A slow catalog reply still belongs to the IM request until its advertised deadline.
-      const ttl = typeof frame.payload.deadline_at === 'number'
-        ? Math.min(inspectionTimeouts(true).rpcMs, frame.payload.deadline_at - Date.now())
-        : 10_000;
+      // Prefer relative timeout_ms to stay immune to cross-host wall-clock skew; fall back to skew-adjusted deadline_at for older IMs.
+      const ttl = typeof frame.payload.timeout_ms === 'number' && Number.isFinite(frame.payload.timeout_ms)
+        ? Math.min(inspectionTimeouts(true).rpcMs, frame.payload.timeout_ms)
+        : typeof frame.payload.deadline_at === 'number' && Number.isFinite(frame.payload.deadline_at)
+          ? Math.min(inspectionTimeouts(true).rpcMs, frame.payload.deadline_at + this.observedClockSkewMs - Date.now())
+          : 10_000;
       this.serverRequests.set(serverId,setTimeout(()=>this.releaseServerRequest(serverId),Math.max(0,ttl)));
     }
     void Promise.resolve().then(() => this.options.onFrame(frame))
@@ -401,6 +418,25 @@ export class WebRelayConnection {
   }
 }
 
-export { FeishuConnection, parseFeishuMessage, type FeishuConfiguration, type FeishuMessage } from './feishu.js';
+export {
+  FEISHU_FILE_MAX_BYTES,
+  FEISHU_FILE_TIMEOUT_MS,
+  FEISHU_IMAGE_MAX_BYTES,
+  FEISHU_IMAGE_TIMEOUT_MS,
+  FEISHU_RESOURCE_MISSING_CHECK,
+  FeishuConnection,
+  FeishuFileValidationError,
+  FeishuPermissionError,
+  parseFeishuMessage,
+  resolveFeishuFileType,
+  type FeishuConfiguration,
+  type FeishuDiagnosticCheck,
+  type FeishuMediaValidationCode,
+  type FeishuMessage,
+  type FeishuOutboundFile,
+  type FeishuStatusReport,
+  type FeishuUploadFileType,
+} from './feishu.js';
+export { sanitizeExternalFileName } from './file-name.js';
 export { ChannelKey, type ChannelAad, type CredentialEnvelope } from './channel-credentials.js';
 export * from './wechat/index.js';

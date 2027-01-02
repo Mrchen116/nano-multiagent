@@ -1,4 +1,5 @@
 import { BookOpen } from "lucide-react";
+import { createPortal } from "react-dom";
 import { useConversationMenu } from "./use-conversation-menu";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 
@@ -20,18 +21,13 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onInvit
     action();
   }
 
-  return <div ref={root} className="chat-sidebar-create">
-    <button ref={trigger} type="button" className="chat-sidebar-create-trigger"
-      data-testid="new-conversation-trigger"
-      aria-label={t("chat.list.createConversation")} title={onGenerateSkill
-        ? [t("chat.list.createConversation"), t("chat.list.generateSkill")].join(" · ")
-        : t("chat.list.createConversation")}
-      aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-        strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-    </button>
-    {open && <div {...menuProps} role="menu" aria-label={t("chat.list.createConversation")}
-      className="chat-conversation-menu-items">
+  const menuContent = open ? (
+    <div
+      {...menuProps}
+      role="menu"
+      aria-label={t("chat.list.createConversation")}
+      className="chat-conversation-menu-items chat-conversation-menu-items--create"
+    >
       {onNewChat && <button type="button" role="menuitem" onClick={() => select(onNewChat)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
           strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -73,6 +69,19 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onInvit
         </svg>
         {getCurrentLanguage() === "zh" ? "加入团队" : "Join a team"}
       </button>}
-    </div>}
+    </div>
+  ) : null;
+
+  return <div ref={root} className="chat-sidebar-create">
+    <button ref={trigger} type="button" className="chat-sidebar-create-trigger"
+      data-testid="new-conversation-trigger"
+      aria-label={t("chat.list.createConversation")} title={onGenerateSkill
+        ? [t("chat.list.createConversation"), t("chat.list.generateSkill")].join(" · ")
+        : t("chat.list.createConversation")}
+      aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+        strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    </button>
+    {menuContent && (typeof document !== "undefined" ? createPortal(menuContent, document.body) : menuContent)}
   </div>;
 }

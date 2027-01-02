@@ -82,6 +82,8 @@ export interface DreamingWorkMetrics {
   usage?: {total_tokens: number};
 }
 export interface WorkToolFields extends WorkCommonFields {
+  handoff_terminal?: 'result' | 'synthetic';
+  exit_code?: number;
   related_session_ids?: string[];
   call_id?: string;
   tool_call_id?: string;

@@ -14,6 +14,10 @@ const { values, positionals } = parseArgs({
     origin: { type: "string" },
     "owner-id": { type: "string" },
     "log-query": { type: "string" },
+    "no-logs": { type: "boolean" },
+    "no-browser": { type: "boolean" },
+    "no-chrome-probe": { type: "boolean" },
+    "no-workers": { type: "boolean" },
     "source-root": {type: "string"},
     destination: {type: "string"},
     foreground: { type: "boolean" },
@@ -39,6 +43,10 @@ if (values.help) {
       const exitCode = await runLocalAdminCli(positionals.slice(1), {
         origin: values.origin ?? values["im-service-url"] ?? '', ownerId: values["owner-id"],
         configPath: values.config, logQuery: values["log-query"],
+        ...(values["no-logs"] ? { includeLogs: false } : {}),
+        ...(values["no-browser"] ? { includeBrowser: false } : {}),
+        ...(values["no-chrome-probe"] ? { probeChrome: false } : {}),
+        ...(values["no-workers"] ? { includeWorkers: false } : {}),
       });
       await new Promise<void>(done => process.stdout.write('', () => done()));
       process.exit(exitCode);
@@ -64,7 +72,7 @@ if (values.help) {
     if (!["start", "stop", "restart", "status", "bind", "autostart-on", "autostart-off", "autostart-status"].includes(action))
       throw new Error("Unknown personal-assistant command: " + action);
     if (command === "setup" && !values["im-service-url"])
-      throw new Error("setup requires --im-service-url <your Nano IM address>");
+      throw new Error("setup requires --im-service-url <your Crewden IM address>");
     if (command === "pair") {
       if (!values["im-service-url"]?.trim())
         throw new Error("pair requires --im-service-url <your Crewden IM address>");
@@ -101,7 +109,7 @@ if (values.help) {
       await windowsHost("open-browser", {url:url.href});
     };
     if (command === "setup") {
-      process.stdout.write(`Nano connection: ${config.value.im_service.url}\nConfiguration: ${configPath}\n`);
+      process.stdout.write(`Crewden connection: ${config.value.im_service.url}\nConfiguration: ${configPath}\n`);
       let current = await manageGateway(configPath, config.value, "status");
       if (reconnect && !current.state) current = await manageGateway(configPath, config.value, "start");
       if (current.state?.ready) {
@@ -111,7 +119,7 @@ if (values.help) {
         const transition = resolveManagedSetupAction(current.state.release, target);
         if (target.kind === 'source' || transition === 'already_connected') {
           await returnToSetup();
-          process.stdout.write("Your computer is already connected. Continue in the Nano webpage.\n");
+          process.stdout.write("Your computer is already connected. Continue in the Crewden webpage.\n");
           process.exit(0);
         }
         if (transition === 'source_error') throw new Error('This computer runs a source checkout. Update it using its original deployment method.');
@@ -128,10 +136,10 @@ if (values.help) {
           });
           if (!response.ok) throw new Error('The selected installation version is no longer available. Run the installation command again.');
           const report = request.decode(await response.json());
-          process.stdout.write('Update requested. Existing work will finish before the computer switches. You can follow or cancel it in Nano.\n');
+          process.stdout.write('Update requested. Existing work will finish before the computer switches. You can follow or cancel it in Crewden.\n');
           // The detached worker owns liveness; this CLI must not keep a crashed worker alive in IM.
           if (nodeUpdateTerminal(report.operation.state) && report.operation.state !== 'succeeded')
-            throw new Error(`Update finished: ${report.operation.state}. Open Nano for recovery instructions.`);
+            throw new Error(`Update finished: ${report.operation.state}. Open Crewden for recovery instructions.`);
           await returnToSetup();
           process.exit(0);
         } else {

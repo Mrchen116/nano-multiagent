@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_release_and_cloud_use_all_shared_mac_checks():
     from pathlib import Path
     import yaml
@@ -27,7 +30,7 @@ def test_release_and_cloud_use_all_shared_mac_checks():
         "distribution.py verify",
         "apps/desktop/tests/node-lifecycle.mjs",
         "solo_startup_state",
-        "v24.22.1",
+        "v24.22.3",
     ):
         assert command in body
 
@@ -141,7 +144,7 @@ def test_offline_rehearsal_with_dirty_source(tmp_path):
     sha = git("rev-parse", "HEAD")
     (source / "content").write_text("dirty")
     for name, body in {
-        "node": "echo v24.22.1",
+        "node": "echo v24.22.3",
         "pnpm": "echo 11.7.0",
         "rustc": "echo stable",
         "python3": "echo 'Python 3.12.1'",
@@ -200,7 +203,8 @@ cp phases dist/desktop-macos-release/test.dmg
     assert (source / "content").read_text() == "dirty"
 
 
-def test_mini_release_priority_and_handoff(tmp_path, monkeypatch):
+@pytest.mark.parametrize("historical", [True, False])
+def test_mini_release_priority_and_handoff(tmp_path, monkeypatch, historical):
     from unittest.mock import Mock
     from scripts.mini_ios import controller as c, release
     import pytest
@@ -214,7 +218,7 @@ def test_mini_release_priority_and_handoff(tmp_path, monkeypatch):
         workflow_id=release.WORKFLOW,
         event="workflow_dispatch",
         head_branch="develop",
-        head_sha=sha,
+        head_sha="c" * 40 if historical else sha,
         run_attempt=1,
         status="in_progress",
         path=".github/workflows/node-release.yml",
@@ -232,7 +236,18 @@ def test_mini_release_priority_and_handoff(tmp_path, monkeypatch):
         name=f"MiniMac {sha} 2.15.0 enabled {image}",
         steps=[dict(name="Wait for Mini", status="in_progress")],
     )
-    api = Mock(side_effect=[dict(workflow_runs=[run]), dict(jobs=[job])])
+    results = [dict(workflow_runs=[run]), dict(jobs=[job])]
+    if historical:
+        for status, base in [("diverged", sha), ("ahead", "d" * 40)]:
+            reject = Mock(
+                side_effect=[
+                    *results,
+                    dict(status=status, merge_base_commit={"sha": base}),
+                ]
+            )
+            assert release.find(reject, {}) is None
+        results.append(dict(status="ahead", merge_base_commit={"sha": sha}))
+    api = Mock(side_effect=results)
     monkeypatch.setattr(c, "api", api)
     monkeypatch.setattr(c, "age", lambda _: 2)
     monkeypatch.setattr(c, "ready", lambda _: True)
@@ -241,6 +256,8 @@ def test_mini_release_priority_and_handoff(tmp_path, monkeypatch):
     d.pool.submit.assert_not_called()
     assert not d.available("ios", [])
     d.poll_release([])
+    if historical:
+        api.assert_called_with(f"compare/{sha}...{run['head_sha']}?per_page=1")
     request = d.pool.submit.call_args.args[-1]
     assert request[-1] == (sha, "2.15.0", "enabled", image)
     assert not d.available("desktop", [])
@@ -269,6 +286,9 @@ def test_mini_release_priority_and_handoff(tmp_path, monkeypatch):
     release.execute(api, tmp_path, request)
     assert api.call_args.kwargs["description"].startswith("asset:12:")
     assert api.call_args.kwargs["context"] == "Mini release 42/1"
+    assert api.call_args.args[0] == f"statuses/{run['head_sha']}"
+    assert release.build.call_args.args[2] == sha
+    assert release.transfer.call_args.args[-1] == sha
 
 
 def test_exclusive_release_checks_live_pressure_during_dmg_mount(tmp_path, monkeypatch):
@@ -277,7 +297,9 @@ def test_exclusive_release_checks_live_pressure_during_dmg_mount(tmp_path, monke
     monkeypatch.setattr(release.admission, "resources", lambda: (36, 420, True))
     assert not release.capacity(tmp_path)
     assert release.capacity(tmp_path, active=True)
-    for sample in ((24, 420, True), (36, 49, True), (36, 420, False)):
+    monkeypatch.setattr(release.admission, "resources", lambda: (15, 420, True))
+    assert release.capacity(tmp_path, active=True)
+    for sample in ((14.99, 420, True), (36, 49, True), (36, 420, False)):
         monkeypatch.setattr(release.admission, "resources", lambda: sample)
         assert not release.capacity(tmp_path, active=True)
 
@@ -315,3 +337,127 @@ def test_session_rechecks_ticket_before_build(tmp_path, monkeypatch):
                     worker.serve(api, root, release)
             assert client.recv(1) == (b"1" if key == req[0] else b"")
     release.execute.assert_called_once_with(api, root, req)
+
+
+def test_mac_pr_joins_release_build_and_preserves_failures(tmp_path):
+    import os
+    from pathlib import Path
+    import subprocess
+
+    script = (
+        Path(__file__).resolve().parents[2] / "packaging/desktop/macos/mac-candidate.sh"
+    )
+    for cmd in ("cargo", "pnpm", "npm"):
+        tool = tmp_path / cmd
+        tool.write_text("""#!/bin/bash
+echo "${0##*/} $1" >> calls
+if [[ "${0##*/} $1" == "$FAIL" ]]; then exit 37; fi
+""")
+        tool.chmod(0o755)
+    for event, fail in (
+        ("pull_request", "cargo build"),
+        ("pull_request", "cargo test"),
+        ("pull_request", ""),
+        ("workflow_call", ""),
+    ):
+        (tmp_path / "calls").write_text("")
+        result = subprocess.run(
+            ["bash", script, "build"],
+            cwd=tmp_path,
+            env=dict(
+                os.environ,
+                PATH=f"{tmp_path}:" + os.environ["PATH"],
+                GITHUB_EVENT_NAME=event,
+                FAIL=fail,
+            ),
+            timeout=10,
+        )
+        assert result.returncode == (37 if fail else 0)
+        calls = (tmp_path / "calls").read_text().splitlines()
+        assert calls.count("cargo build") == 1
+        if fail != "cargo build":
+            assert calls.count("cargo test") == 1
+        if event == "workflow_call":
+            assert calls[-2:] == ["cargo test", "cargo build"]
+
+
+def test_desktop_dependency_caches_are_seeded_from_develop():
+    from pathlib import Path
+    import yaml
+
+    root = Path(__file__).resolve().parents[2] / ".github/workflows"
+    warm = yaml.load(
+        (root / "desktop-rust-cache.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert set(warm["on"]) == {"push", "workflow_call"}
+    assert warm["on"]["push"]["branches"] == ["develop"]
+    matrix = warm["jobs"]["warm"]["strategy"]["matrix"]["include"]
+    jobs = yaml.safe_load((root / "desktop-candidate.yml").read_text())["jobs"]
+    for job, os, key in (
+        ("macos-arm64", "macos-26", "macos-arm64"),
+        ("windows-x64", "windows-2022", "windows-x64"),
+        ("windows-host", "windows-2022", "windows-x64"),
+    ):
+        config = next(
+            s["with"]
+            for s in jobs[job]["steps"]
+            if s.get("uses") == "Swatinem/rust-cache@v2"
+        )
+        assert config.get("shared-key", job) == key
+        assert config["save-if"] == "${{ github.event_name != 'pull_request' }}"
+        entry = next(x for x in matrix if x["os"] == os)
+        assert entry["key"] == key
+        assert Path(entry["root"]) / "apps/desktop" == Path(config["workspaces"])
+
+
+def test_release_needs_fresh_archive_idle_after_cleanup(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from scripts.mini_ios import controller as c
+
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    monkeypatch.setattr(c.time, "time", lambda: 1000)
+    monkeypatch.setattr(c, "age", lambda _: 2)
+    (tmp_path / "release-enabled").touch()
+    roots = {
+        lane: tmp_path / lane for lane in ("ios", "desktop", "archive", "desktop2")
+    }
+    monkeypatch.setattr(c, "roots", lambda: roots)
+    for lane, root in roots.items():
+        (root / "out").mkdir(parents=True)
+        if lane != "archive":
+            (root / "out/ready").write_text("999")
+    router = c.Dispatcher(Mock())
+    router.release_request = ("release/4/2", {}, {}, ())
+    archive = roots["archive"]
+    idle = archive / "out/idle"
+    idle.write_text("980")
+    router.poll_release([])
+    router.pool.submit.assert_not_called()
+    idle.write_text("999")
+    router.poll_release(["archive"])
+    router.pool.submit.assert_not_called()
+    (archive / "draining").touch()
+    router.poll_release([])
+    router.pool.submit.assert_not_called()
+    (archive / "draining").unlink()
+    assert not c.ready(archive)
+    router.poll_release([])
+    router.pool.submit.assert_called_once()
+    assert not c.ready(archive)
+
+
+def test_release_exclusive_external_storage_limits(tmp_path, monkeypatch):
+    from scripts.mini_ios import release
+
+    monkeypatch.setattr(
+        release.admission, "budget", lambda _: dict(idle_60s=65, swap_growth_bytes=0)
+    )
+    for sample, expected in [
+        ((31.9, 431, True), True),
+        ((20, 431, True), True),
+        ((19.99, 431, True), False),
+        ((31.9, 100, True), False),
+        ((31.9, 431, False), False),
+    ]:
+        monkeypatch.setattr(release.admission, "resources", lambda: sample)
+        assert release.capacity(tmp_path) is expected

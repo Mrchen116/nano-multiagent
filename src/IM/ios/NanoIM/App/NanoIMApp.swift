@@ -1004,7 +1004,8 @@ private struct RootTabs: View {
             let keys = data["changed_keys"].arrayValue?.compactMap(\.stringValue) ?? []
             let opID = data["operation_id"].stringValue
             let eventMessage = data["message"].stringValue
-            AgentCapabilityQueueStore.shared.recordServerOutcome(operationID: opID, status: status, message: eventMessage)
+            let eventErrorCode = data["error_code"].stringValue
+            AgentCapabilityQueueStore.shared.recordServerOutcome(operationID: opID, status: status, message: eventMessage, errorCode: eventErrorCode)
             let desktopCtx = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
             if keys.contains("feature:computer_use"), var updatedCtx = desktopCtx {
                 updatedCtx.desiredComputerUse = nil
@@ -1013,7 +1014,7 @@ private struct RootTabs: View {
             if ActiveAgentConfigScreen.activeAgentID == agentID { return }
             if AgentCapabilityQueueStore.shared.hasItems(for: agentID) {
                 if status == "rejected" {
-                    AgentCapabilityQueueStore.shared.markRejected(agentID: agentID, operationID: opID, message: eventMessage)
+                    AgentCapabilityQueueStore.shared.markRejected(agentID: agentID, operationID: opID, message: eventMessage, errorCode: eventErrorCode)
                 }
                 Task { await AgentCapabilityQueueStore.shared.reconcileInBackground(agentID: agentID, client: client) }
             }
@@ -1021,7 +1022,7 @@ private struct RootTabs: View {
                 ?? ActiveAgentConfigScreen.cachedDisplayNames[agentID]
                 ?? data["display_name"].stringValue
                 ?? agentID
-            let summary = Self.formatConfigChangedSummary(keys)
+            let summary = formatAgentConfigChangedSummary(keys)
             let isError = status == "rejected"
             let permDetail = isError ? nil : Self.desktopPermissionNotice(keys: keys, context: desktopCtx)
             let tone: ConfigSettlementBanner.Tone = isError ? .error : (permDetail != nil ? .warning : .success)
@@ -1037,7 +1038,9 @@ private struct RootTabs: View {
                     ? L("\(agentName) · 设置未生效", "\(agentName) · Settings did not apply")
                     : L("\(agentName) · 设置已生效", "\(agentName) · Settings applied")
             }
-            let detail = isError ? eventMessage : permDetail
+            let detail = isError
+                ? formatAgentConfigError(code: eventErrorCode, detail: eventMessage, computerName: desktopCtx?.computerName).summary
+                : permDetail
             let bannerOpID = opID ?? UUID().uuidString
             configBannerDismissTask?.cancel()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -1170,7 +1173,7 @@ private struct RootTabs: View {
         guard state != "unsupported" && state != "ready" else { return nil }
         let appName = perms.displayAppName
         let host = (context?.computerName.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? L("运行电脑", "your Mac")
+            ?? (perms.platform == "darwin" ? L("运行电脑", "your Mac") : L("运行电脑", "this computer"))
         if state == "needs_permissions" {
             let missing: [String] = [
                 perms.screen_recording == false ? L("屏幕录制", "Screen Recording") : nil,
@@ -1188,30 +1191,6 @@ private struct RootTabs: View {
                 "\(host) 上的桌面控制组件暂未启动，可在能力页点击重试",
                 "Desktop control component on \(host) is not running yet. Open Capabilities to retry."
             )
-        }
-        return nil
-    }
-
-    private static func formatConfigChangedSummary(_ keys: [String]) -> String? {
-        if let feature = keys.first(where: { $0.hasPrefix("feature:") }) {
-            switch feature {
-            case "feature:computer_use": return L("电脑操作", "Computer Use")
-            case "feature:dreaming": return L("记忆整理", "Dreaming")
-            case "feature:intelligent_ui": return L("交互卡片", "Intelligent UI")
-            case "feature:task_graph": return L("任务图", "Task Graph")
-            case "feature:heartbeat": return L("定时巡检", "Heartbeat")
-            case "feature:cron_scheduling": return L("定时任务", "Scheduled jobs")
-            case "feature:proactive_planning": return L("主动筹划", "Proactive planning")
-            default: return String(feature.dropFirst("feature:".count))
-            }
-        }
-        if let tool = keys.first(where: { $0.hasPrefix("tool:") }) {
-            let name = String(tool.dropFirst("tool:".count))
-            return L("工具「\(name)」", "Tool \(name)")
-        }
-        if let skill = keys.first(where: { $0.hasPrefix("skill:") }) {
-            let name = String(skill.dropFirst("skill:".count))
-            return L("技能「\(name)」", "Skill \(name)")
         }
         return nil
     }

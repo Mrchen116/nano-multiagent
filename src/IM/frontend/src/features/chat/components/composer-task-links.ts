@@ -1,20 +1,17 @@
 import {
-  reconcileDraftMentions,
   resolveMentionSpans,
   type DraftMention,
 } from "./composer-mentions";
 import type { DraftEmoji } from "../emoji/composer-emoji";
 
 /**
- * Width-matched icon slot (`EM SPACE` + `WORD JOINER`) stored at the start of an inline composer task tag.
- *
- * Keeps textarea caret geometry 100% aligned with the overlaid mirror `<div>` without inserting a
- * second layout width, and prevents browsers from wrapping between the icon slot and the label text.
+ * Snapshot-only marker (`EM SPACE` + `WORD JOINER`) preserved for backward compatibility with
+ * stored `ComposerSnapshot` task link labels. Never rendered into the Tiptap editor DOM.
  */
 export const TASK_LINK_ICON_PLACEHOLDER = "\u2003\u2060";
 
 export type DraftTaskLink = {
-  /** Exact UTF-16 token stored in `draft` covering `[start, end)` (e.g. `\u2003\u2060任务 · 标题`). */
+  /** Exact UTF-16 token stored in `ComposerSnapshot.draft` covering `[start, end)`. */
   label: string;
   /** Canonical task title serialized to wire Markdown `[escapedTitle](url)` without visual tag chrome. */
   title?: string;
@@ -26,7 +23,7 @@ export type DraftTaskLink = {
   end: number;
 };
 
-/** Remove the internal composer icon-slot characters for plain-text previews and fallbacks. */
+/** Remove the snapshot icon-slot characters for plain-text previews and fallbacks. */
 export function stripTaskLinkIconPlaceholder(text: string): string {
   return text.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "");
 }
@@ -38,7 +35,7 @@ export function getTaskLinkCanonicalTitle(link: Pick<DraftTaskLink, "label" | "t
   return stripTaskLinkIconPlaceholder(link.label).trim();
 }
 
-/** Format the visible inline task tag token inside the composer textarea (`[icon-slot] 任务 · Title`). */
+/** Format the snapshot inline task tag token (`[icon-slot] 任务 · Title`). */
 export function formatComposerTaskLinkLabel(title: string, tagLabel?: string): string {
   const cleanTitle = title.trim();
   const cleanTag = tagLabel?.trim();
@@ -47,7 +44,7 @@ export function formatComposerTaskLinkLabel(title: string, tagLabel?: string): s
   return `${TASK_LINK_ICON_PLACEHOLDER}${cleanTag} · ${cleanTitle}`;
 }
 
-/** Split a resolved composer task link into its mirror parts whose text concatenation equals `link.label`. */
+/** Split a task link label into icon flag, muted prefix, and high-contrast canonical title. */
 export function splitTaskLinkMirrorParts(link: Pick<DraftTaskLink, "label" | "title">): {
   hasIconSlot: boolean;
   prefixText: string;
@@ -138,9 +135,7 @@ export function isOffsetBlockedByTaskLinks(
 }
 
 /**
- * Append a clickable task title link to an existing composer draft without exposing raw Markdown.
- *
- * Places the cursor immediately at `span.end` (no trailing newline) so one Backspace removes the link.
+ * Append a clickable task title link to an existing composer draft snapshot without exposing raw Markdown.
  */
 export function appendTaskLinkToDraft(
   draft: string,
@@ -178,198 +173,6 @@ export function appendTaskLinkToDraft(
     mentions: resolvedMentions,
     taskLinks: nextLinks,
     cursor: end,
-  };
-}
-
-/**
- * Shift task link spans across a known slice replacement `[replaceStart, replaceEnd)` of delta length.
- */
-export function shiftTaskLinksForEdit(
-  text: string,
-  links: readonly DraftTaskLink[],
-  replaceStart: number,
-  replaceEnd: number,
-  delta: number,
-  nextText: string,
-): DraftTaskLink[] {
-  const resolved = resolveTaskLinkSpans(text, links);
-  if (resolved.length === 0) return [];
-  const next: DraftTaskLink[] = [];
-  for (const span of resolved) {
-    if (span.end <= replaceStart) {
-      if (nextText.slice(span.start, span.end) === span.label) {
-        next.push(span);
-      }
-    } else if (span.start >= replaceEnd) {
-      const start = span.start + delta;
-      const end = span.end + delta;
-      if (start >= 0 && end <= nextText.length && nextText.slice(start, end) === span.label) {
-        next.push({ ...span, start, end });
-      }
-    }
-  }
-  return next;
-}
-
-/**
- * Atomically delete a task link when Backspace is pressed at `span.end` or Delete at `span.start`.
- *
- * Preserves all adjacent plain text and shifts subsequent mentions and task links accurately.
- */
-export function tryAtomicTaskLinkDeletion(
-  draft: string,
-  mentions: readonly DraftMention[],
-  taskLinks: readonly DraftTaskLink[],
-  selectionStart: number,
-  selectionEnd: number,
-  direction: "backward" | "forward",
-): {
-  draft: string;
-  mentions: DraftMention[];
-  taskLinks: DraftTaskLink[];
-  cursor: number;
-} | null {
-  if (selectionStart !== selectionEnd) return null;
-  const resolvedLinks = resolveTaskLinkSpans(draft, taskLinks);
-  const target =
-    direction === "backward"
-      ? resolvedLinks.find((span) => span.end === selectionStart)
-      : resolvedLinks.find((span) => span.start === selectionStart);
-  if (!target) return null;
-
-  const nextDraft = draft.slice(0, target.start) + draft.slice(target.end);
-  const removedLen = target.end - target.start;
-  const nextLinks = resolvedLinks
-    .filter((span) => span !== target)
-    .map((span) =>
-      span.start >= target.end
-        ? { ...span, start: span.start - removedLen, end: span.end - removedLen }
-        : span,
-    );
-  const nextMentions = reconcileDraftMentions(draft, nextDraft, mentions, target.start);
-  return {
-    draft: nextDraft,
-    mentions: nextMentions,
-    taskLinks: nextLinks,
-    cursor: target.start,
-  };
-}
-
-/**
- * Reconcile tracked task link spans across a textarea edit (`prevText -> nextText`).
- *
- * Includes a strict pure-deletion fallback for mobile soft keyboards that bypass cancelable
- * `keydown`/`beforeinput` events: when a pure deletion removes only a prefix or suffix proper
- * subset of a task link, the remainder of that task link is atomically removed without touching
- * surrounding prose.
- */
-export function reconcileDraftTaskLinks(
-  prevText: string,
-  nextText: string,
-  prevLinks: readonly DraftTaskLink[],
-  nextCursor?: number,
-): {
-  draft: string;
-  taskLinks: DraftTaskLink[];
-  cursor?: number;
-  expandedAtomic: boolean;
-} {
-  const spans = resolveTaskLinkSpans(prevText, prevLinks);
-  if (spans.length === 0) {
-    return { draft: nextText, taskLinks: [], cursor: nextCursor, expandedAtomic: false };
-  }
-  if (prevText === nextText) {
-    return { draft: nextText, taskLinks: spans, cursor: nextCursor, expandedAtomic: false };
-  }
-
-  const minLen = Math.min(prevText.length, nextText.length);
-  const delta = nextText.length - prevText.length;
-  const prefixCap =
-    typeof nextCursor === "number"
-      ? Math.min(minLen, Math.max(0, Math.min(nextCursor, nextText.length) - Math.max(0, delta)))
-      : minLen;
-
-  let prefixLen = 0;
-  while (prefixLen < prefixCap && prevText[prefixLen] === nextText[prefixLen]) {
-    prefixLen += 1;
-  }
-
-  let suffixLen = 0;
-  const maxSuffix = minLen - prefixLen;
-  while (
-    suffixLen < maxSuffix &&
-    prevText[prevText.length - 1 - suffixLen] === nextText[nextText.length - 1 - suffixLen]
-  ) {
-    suffixLen += 1;
-  }
-
-  const prevEditEnd = prevText.length - suffixLen;
-
-  // Strict pure-deletion fallback: only trigger when 0 chars were inserted and the deleted range
-  // is a proper subset of a single task link touching its start or end boundary.
-  if (delta < 0 && prefixLen + suffixLen === nextText.length) {
-    const delStart = prefixLen;
-    const delEnd = prevEditEnd;
-    const partialTarget = spans.find(
-      (span) =>
-        delStart >= span.start &&
-        delEnd <= span.end &&
-        (delStart === span.start || delEnd === span.end) &&
-        delEnd - delStart < span.end - span.start,
-    );
-    if (partialTarget) {
-      const adjustedDraft = prevText.slice(0, partialTarget.start) + prevText.slice(partialTarget.end);
-      const removedLen = partialTarget.end - partialTarget.start;
-      const adjustedLinks = spans
-        .filter((span) => span !== partialTarget)
-        .map((span) =>
-          span.start >= partialTarget.end
-            ? { ...span, start: span.start - removedLen, end: span.end - removedLen }
-            : span,
-        );
-      return {
-        draft: adjustedDraft,
-        taskLinks: adjustedLinks,
-        cursor: partialTarget.start,
-        expandedAtomic: true,
-      };
-    }
-  }
-
-  const nextLinks: DraftTaskLink[] = [];
-  for (const span of spans) {
-    let nextStart: number;
-    let nextEnd: number;
-    if (span.end <= prefixLen) {
-      nextStart = span.start;
-      nextEnd = span.end;
-    } else if (span.start >= prevEditEnd) {
-      nextStart = span.start + delta;
-      nextEnd = span.end + delta;
-    } else {
-      continue;
-    }
-    if (
-      nextStart >= 0 &&
-      nextEnd <= nextText.length &&
-      nextText.slice(nextStart, nextEnd) === span.label
-    ) {
-      nextLinks.push({
-        label: span.label,
-        ...(span.title !== undefined ? { title: span.title } : {}),
-        url: span.url,
-        start: nextStart,
-        end: nextEnd,
-      });
-    }
-  }
-
-  nextLinks.sort((a, b) => a.start - b.start);
-  return {
-    draft: nextText,
-    taskLinks: nextLinks,
-    cursor: nextCursor,
-    expandedAtomic: false,
   };
 }
 

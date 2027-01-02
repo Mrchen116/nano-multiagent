@@ -185,21 +185,32 @@ it('IM-13: configures sharp.cache({ files: 0 }), caches .thumb480.webp thumbnail
         .statusCode,
     ).toBe(404);
 
+    db.prepare(
+      "INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,created_at,updated_at) VALUES('solo-a','o1','n','Solo','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+    ).run();
+    db.prepare(
+      "INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('u-solo-a','agent:solo-a','Solo','o1','2026-01-01T00:00:00Z','active')",
+    ).run();
+    db.prepare(
+      "INSERT INTO conversations(id,title,type,owner_id,creator_id,created_at) VALUES('solo-dm','Solo DM','direct','o1','u1','2026-01-01T00:00:00Z')",
+    ).run();
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('solo-dm','u1'),('solo-dm','u-solo-a')").run();
+
     writeFileSync(join(mediaDir, 'stored-unshared'), original);
     writeFileSync(join(mediaDir, 'stored-unshared.thumb480.webp'), sentinelWebp);
     writeFileSync(join(mediaDir, 'stored-shared'), original);
     writeFileSync(join(mediaDir, 'stored-shared.thumb480.webp'), sentinelWebp);
     db.prepare(
-      "INSERT INTO message_images VALUES('img-unshared','peer','src-u','sha-1','image/png','u.png',?,'stored-unshared')",
+      "INSERT INTO message_images VALUES('img-unshared','solo-dm','src-u','sha-1','image/png','u.png',?,'stored-unshared')",
     ).run(original.length);
     db.prepare(
-      "INSERT INTO message_images VALUES('img-shared-peer','peer','src-s','sha-1','image/png','s.png',?,'stored-shared')",
+      "INSERT INTO message_images VALUES('img-shared-solo','solo-dm','src-s','sha-1','image/png','s.png',?,'stored-shared')",
     ).run(original.length);
     db.prepare(
-      "INSERT INTO message_images VALUES('img-shared-chat','chat','fork:peer:img-shared-peer','sha-1','image/png','s.png',?,'stored-shared')",
+      "INSERT INTO message_images VALUES('img-shared-chat','chat','fork:solo-dm:img-shared-solo','sha-1','image/png','s.png',?,'stored-shared')",
     ).run(original.length);
 
-    const delRes = await app.inject({ method: 'DELETE', url: '/im/v1/conversations/peer', headers: { 'x-user': 'u1' } });
+    const delRes = await app.inject({ method: 'DELETE', url: '/im/v1/conversations/solo-dm', headers: { 'x-user': 'u1' } });
     expect(delRes.statusCode).toBe(204);
     expect(existsSync(join(mediaDir, 'stored-unshared.thumb480.webp'))).toBe(false);
     expect(existsSync(join(mediaDir, 'stored-shared.thumb480.webp'))).toBe(true);

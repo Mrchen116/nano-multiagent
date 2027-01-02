@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { copyText } from "../clipboard";
 import type { DesktopLocalNodeState } from "./use-desktop-local-node";
 
@@ -11,7 +11,8 @@ export interface DesktopLocalNodeAdvancedCardProps {
 export function DesktopLocalNodeAdvancedCard({ local, writeLocked }: DesktopLocalNodeAdvancedCardProps) {
   const {
     text,
-    inspectQuery,
+    logsQuery,
+    setLogsOpen,
     inspect,
     matchedNode,
     versionText,
@@ -26,9 +27,15 @@ export function DesktopLocalNodeAdvancedCard({ local, writeLocked }: DesktopLoca
   const [logQuery, setLogQuery] = useState("");
   const [logCopied, setLogCopied] = useState(false);
 
+  useEffect(() => {
+    setLogsOpen(advancedOpen);
+    return () => setLogsOpen(false);
+  }, [advancedOpen, setLogsOpen]);
+
   if (!inspect) return null;
 
-  const logs = (inspect.logs ?? []).filter(
+  const rawLogs = logsQuery.data?.logs ?? inspect.logs ?? [];
+  const logs = rawLogs.filter(
     (line) => !logQuery.trim() || line.toLowerCase().includes(logQuery.trim().toLowerCase()),
   );
 
@@ -144,7 +151,7 @@ export function DesktopLocalNodeAdvancedCard({ local, writeLocked }: DesktopLoca
               value={logQuery}
               onChange={(e) => setLogQuery(e.target.value)}
             />
-            <button type="button" className="nodes-btn sm" onClick={() => void inspectQuery.refetch()}>
+            <button type="button" className="nodes-btn sm" onClick={() => void logsQuery.refetch()}>
               {text("刷新", "Refresh")}
             </button>
             <button

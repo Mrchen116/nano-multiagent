@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "../../auth/auth-store";
 import type { TimelineItem } from "../chat-types";
 import { pane, plannerConversation } from "../components/message-pane-test-fixture";
+import { readComposerSnapshot, setComposerText } from "../components/composer-test-helpers";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifact-context";
 import { extractConversationArtifacts } from "./artifact-inventory";
 import { ArtifactPanel } from "./artifact-panel";
@@ -236,14 +237,14 @@ describe("Artifact Workspace Thread, Mobile & Security", () => {
     );
 
     const composer = screen.getByRole("textbox");
-    fireEvent.change(composer, { target: { value: "Please check this:" } });
+    setComposerText(composer, "Please check this:");
     fireEvent.click(screen.getByRole("button", { name: /Open in side panel|在右侧打开/i }));
 
     await waitFor(() => expect(screen.getByRole("region", { name: /JSON/i })).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("artifact-quote-btn"));
     await waitFor(() => {
       // Structured quote banner sits cleanly above the composer without polluting existing draft text.
-      expect((composer as HTMLTextAreaElement).value).toBe("Please check this:");
+      expect(readComposerSnapshot(composer).draft).toBe("Please check this:");
       expect(screen.getByTestId("composer-artifact-quote")).toHaveTextContent("data.json");
     });
   });

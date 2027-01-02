@@ -42,6 +42,10 @@ interface SessionOptions {
   cancelInspections(): void;
   readonly agentLifecycle: NodeAgentLifecycle;
   readonly deletions: NodeAgentDeletions;
+  reconcileOrphanDeletions?(
+    knownDeletionAgentIds?: readonly string[],
+    pendingIntents?: readonly { agent_id: string }[],
+  ): Promise<void>;
   readonly managed: ManagedChannels;
   readonly managedEventSources: ManagedEventSources;
   recoverAfterReady(key: string, generation: string, current: () => boolean, restore: () => Promise<void>): void;
@@ -111,10 +115,13 @@ export function createRelaySession(options: SessionOptions) {
           ),
           ...channelKey.registration,
           capabilities: {
+            node_secret_v1: true,
             channel_bootstrap: true,
             model_setup: true,
             agent_lifecycle_v1: true,
             agent_deletion_v1: true,
+            pa_deletion_v1: true,
+            work_interrupt_turn_v1: true,
             work_edge_relay: true,
           },
         },
@@ -149,6 +156,7 @@ export function createRelaySession(options: SessionOptions) {
       }
       const registration = relay.registration;
       if (!registration) return;
+      channelKey.secretPolicy = nodeRegistrationAck.received.parse(registration).node_secret_policy;
       const generation = ++registrationGeneration;
       const warmPartitions = [...runtime.partitions.values()]
         .filter((partition) => partition.runtime.available)
@@ -167,6 +175,13 @@ export function createRelaySession(options: SessionOptions) {
               return;
             }
             const snapshot = nodeRegistrationAck.runtime.parse(registration);
+            // Reconcile local orphan deletion fences BEFORE runtime.start() so unpurged orphans
+            // are admitted into partitions cleanly without needing a node restart, while dormant
+            // DSH partitions stay unstarted.
+            if (options.reconcileOrphanDeletions && snapshot.known_deletion_agent_ids !== undefined) {
+              await options.reconcileOrphanDeletions(snapshot.known_deletion_agent_ids, snapshot.agent_deletions);
+              if (!current()) return;
+            }
             const transitions = options.agentLifecycle.synchronize(snapshot.agent_lifecycles);
             lifecycleSync = transitions;
             // Target-specific Relay dispatch can proceed as soon as its transition

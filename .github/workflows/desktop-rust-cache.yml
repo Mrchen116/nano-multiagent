@@ -1,0 +1,54 @@
+name: Desktop Rust dependency cache
+
+# Populate the base branch cache once per dependency change. A cache miss
+# never replaces compilation or testing on the PR checkout.
+on:
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/desktop-rust-cache.yml
+      - apps/desktop/Cargo.lock
+      - apps/desktop/Cargo.toml
+      - apps/desktop/.cargo/**
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/develop'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            root: .
+            key: macos-arm64
+          - os: windows-2022
+            root: src
+            key: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ${{ matrix.root }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        id: rust
+        with:
+          shared-key: ${{ matrix.key }}
+          workspaces: ${{ matrix.root }}/apps/desktop
+      - name: Compile test and release dependencies on cache miss
+        if: steps.rust.outputs.cache-hit != 'true'
+        working-directory: ${{ matrix.root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            MACOSX_DEPLOYMENT_TARGET=$(jq -er '.bundle.macOS.minimumSystemVersion' apps/desktop/tauri.conf.json)
+            export MACOSX_DEPLOYMENT_TARGET
+          fi
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml --no-run
+          cargo build --locked --manifest-path apps/desktop/Cargo.toml --release

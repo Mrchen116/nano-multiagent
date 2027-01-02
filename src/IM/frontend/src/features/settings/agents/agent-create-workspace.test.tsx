@@ -12,7 +12,21 @@ const apiMocks = vi.hoisted(() => ({
   listNodesMock: vi.fn(),
   listAgentSummariesMock: vi.fn(),
   nodePromptPreviewMock: vi.fn(),
+  pickDesktopDirectoryMock: vi.fn(),
+  localNodeIdRef: { current: null as string | null },
 }));
+
+vi.mock("../../../desktop/use-desktop-local-agents", () => ({
+  useDesktopLocalNodeId: () => apiMocks.localNodeIdRef.current,
+}));
+
+vi.mock("../../../desktop/desktop-api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../desktop/desktop-api")>();
+  return {
+    ...actual,
+    pickDesktopDirectory: apiMocks.pickDesktopDirectoryMock,
+  };
+});
 
 vi.mock("./im-agent-config-api", () => ({
   getNodeCreateState: apiMocks.getNodeCreateStateMock,
@@ -33,6 +47,8 @@ vi.mock("./im-agent-config-api", () => ({
 }));
 
 import { AgentCreatePage } from "./agent-create-page";
+import { DesktopApiError } from "../../../desktop/desktop-api";
+import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import { agentNode } from "../../../test/agent-settings-fixtures";
 
 function renderCreatePage() {
@@ -73,7 +89,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  Object.values(apiMocks).forEach((mock) => mock.mockReset());
+  setDesktopBootContextForTest(undefined);
+  apiMocks.localNodeIdRef.current = null;
+  Object.values(apiMocks).forEach((mock) => {
+    if (typeof mock === "function" && "mockReset" in mock) mock.mockReset();
+  });
 });
 
 async function fillIdentity(agentId: string) {
@@ -245,6 +265,298 @@ describe("agent create workspace selection", () => {
       "/srv/projects/agent-path-error",
     );
     expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+function enableDesktopLocalPicker(options?: { capability?: boolean; localNodeId?: string | null }) {
+  setDesktopBootContextForTest({
+    imOrigin: "https://im.example.test",
+    contextEpoch: 3,
+    platform: "darwin-arm64",
+    workspaceMode: "remote",
+    storageKey: "https://im.example.test",
+    ...(options?.capability !== undefined
+      ? { capabilities: { imageViewer: true, directoryPicker: options.capability } }
+      : { capabilities: { imageViewer: true, directoryPicker: true } }),
+  });
+  apiMocks.localNodeIdRef.current = options?.localNodeId === undefined ? "node-1" : options.localNodeId;
+}
+
+describe("agent create Desktop native folder picker", () => {
+  it("opens native picker directly from default mode, shows calm notice, and submits once with confirm_existing_workspace", async () => {
+    const user = userEvent.setup();
+    enableDesktopLocalPicker();
+    apiMocks.pickDesktopDirectoryMock.mockResolvedValueOnce({
+      ok: true,
+      cancelled: false,
+      path: "/Users/alice/projects/repo-a",
+    });
+    apiMocks.createNodeAgentMock.mockResolvedValueOnce({
+      agent_id: "desktop-picker-agent",
+      workspace_root: "/Users/alice/projects/repo-a",
+      workspace_is_default: false,
+    });
+
+    renderCreatePage();
+    await fillIdentity("desktop-picker-agent");
+    expect(screen.queryByRole("button", { name: /^Change path$/i })).toBeNull();
+
+    const chooseButton = await screen.findByRole("button", { name: /^Choose folder$/i });
+    expect(chooseButton.textContent).not.toMatch(/…|\.\.\./);
+    await user.click(chooseButton);
+
+    expect(apiMocks.pickDesktopDirectoryMock).toHaveBeenCalledWith({
+      initial_path: "/srv/agents/desktop-picker-agent",
+      title: "Choose workspace folder",
+    });
+    expect(await screen.findByLabelText(/^Custom path/)).toHaveValue("/Users/alice/projects/repo-a");
+    const changeButton = screen.getByRole("button", { name: /^Change$/i });
+    expect(changeButton).toBeVisible();
+    expect(changeButton.textContent).not.toMatch(/…|\.\.\./);
+    expect(screen.getByRole("button", { name: /Use default/i })).toBeVisible();
+    expect(screen.getByTestId("workspace-native-picked-notice")).toHaveTextContent(/Selected folder repo-a/i);
+    expect(screen.queryByText(/Enter the full folder path on the selected node/i)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /understand/i })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
+
+    await waitFor(() => {
+      expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(1);
+      expect(apiMocks.createNodeAgentMock).toHaveBeenCalledWith(
+        "node-1",
+        expect.objectContaining({
+          workspace_root: "/Users/alice/projects/repo-a",
+          confirm_existing_workspace: true,
+        }),
+      );
+    });
+  });
+
+  it("derives template parent initial_path when agent ID is empty, and keeps default state on cancel", async () => {
+    const user = userEvent.setup();
+    enableDesktopLocalPicker();
+    apiMocks.pickDesktopDirectoryMock.mockResolvedValueOnce({
+      ok: true,
+      cancelled: true,
+      path: null,
+    });
+
+    renderCreatePage();
+    fireEvent.change(await screen.findByLabelText(/^Display Name/), {
+      target: { value: "Keep Draft" },
+    });
+    fireEvent.change(screen.getByLabelText(/^Agent ID/), {
+      target: { value: "" },
+    });
+
+    await user.click(await screen.findByRole("button", { name: /Choose folder/i }));
+
+    expect(apiMocks.pickDesktopDirectoryMock).toHaveBeenCalledWith({
+      initial_path: "/srv/agents",
+      title: "Choose workspace folder",
+    });
+    expect(screen.queryByLabelText(/^Custom path/)).toBeNull();
+    expect(screen.getByLabelText(/^Display Name/)).toHaveValue("Keep Draft");
+    expect(screen.getByRole("button", { name: /Choose folder/i })).toBeVisible();
+  });
+
+  it("supports re-picking, preserving path on cancel, preventing duplicate open, and restoring default", async () => {
+    const user = userEvent.setup();
+    enableDesktopLocalPicker();
+    let resolvePending!: (val: { ok: true; cancelled: false; path: string }) => void;
+    apiMocks.pickDesktopDirectoryMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePending = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        cancelled: false,
+        path: "/Users/alice/projects/repo-b",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        cancelled: true,
+        path: null,
+      });
+    apiMocks.createNodeAgentMock.mockResolvedValueOnce({
+      agent_id: "repick-agent",
+      workspace_root: "/srv/agents/repick-agent",
+      workspace_is_default: true,
+    });
+
+    renderCreatePage();
+    await fillIdentity("repick-agent");
+
+    const chooseBtn = await screen.findByRole("button", { name: /Choose folder/i });
+    await user.click(chooseBtn);
+    expect(screen.getByRole("button", { name: /Opening/i })).toBeDisabled();
+    expect(apiMocks.pickDesktopDirectoryMock).toHaveBeenCalledTimes(1);
+
+    resolvePending({ ok: true, cancelled: false, path: "/Users/alice/projects/repo-a" });
+    expect(await screen.findByLabelText(/^Custom path/)).toHaveValue("/Users/alice/projects/repo-a");
+
+    await user.click(screen.getByRole("button", { name: /^Change$/i }));
+    expect(apiMocks.pickDesktopDirectoryMock).toHaveBeenLastCalledWith({
+      initial_path: "/Users/alice/projects/repo-a",
+      title: "Choose workspace folder",
+    });
+    expect(await screen.findByLabelText(/^Custom path/)).toHaveValue("/Users/alice/projects/repo-b");
+
+    await user.click(screen.getByRole("button", { name: /^Change$/i }));
+    expect(screen.getByLabelText(/^Custom path/)).toHaveValue("/Users/alice/projects/repo-b");
+    expect(screen.getByTestId("workspace-native-picked-notice")).toHaveTextContent(/Selected folder repo-b/i);
+
+    await user.click(screen.getByRole("button", { name: /Use default/i }));
+    expect(screen.queryByLabelText(/^Custom path/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
+    await waitFor(() => {
+      expect(apiMocks.createNodeAgentMock).toHaveBeenCalledWith(
+        "node-1",
+        expect.objectContaining({
+          workspace_root: null,
+          confirm_existing_workspace: false,
+        }),
+      );
+    });
+  });
+
+  it("clears native confirmation when user edits the path manually and requires checkbox for existing folder", async () => {
+    const user = userEvent.setup();
+    enableDesktopLocalPicker();
+    apiMocks.pickDesktopDirectoryMock.mockResolvedValueOnce({
+      ok: true,
+      cancelled: false,
+      path: "/Users/alice/projects/repo-a",
+    });
+    apiMocks.createNodeAgentMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Workspace target requires confirmation."), {
+          code: "workspace_confirmation_required",
+          detail: "Workspace target requires confirmation.",
+        }),
+      )
+      .mockResolvedValueOnce({
+        agent_id: "edited-after-pick",
+        workspace_root: "/Users/alice/projects/repo-b",
+        workspace_is_default: false,
+      });
+
+    renderCreatePage();
+    await fillIdentity("edited-after-pick");
+    await user.click(await screen.findByRole("button", { name: /Choose folder/i }));
+    const input = await screen.findByLabelText(/^Custom path/);
+    expect(screen.getByTestId("workspace-native-picked-notice")).toHaveTextContent(/Selected folder repo-a/i);
+
+    fireEvent.change(input, { target: { value: "/Users/alice/projects/repo-b" } });
+    expect(screen.queryByTestId("workspace-native-picked-notice")).toBeNull();
+    expect(screen.getByText(/Enter the full folder path on the selected node/i)).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/existing directory/i);
+    expect(apiMocks.createNodeAgentMock).toHaveBeenCalledWith(
+      "node-1",
+      expect.objectContaining({
+        workspace_root: "/Users/alice/projects/repo-b",
+        confirm_existing_workspace: false,
+      }),
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: /understand/i }));
+    await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
+    await waitFor(() => {
+      expect(apiMocks.createNodeAgentMock).toHaveBeenLastCalledWith(
+        "node-1",
+        expect.objectContaining({
+          workspace_root: "/Users/alice/projects/repo-b",
+          confirm_existing_workspace: true,
+        }),
+      );
+    });
+  });
+
+  it("resets workspace to default when switching from local node to remote node even after manual edit", async () => {
+    const user = userEvent.setup();
+    enableDesktopLocalPicker({ localNodeId: "node-1" });
+    apiMocks.listNodesMock.mockResolvedValue([
+      agentNode({ node_id: "node-1", alias: "My Mac", last_heartbeat_at: "2026-08-07T00:00:00Z" }),
+      agentNode({ node_id: "node-2", alias: "Cloud Linux", last_heartbeat_at: "2026-08-07T00:00:00Z" }),
+    ]);
+    apiMocks.getNodeCreateStateMock.mockImplementation(async (id: string) => ({
+      node: agentNode({ node_id: id, alias: id === "node-1" ? "My Mac" : "Cloud Linux", last_heartbeat_at: "2026-08-07T00:00:00Z" }),
+      capabilities: {
+        node_id: id,
+        node_name: id === "node-1" ? "My Mac" : "Cloud Linux",
+        node_status: "online",
+        skills: [],
+        tools: [],
+        model_options: [{ name: "model", provider: "demo" }],
+        platform_default_model: "model",
+        default_workspace_template: id === "node-1" ? "/Users/alice/ws/{agent_id}" : "/srv/linux/{agent_id}",
+      },
+    }));
+    apiMocks.pickDesktopDirectoryMock.mockResolvedValueOnce({
+      ok: true,
+      cancelled: false,
+      path: "/Users/alice/projects/local-only",
+    });
+
+    renderCreatePage();
+    await fillIdentity("switch-node-agent");
+    await user.click(await screen.findByRole("button", { name: /Choose folder/i }));
+    const input = await screen.findByLabelText(/^Custom path/);
+    fireEvent.change(input, { target: { value: "/Users/alice/projects/local-edited" } });
+
+    await user.selectOptions(screen.getByLabelText(/Owning Node|所属节点/i), "node-2");
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText(/^Custom path/)).toBeNull();
+      expect(screen.getByRole("button", { name: /^Change path$/i })).toBeVisible();
+      expect(screen.queryByRole("button", { name: /Choose folder/i })).toBeNull();
+      expect(screen.getByText("/srv/linux/switch-node-agent")).toBeVisible();
+    });
+  });
+
+  it("keeps string input on remote Desktop nodes and legacy Desktop shells without directoryPicker capability", async () => {
+    enableDesktopLocalPicker({ capability: false, localNodeId: "node-1" });
+    renderCreatePage();
+    await fillIdentity("legacy-shell");
+    expect(await screen.findByRole("button", { name: /^Change path$/i })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Choose folder/i })).toBeNull();
+  });
+
+  it("handles 404/405 silent fallback, 409 busy/session_changed ignore, and 503 fallback notice cleanly", async () => {
+    const user = userEvent.setup();
+    enableDesktopLocalPicker();
+    apiMocks.pickDesktopDirectoryMock
+      .mockRejectedValueOnce(new DesktopApiError(409, "Busy", "directory_picker_busy"))
+      .mockRejectedValueOnce(new DesktopApiError(409, "Session changed", "desktop_session_changed"))
+      .mockRejectedValueOnce(new DesktopApiError(503, "Unavailable", "directory_picker_unavailable"));
+
+    renderCreatePage();
+    await fillIdentity("error-routing");
+
+    // 409 busy -> stays in default mode, no fallback
+    await user.click(await screen.findByRole("button", { name: /Choose folder/i }));
+    expect(screen.queryByLabelText(/^Custom path/)).toBeNull();
+
+    // 409 desktop_session_changed -> stays in default mode, no fallback
+    await user.click(screen.getByRole("button", { name: /Choose folder/i }));
+    expect(screen.queryByLabelText(/^Custom path/)).toBeNull();
+
+    // 503 unavailable -> degrades to editable custom path with fallback notice
+    await user.click(screen.getByRole("button", { name: /Choose folder/i }));
+    expect(await screen.findByLabelText(/^Custom path/)).toHaveValue("/srv/agents/error-routing");
+    expect(screen.getByText(/Couldn’t open the system folder picker/i)).toBeVisible();
+
+    // 404 on re-pick -> silently disables picker button for this session
+    apiMocks.pickDesktopDirectoryMock.mockRejectedValueOnce(new DesktopApiError(404, "Not Found"));
+    await user.click(screen.getByRole("button", { name: /^Change$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Change$/i })).toBeNull();
+    });
   });
 });
 

@@ -1,6 +1,5 @@
 """Mac CI policy, full work on each version and release gating."""
 
-from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +8,6 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-NOW = datetime(2026, 12, 24, 8, tzinfo=timezone.utc)
 
 
 @pytest.mark.parametrize(
@@ -29,95 +27,31 @@ NOW = datetime(2026, 12, 24, 8, tzinfo=timezone.utc)
         "unknown/file",
     ],
 )
-def test_sensitive_paths_retain_15(path):
+def test_sensitive_paths_use_26(path):
     from scripts.ci_mac import routes
 
-    assert routes("pull_request", True, True, [path, "docs/a.md"], False) == (
-        True,
-        True,
-    )
+    assert routes(
+        "pull_request", "refs/pull/1/merge", True, [path, "docs/a.md"], False
+    ) == (False, True)
 
 
-def test_frequency_and_scope():
+@pytest.mark.parametrize("event", ["pull_request", "push", "merge_group"])
+def test_frequency_and_scope(event):
     from scripts.ci_mac import routes
 
-    paths = [
-        "apps/im-server/src/chat.ts",
-        "docs/changes/x/design.md",
-        "docs/changes/x/M1/.gitkeep",
-        "packages/cli-runtime/src/client.ts",
-        "apps/node/src/runtime-hosts.ts",
-        "tests/maintenance-runtime-cases.ts",
-        "evals/memory/README.md",
-    ]
-    assert routes("pull_request", True, True, paths, False) == (False, True)
-    assert routes("pull_request", True, True, paths, True) == (False, True)
-    assert routes("pull_request", True, False, paths, False) == (True, False)
-    assert routes("pull_request", False, True, ["docs/a.md"], False) == (False, False)
-    assert routes("pull_request", False, True, ["packaging/desktop/seed"], True) == (
-        True,
+    ref = "refs/heads/develop"
+    assert routes(event, ref, True, [], False) == (False, True)
+    assert routes(event, ref, False, ["docs/a.md"], False) == (False, False)
+    assert routes(event, ref, False, ["packaging/desktop/seed"], True) == (False, True)
+    assert routes(event, ref, False, [".github/workflows/ci.yml"], False) == (
         False,
+        True,
     )
-    assert routes("workflow_dispatch", True, False, [], False) == (True, True)
-    assert routes("push", True, True, [], False) == (True, False)
-
-
-def test_daily_evidence_requires_latest_trusted_success(monkeypatch):
-    from scripts import ci_mac
-
-    run = dict(
-        id=7,
-        workflow_id=286794183,
-        path=".github/workflows/ci.yml",
-        event="workflow_dispatch",
-        head_branch="develop",
-        head_sha="a" * 40,
-        repository={"id": 1157761512},
-        head_repository={"id": 1157761512},
-        conclusion="success",
-        created_at=NOW.isoformat(),
+    assert routes("workflow_dispatch", ref, True, [], False) == (True, True)
+    assert routes("workflow_dispatch", "refs/heads/main", True, [], False) == (
+        False,
+        True,
     )
-    job = dict(
-        name="Desktop wire contracts (macos-15)",
-        head_sha=run["head_sha"],
-        labels=["macos-15"],
-        conclusion="success",
-        steps=[dict(name="Run Mac wire contracts", conclusion="success")],
-    )
-
-    def api(endpoint):
-        if "workflows/" in endpoint:
-            assert (
-                "event=workflow_dispatch" in endpoint
-                and "branch=develop" in endpoint
-                and "status=success" not in endpoint
-            )
-            return {"workflow_runs": [run, dict(run, conclusion="success")]}
-        assert "runs/7/jobs" in endpoint
-        return {"jobs": [job]}
-
-    monkeypatch.setattr(ci_mac, "_api", api)
-    assert ci_mac.daily_green(NOW)
-    assert not ci_mac.daily_green(NOW + timedelta(days=1, seconds=1))
-    for obj, field, value in [
-        (run, "conclusion", "failure"),
-        (run, "head_repository", {"id": 1}),
-        (run, "event", "push"),
-        (run, "workflow_id", 2),
-        (job, "labels", ["macos-26"]),
-        (job, "head_sha", "b" * 40),
-        (job, "conclusion", "skipped"),
-        (job, "steps", []),
-    ]:
-        with monkeypatch.context() as patch:
-            patch.setitem(obj, field, value)
-            assert not ci_mac.daily_green(NOW)
-
-    def offline(endpoint):
-        raise subprocess.TimeoutExpired("gh", 10)
-
-    monkeypatch.setattr(ci_mac, "_api", offline)
-    assert not ci_mac.daily_green(NOW)
 
 
 @pytest.mark.parametrize("platform", ["true", "false"])
@@ -167,11 +101,24 @@ def test_release_and_route_gates():
         ]
 
     ci = jobs("ci")
+    assert "github.event_name == 'workflow_dispatch'" in ci["mac-15"]["if"]
+    assert "refs/heads/develop" in ci["mac-15"]["if"]
+    assert ci["mac-26"]["runs-on"] == "macos-26"
+    assert ci["mac-15"]["runs-on"] == "macos-15"
+    assert not any(x.get("id") == "daily" for x in ci["changes"]["steps"])
+    assert (
+        jobs("desktop-candidate")["macos-arm64"]["runs-on"]
+        == "${{ inputs.version && 'macos-15' || 'macos-26' }}"
+    )
+    assert ci["desktop-candidate"]["with"]["version"] == ""
+    assert jobs("node-release")["desktop"]["with"]["version"] == "${{ inputs.version }}"
     for task, hosted in (("archive", "ios-archive"), ("desktop", "mac-26")):
         key = task + "-mini"
         job = ci[key]
         assert job["name"].startswith(
-            "Mini " + task + " #${{ github.event.number }} ${{ github.sha }} "
+            "Mini "
+            + task
+            + " #${{ github.event.number || 'develop' }} ${{ github.sha }} "
         )
         assert job["permissions"] == {
             "actions": "read",
@@ -183,9 +130,11 @@ def test_release_and_route_gates():
             and f"vars.MINI_{task.upper()}_ENABLED == 'true'" in job["if"]
         )
         checkout = job["steps"][0]["with"]
-        assert checkout["ref"] == "${{ github.event.pull_request.base.sha }}"
+        assert (
+            checkout["ref"] == "${{ github.event.pull_request.base.sha || github.sha }}"
+        )
         assert checkout["persist-credentials"] is False
-        assert job["steps"][-2]["run"] == f"bash .github/scripts/mini-wait.sh {task}"
+        assert job["steps"][1]["run"] == f"bash .github/scripts/mini-wait.sh {task}"
         assert key in ci[hosted]["needs"]
         assert f"needs.{key}.result == 'skipped'" in ci[hosted]["if"]
         assert f"needs.{key}.outputs.route == 'hosted'" in ci[hosted]["if"]
@@ -224,9 +173,25 @@ def test_coverage_requires_real_execution(mini, route, host, expected):
     job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
         "mac-coverage"
     ]
-    selected = dict(desktop="true", mac15="true", mac26="true", ios_archive="true")
+    selected = dict(
+        ios_test="false", desktop="true", mac15="true", mac26="true", ios_archive="true"
+    )
     results = {
         "changes": dict(result="success", outputs=selected),
+        **{
+            k: dict(result="skipped")
+            for k in (
+                "mini-results",
+                "candidate-mini",
+                "candidate-host",
+                "fallback-candidate",
+                "fallback-ios",
+                "fallback-desktop",
+                "fallback-archive",
+                "ios-test",
+                "ios-mini",
+            )
+        },
         "mac-15": dict(result="success"),
         "mac-26": dict(result=host),
         "ios-archive": dict(result=host),
@@ -238,14 +203,38 @@ def test_coverage_requires_real_execution(mini, route, host, expected):
     def passed():
         return (
             subprocess.run(
-                ["bash", "-e", "-c", job["steps"][0]["run"]],
+                ["bash", "-e", "-c", job["steps"][-1]["run"]],
                 env={**os.environ, "RESULTS": json.dumps(results)},
             ).returncode
             == 0
         )
 
     assert passed() == expected
+    if mini == "success" and route == "mini" and host == "skipped":
+        for lane in ("desktop", "archive", "ios"):
+            selected["ios_test"] = "true" if lane == "ios" else "false"
+            results[lane + "-mini"] = dict(
+                result="success", outputs=dict(route="deferred")
+            )
+            assert not passed()
+            results["mini-results"] = dict(
+                result="success",
+                outputs=dict(desktop="mini", archive="mini", ios="mini"),
+            )
+            assert passed()
+            results["mini-results"]["outputs"][lane] = "hosted"
+            assert not passed()
+            results["fallback-" + lane]["result"] = "success"
+            assert passed()
+            results["mini-results"]["result"] = "failure"
+            assert not passed()
+            results[lane + "-mini"]["outputs"]["route"] = "mini"
+            results["fallback-" + lane]["result"] = "skipped"
     results["mac-15"]["result"] = "skipped"
+    assert not passed()
+    selected["mac15"] = "false"
+    assert passed() == expected
+    selected["mac26"] = "false"
     assert not passed()
 
 
@@ -283,7 +272,7 @@ def test_policy_protects_both_sides_of_renames(tmp_path):
         check=True,
     )
     assert out.read_text().splitlines() == [
-        "mac15=true",
+        "mac15=false",
         "mac26=true",
         "mini_safe=false",
     ]
@@ -302,43 +291,23 @@ def test_policy_protects_both_sides_of_renames(tmp_path):
 def test_mac_sensitive_sources(path):
     from scripts.ci_mac import routes
 
-    assert routes("pull_request", True, True, [path], False) == (True, True)
-
-
-def test_platform_calls_in_ordinary_path(tmp_path):
-    from scripts.ci_mac import native_source
-
-    path = "apps/im-server/src/chat.ts"
-
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=tmp_path)
-
-    git("init", "-q")
-    source = tmp_path / path
-    source.parent.mkdir(parents=True)
-    for value in ("process.platform === 'darwin'", "1"):
-        source.write_text(value)
-        git("add", ".")
-        git(
-            "-c",
-            "user.name=CI",
-            "-c",
-            "user.email=test@example.org",
-            "commit",
-            "-qm",
-            "test",
-        )
-    assert native_source(["HEAD", "HEAD^"], [path], tmp_path)
-    assert not native_source(["HEAD"], [path], tmp_path)
+    assert routes("pull_request", "refs/pull/9/merge", True, [path], False) == (
+        False,
+        True,
+    )
 
 
 @pytest.mark.parametrize(
     "path,enabled,expected",
     [
         ("apps/node/src/chat.ts", True, ("false", "true", "true")),
-        ("apps/node/src/chat.ts", False, ("true", "false", "true")),
-        ("apps/desktop/src/app.rs", True, ("true", "true", "true")),
-        ("scripts/mini_ios/worker.py", True, ("true", "false", "false")),
+        ("apps/node/src/chat.ts", False, ("false", "true", "true")),
+        ("apps/desktop/src/app.rs", True, ("false", "true", "true")),
+        (".github/pull_request_template.md", True, ("false", "true", "true")),
+        (".github/ISSUE_TEMPLATE/config.yml", True, ("false", "true", "true")),
+        (".github/workflows/ci.yml", True, ("false", "true", "false")),
+        (".github/scripts/mini-wait.sh", True, ("false", "true", "false")),
+        ("scripts/mini_ios/worker.py", True, ("false", "true", "false")),
     ],
 )
 def test_mini_desktop_independent_of_nightly(
@@ -361,7 +330,6 @@ def test_mini_desktop_independent_of_nightly(
     monkeypatch.setattr(
         subprocess, "check_output", lambda *a, **kw: path.encode() + b"\0"
     )
-    monkeypatch.setattr(ci_mac, "native_source", lambda *a: False)
     ci_mac.main()
     assert output.read_text().splitlines() == [
         f"{key}={value}"
@@ -369,20 +337,12 @@ def test_mini_desktop_independent_of_nightly(
     ]
 
 
-def test_proof_runs_via_stdin_in_isolated_mode(tmp_path):
-    """ci.yml pipes $PR_BASE:scripts/ci_mac.py into `python3 -I - --proof`."""
-    import sys
-
-    script = (ROOT / "scripts/ci_mac.py").read_text(encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, "-I", "-", "--proof"],
-        input=script,
-        cwd=tmp_path,
-        env={"PATH": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        check=False,
+def test_only_explicit_empty_pr_scope_skips_mac_summary():
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    check = " ".join(ci["mac-coverage"]["if"].split())
+    assert check.startswith(
+        "${{ !cancelled() && !(github.event_name == 'pull_request' && needs.changes.result == 'success' && "
     )
-    assert proc.returncode == 0, proc.stderr
-    assert "ModuleNotFoundError" not in proc.stderr
-    assert "No fresh macOS 15 evidence" in proc.stderr
+    for key in ("desktop", "package_mac", "mac15", "mac26", "ios_archive"):
+        assert f"needs.changes.outputs.{key} == 'false'" in check
+    assert check.endswith(") }}")

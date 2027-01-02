@@ -28,7 +28,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
     import { createUserMessage } from '@deepseek-ai/dsh-llm';
     if (!symbols.original || typeof createUserMessage !== 'function') throw new Error('HOST_PEERS_MISSING');
     export const inject=['tools']; export function apply(ctx) {
-    if (!(ctx.root instanceof Context)) throw new Error('DUPLICATE_HOST_CORDIS');
+    if (!(ctx[Context.root] instanceof Context)) throw new Error('DUPLICATE_HOST_CORDIS');
     ctx.tools.register({name:'workspace_echo',description:'Return a workspace value',parameters:{type:'object',properties:{value:{type:'string'}},required:['value']},
       output:{schema:{type:'object'},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},execute:async args=>({echo:args.value})});
   }`;
@@ -89,7 +89,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
     const defaultBundles = await manage({action:'list_bundles'});
     expect(defaultBundles.error, defaultBundles.text).toBe(false);
     expect(JSON.parse(JSON.parse(defaultBundles.text)[0].text).entries).toEqual(expect.arrayContaining([expect.objectContaining({name:'dsh-agent-context',enabled:true})]));
-    expect((await capabilities('tools-empty')).sort()).toEqual(['get_context_remaining', 'history', 'new_context', 'notes']);
+    expect((await capabilities('tools-empty')).sort()).toEqual(['get_context_remaining', 'history', 'new_context', 'notes', 'read_handoff']);
     for (const topic of ['tool', 'prompt', 'service', 'events', 'compaction']) {
       const api = await manage({ action: 'describe_api', topic });
       expect(api.error, api.text).toBe(false);
@@ -130,7 +130,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
     expect(refreshedCatalog.tools.filter(tool => tool.source_group === 'workspace').map(tool => tool.name).sort()).toEqual(['get_context_remaining', 'history', 'new_context', 'notes', 'workspace_echo']);
     expect(await capabilities('tools-a')).not.toContain('schedule_create');
     expect(await capabilities('tools-b')).not.toContain('workspace_echo');
-    expect((await capabilities('tools-empty')).sort()).toEqual(['get_context_remaining', 'history', 'new_context', 'notes']);
+    expect((await capabilities('tools-empty')).sort()).toEqual(['get_context_remaining', 'history', 'new_context', 'notes', 'read_handoff']);
     expect((await call('tools-a2', 'workspace_echo', { value: 'LIVE_WORKSPACE_RESULT' })).text).toContain('LIVE_WORKSPACE_RESULT');
     expect((await call('tools-b', 'workspace_echo', { value: 'denied' })).error).toBe(true);
     phase('update and toggle bundle');

@@ -86,7 +86,7 @@ pub fn append_host_log(paths: Option<&DesktopPaths>, level: &str, message: &str)
 /// Show a native OS alert dialog when `windows_subsystem = "windows"` hides stderr on fatal startup errors.
 pub fn show_fatal_startup_dialog(message: &str, log_path: &Path) {
     let full_msg = format!(
-        "Crewden Desktop 启动失败：{}\n\n诊断日志已写入：\n{}",
+        "Crewden 启动失败：{}\n\n诊断日志已写入：\n{}",
         message,
         log_path.display()
     );
@@ -122,7 +122,7 @@ pub(crate) fn show_error_dialog(full_msg: &str) {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let caption: Vec<u16> = std::ffi::OsStr::new("Crewden Desktop")
+        let caption: Vec<u16> = std::ffi::OsStr::new("Crewden")
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
@@ -142,7 +142,7 @@ pub(crate) fn show_error_dialog(full_msg: &str) {
                 "-e",
                 "on run argv",
                 "-e",
-                "display alert \"Crewden Desktop\" message (item 1 of argv) as critical",
+                "display alert \"Crewden\" message (item 1 of argv) as critical",
                 "-e",
                 "end run",
                 "--",

@@ -1,7 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
-import { inspectDesktopLocalNode } from "./desktop-api";
+import {
+  inspectDesktopLocalNode,
+  mergeDesktopLocalInspect,
+  STATUS_ONLY_LOCAL_INSPECT_OPTIONS,
+  type ScopedDesktopLocalInspect,
+} from "./desktop-api";
 import { isDesktopClient } from "./desktop-context";
 
 /** Context carrying the `agent_id` whose workspace owns relative paths in the current subtree. */
@@ -16,13 +21,18 @@ export function useDesktopLocalAgentMap(): ReadonlyMap<string, { display_name: s
   const user = useAuthStore((s) => s.user);
   const accessToken = useAuthStore((s) => s.accessToken);
   const sessionMode = useAuthStore((s) => s.sessionMode);
+  const client = useQueryClient();
   const enabled =
     isDesktopClient() &&
     Boolean(user && accountEnabled(user) && (accessToken || sessionMode === "offline_cached"));
 
   const query = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
-    queryFn: () => inspectDesktopLocalNode(),
+    queryFn: async () => {
+      const next = await inspectDesktopLocalNode(STATUS_ONLY_LOCAL_INSPECT_OPTIONS);
+      const prev = client.getQueryData<ScopedDesktopLocalInspect>(["desktop", "local-node", user?.id]);
+      return mergeDesktopLocalInspect(prev, next);
+    },
     enabled,
     staleTime: 10_000,
   });
@@ -44,13 +54,18 @@ export function useDesktopLocalNodeId(): string | null {
   const user = useAuthStore((s) => s.user);
   const accessToken = useAuthStore((s) => s.accessToken);
   const sessionMode = useAuthStore((s) => s.sessionMode);
+  const client = useQueryClient();
   const enabled =
     isDesktopClient() &&
     Boolean(user && accountEnabled(user) && (accessToken || sessionMode === "offline_cached"));
 
   const query = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
-    queryFn: () => inspectDesktopLocalNode(),
+    queryFn: async () => {
+      const next = await inspectDesktopLocalNode(STATUS_ONLY_LOCAL_INSPECT_OPTIONS);
+      const prev = client.getQueryData<ScopedDesktopLocalInspect>(["desktop", "local-node", user?.id]);
+      return mergeDesktopLocalInspect(prev, next);
+    },
     enabled,
     staleTime: 10_000,
   });

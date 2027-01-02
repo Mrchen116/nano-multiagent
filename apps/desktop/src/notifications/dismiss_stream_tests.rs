@@ -630,3 +630,119 @@ async fn macos_app_bundle_real_notification_center_selective_dismissal() {
     assert_eq!(read_delivered().len(), 0);
     server.abort();
 }
+
+#[tokio::test]
+async fn stream_handles_conversation_hidden_and_unhidden_events() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let sync_calls = Arc::new(AtomicUsize::new(0));
+    let sync_calls_route = sync_calls.clone();
+
+    let ws_frames: Vec<String> = vec![
+        json!({
+            "op": "event",
+            "event_type": "conversation.hidden",
+            "event_id": 31,
+            "conversation_id": "c-hide",
+            "data": { "conversation_id": "c-hide" }
+        })
+        .to_string(),
+        json!({
+            "op": "event",
+            "event_type": "conversation.unhidden",
+            "event_id": 32,
+            "conversation_id": "c-hide",
+            "data": { "conversation_id": "c-hide" }
+        })
+        .to_string(),
+    ];
+
+    let app = Router::new()
+        .route(
+            "/im/v1/auth/me",
+            get(|| async {
+                (
+                    axum::http::StatusCode::OK,
+                    Json(json!({ "id": "owner", "team_role": "member", "locale": "zh" })),
+                )
+            }),
+        )
+        .route(
+            "/im/v1/sync",
+            get(move || {
+                let count = sync_calls_route.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let items = if count == 0 {
+                        json!([
+                            { "id": "c-hide", "unread_count": 3, "is_muted": false },
+                            { "id": "c-keep", "unread_count": 1, "is_muted": false }
+                        ])
+                    } else {
+                        json!([
+                            { "id": "c-hide", "unread_count": 1, "is_muted": false },
+                            { "id": "c-keep", "unread_count": 1, "is_muted": false }
+                        ])
+                    };
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({ "items": items, "max_event_id": 30 })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/im/v1/auth/ws-ticket",
+            post(|| async { (axum::http::StatusCode::OK, Json(json!({ "ticket": "t-hide" }))) }),
+        )
+        .route(
+            "/im/ws/user",
+            get(move |ws: WebSocketUpgrade| {
+                let frames = ws_frames.clone();
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        for frame in frames {
+                            let _ = socket.send(AxumMsg::Text(frame)).await;
+                        }
+                        let _ = socket
+                            .send(AxumMsg::Close(Some(AxumCloseFrame {
+                                code: 1012,
+                                reason: "done".into(),
+                            })))
+                            .await;
+                    })
+                }
+            }),
+        );
+
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_tmp, host, active) = isolated_session(origin).await;
+    host.state.session_tx.send_if_modified(|cur| {
+        *cur = Some(active.clone());
+        false
+    });
+    let mut tracker = SessionCursorTracker::new(active.storage_key.clone(), "owner".into());
+    let mut retry = StreamRetry {
+        token: Some("tok-hide".into()),
+        ..Default::default()
+    };
+
+    run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+
+    let scope = active.notification_scope();
+    let filters = host.state.notification_center.take_dismiss_filters();
+    assert!(
+        filters.contains(&DismissFilter::ConversationAll {
+            scope: scope.clone(),
+            conversation_id: "c-hide".into(),
+        }),
+        "expected ConversationAll dismiss filter for hidden conversation: {:?}",
+        filters
+    );
+    assert!(
+        sync_calls.load(Ordering::SeqCst) >= 2,
+        "expected conversation.unhidden to trigger authoritative sync"
+    );
+    assert_eq!(host.state.notification_center.unread(), 2);
+
+    server.abort();
+}

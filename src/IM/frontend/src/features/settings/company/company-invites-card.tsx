@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Link2, Plus, RefreshCw } from "lucide-react";
+import { Check, ChevronDown, Copy, Link2, Plus, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { InviteCodeItem } from "@nano/product-contracts/im-identity-http";
 
@@ -73,6 +73,7 @@ export function CompanyInvitesCard() {
   const mode = (config ?? DEFAULT_AUTH_CONFIG).registration_mode;
 
   const [showCustomBuilder, setShowCustomBuilder] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [expiresHours, setExpiresHours] = useState<number | null>(168);
   const [maxUses, setMaxUses] = useState<number | null>(null);
   const [note, setNote] = useState("");
@@ -482,14 +483,22 @@ export function CompanyInvitesCard() {
       )}
 
       {inactiveInvites.length > 0 && (
-        <details className="company-invite-history" data-testid="company-invite-history">
-          <summary>
-            {text(
-              `查看已失效的旧链接（${inactiveInvites.length}）`,
-              `Past inactive links (${inactiveInvites.length})`,
-            )}
-          </summary>
-          <ul className="company-invite-extra-list">
+        <div className="company-invite-history" data-testid="company-invite-history">
+          <button
+            type="button"
+            className="company-invite-history-toggle"
+            aria-expanded={showHistory}
+            onClick={() => setShowHistory((v) => !v)}
+          >
+            <span>
+              {text(
+                `查看已失效的旧链接（${inactiveInvites.length}）`,
+                `Past inactive links (${inactiveInvites.length})`,
+              )}
+            </span>
+            <ChevronDown size={14} className={showHistory ? "is-open" : ""} aria-hidden="true" />
+          </button>
+          <ul className="company-invite-extra-list" hidden={!showHistory}>
             {inactiveInvites.map((item) => (
               <li key={item.id} className="company-invite-extra-row opacity-70">
                 <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
@@ -503,7 +512,7 @@ export function CompanyInvitesCard() {
               </li>
             ))}
           </ul>
-        </details>
+        </div>
       )}
     </section>
   );

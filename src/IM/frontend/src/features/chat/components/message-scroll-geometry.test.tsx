@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { useRef } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -132,6 +133,7 @@ describe("useDesktopHistoryPage stability and scope isolation", () => {
   }) {
     const page = useDesktopHistoryPage(chatId, rootId, enabled);
     const { session } = useDesktopHistory();
+    const seenSeqRef = useRef(0);
     onRender(page ? page.messages.map((m) => m.id) : null);
     return (
       <div>
@@ -139,7 +141,10 @@ describe("useDesktopHistoryPage stability and scope isolation", () => {
         <button
           type="button"
           data-testid="save-seen"
-          onClick={() => { void session?.seen(chatId, "Chat", ["m_live"], session.visitGeneration(chatId)); }}
+          onClick={() => {
+            seenSeqRef.current += 1;
+            void session?.seen(chatId, "Chat", [`m_live_${seenSeqRef.current}`], session.visitGeneration(chatId));
+          }}
         >
           save
         </button>

@@ -6,14 +6,16 @@ import { extractMessageReferences, splitFoldedMessageContent } from "../message-
 import { useCallback, useMemo, useState } from "react";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { useTranslation } from "../../../i18n";
+import { OperationCard } from "./pa-operation-card";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { CredentialRequestCard } from "./credential-request-card";
 import { MessageTaskCards } from "./message-task-cards";
+import { isStandaloneApproval } from "./approval-runs";
 import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
 import type { Actor, Message } from "../chat-types";
 import { AgentProcessingFailedNotice } from "./agent-health-ui";
-import { PermissionCard } from "./permission-card";
+import { PermissionCard, type PermissionCardProps } from "./permission-card";
 import { TokenChip } from "./token-chip";
 import { ToolCallsPanel } from "./tool-calls-panel";
 import { formatSystemNotice } from "../system-notice";
@@ -125,11 +127,12 @@ function parseTaskNoticeOperator(
 }
 
 /** Both reading surfaces preserve card actions, attachments, process history and approvals. */
-export function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
+export function MessageContents({message, approval, participants, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
   submittedMessageId, onSend, onComposeMessage, onCredentialConverged, historyProcess, availableMessageIds, onNavigateMessage,
   onMentionClick}: {
   message: Message;
   participants?: Actor[];
+  approval?: PermissionCardProps["timeline"];
   bodyRef?: React.Ref<HTMLDivElement>;
   onCopyCode?(element:HTMLElement):void;
   readOnly?:boolean;
@@ -175,7 +178,8 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
   const historyMessageId = !message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
     (isHuman && message.delivery_status === "pending")) ? message.id : undefined;
   const enlargeHumanInlineEmoji = Boolean(visibleText) && isHuman && !message.pa_agent_id && !message.attachments?.length && shouldEnlargeInlineEmojis(visibleText);
-
+  const permissionList = message.permission_requests ?? [];
+  const isStandalonePermissionMessage = isStandaloneApproval(message);
   return <WorkspaceAgentContext.Provider value={workspaceOwnerAgentId}>
     {message.sticker && !message.content && (
       <StickerMessageBody
@@ -186,7 +190,7 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
         historyMessageId={historyMessageId}
       />
     )}
-    {message.content && (
+    {message.content && !isStandalonePermissionMessage && (
       <div
         ref={bodyRef}
         data-history-chat={message.conversation_id}
@@ -293,12 +297,14 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
     {isAgent && message.delivery_status === "completed" && message.token_usage && (
       <TokenChip usage={message.token_usage} dataTestId={`message-token-chip-${message.id}`} />
     )}
-    {isAgent && (message.permission_requests ?? [])
-      .filter((req) => req.status !== "resolved")
+    {isAgent && permissionList
+      .filter((req) => isStandalonePermissionMessage || Boolean(req.worker) || req.status !== "resolved")
       .map((req) => (
         <PermissionCard
           key={req.request_id}
           request={req}
+          timeline={approval}
+          standalone={isStandalonePermissionMessage || Boolean(req.worker)}
           readOnly={readOnly}
           disabled={!!req.agent_id && !(participants ?? []).some(p => p.type === "agent" && p.id === req.agent_id)}
           conversationId={message.conversation_id}
@@ -306,6 +312,8 @@ export function MessageContents({message, participants, bodyRef, onCopyCode, rea
           onResolved={() => {/* WS event will update the message status */}}
         />
       ))}
+    {isAgent && message.pa_operation && <OperationCard key={message.pa_operation.operation_ref}
+      message={message} operation={message.pa_operation} readOnly={Boolean(readOnly || isGroup || message.thread_root_message_id)} />}
     {isAgent && (message.event_source_proposals ?? []).map((proposal) => (
       <EventSourceProposalCard
         key={proposal.proposal_id}

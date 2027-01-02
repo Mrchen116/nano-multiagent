@@ -7,6 +7,7 @@ import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
 import type { Conversation, Message } from "../chat-types";
 import { resetComposerStores } from "./composer-draft-store";
+import { readComposerSnapshot, setComposerText } from "./composer-test-helpers";
 import { MessagePane, type MessagePaneProps } from "./message-pane";
 
 vi.mock("../chat-api", () => ({
@@ -113,39 +114,39 @@ describe("Main chat and Thread UI parity", () => {
 
     await screen.findByText("Thread reply");
     const threadEl = document.querySelector(".chat-thread-column") as HTMLElement;
-    const threadInput = within(threadEl).getByRole("textbox") as HTMLTextAreaElement;
-    const mainInput = screen.getAllByRole("textbox").find((el) => el !== threadInput) as HTMLTextAreaElement;
+    const threadInput = within(threadEl).getByRole("textbox");
+    const mainInput = screen.getAllByRole("textbox").find((el) => el !== threadInput)!;
 
     // Slash picker in Thread: first Escape closes only the picker; Thread stays open.
     threadInput.focus();
-    fireEvent.change(threadInput, { target: { value: "/" } });
+    setComposerText(threadInput, "/");
     expect(within(threadEl).getByRole("listbox")).toBeInTheDocument();
 
     fireEvent.keyDown(threadInput, { key: "Escape" });
     expect(within(threadEl).queryByRole("listbox")).not.toBeInTheDocument();
     expect(document.querySelector(".chat-thread-column")).toBeInTheDocument();
 
-    // Mention highlight mirror + MentionPicker scoped to Thread composer:
-    // unbound '@Al' does not highlight until selected; confirmed '@Alice' highlights in mirror.
-    fireEvent.change(threadInput, { target: { value: "@Al" } });
+    // Mention highlight + MentionPicker scoped to Thread composer:
+    // unbound '@Al' does not highlight until selected; confirmed '@Alice' renders as mention node.
+    setComposerText(threadInput, "@Al");
     expect(threadEl.querySelector(".chat-composer-mention-highlight")).toBeNull();
     expect(within(threadEl).getByText("Alice")).toBeInTheDocument();
     fireEvent.keyDown(threadInput, { key: "Enter" });
-    expect(threadInput).toHaveValue("@Alice ");
+    expect(readComposerSnapshot(threadInput).draft).toBe("@Alice ");
     expect(threadEl.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Alice");
-    expect(mainInput).toHaveValue("");
+    expect(readComposerSnapshot(mainInput).draft).toBe("");
 
     // Outside click dismisses MentionPicker without deleting typed @text (both matching and non-matching emails).
-    fireEvent.change(mainInput, { target: { value: "Hey @Al" } });
+    setComposerText(mainInput, "Hey @Al");
     expect(screen.getByText("Alice")).toBeInTheDocument();
     fireEvent.mouseDown(threadInput);
     expect(screen.queryByText("Alice")).not.toBeInTheDocument();
-    expect(mainInput).toHaveValue("Hey @Al");
+    expect(readComposerSnapshot(mainInput).draft).toBe("Hey @Al");
 
     vi.mocked(createMessage).mockResolvedValueOnce(
       makeMessage("email-reply", { thread_root_message_id: "root-1", content: "contact foo@example.com" }),
     );
-    fireEvent.change(threadInput, { target: { value: "contact foo@example.com" } });
+    setComposerText(threadInput, "contact foo@example.com");
     const threadSendBtn = within(threadEl).getByRole("button", { name: "Send" });
     fireEvent.mouseDown(threadSendBtn);
     fireEvent.click(threadSendBtn);
@@ -154,7 +155,7 @@ describe("Main chat and Thread UI parity", () => {
     );
 
     // Leave Main slash picker open (unfocused), focus Thread input, and verify Escape closes Thread cleanly.
-    fireEvent.change(mainInput, { target: { value: "/" } });
+    setComposerText(mainInput, "/");
     expect(screen.getAllByRole("listbox")).toHaveLength(1);
     threadInput.focus();
     fireEvent.keyDown(threadInput, { key: "Escape" });
@@ -332,7 +333,7 @@ describe("Main chat and Thread UI parity", () => {
       dataTransfer: { files: [new File(["bad"], "broken.png", { type: "image/png" })], types: ["Files"] },
     });
     const sendTextOnlyBtn = await within(threadEl).findByRole("button", { name: /Send text only|仅发送文字/ });
-    fireEvent.change(threadInput, { target: { value: "Text only" } });
+    setComposerText(threadInput, "Text only");
     fireEvent.click(sendTextOnlyBtn);
 
     await waitFor(() =>
@@ -349,14 +350,14 @@ describe("Main chat and Thread UI parity", () => {
       dataTransfer: { files: [new File(["pdf"], "spec.pdf", { type: "application/pdf" })], types: ["Files"] },
     });
     await within(threadEl).findByRole("button", { name: /Remove spec\.pdf|移除 spec\.pdf/ });
-    fireEvent.change(threadInput, { target: { value: "With file" } });
+    setComposerText(threadInput, "With file");
     fireEvent.submit(threadInput.closest("form")!);
 
     const reeditTrigger = await within(threadEl).findByRole("button", { name: /Re-edit|重新编辑/ });
     await act(async () => {
       fireEvent.click(reeditTrigger);
     });
-    expect(threadInput).toHaveValue("With file");
+    expect(readComposerSnapshot(threadInput).draft).toBe("With file");
     expect(within(threadEl).getByText("spec.pdf")).toBeInTheDocument();
 
     fireEvent.submit(threadInput.closest("form")!);

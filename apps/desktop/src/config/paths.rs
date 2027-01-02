@@ -11,7 +11,7 @@ fn installed_data_root() -> Result<Option<PathBuf>, String> {
     match result {
         Ok(root) => Ok(Some(PathBuf::from(root))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Cannot read Crewden Desktop storage location: {e}")),
+        Err(e) => Err(format!("Cannot read Crewden storage location: {e}")),
     }
 }
 

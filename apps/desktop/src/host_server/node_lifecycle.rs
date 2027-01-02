@@ -1,11 +1,17 @@
 use super::identity::local_node_caller;
+use super::local_bridge::{
+    apply_desktop_autostart_flag, desktop_active_file_for_config, inspect_local_bridge,
+    is_bridge_fallback_code, resolve_workspace_config_path, runtime_settings_converged,
+    update_runtime_settings_local_bridge, LocalBridgeCallOutcome,
+};
 use super::node_admin::local_admin_task;
 use super::*;
 
+#[must_use]
 pub(crate) async fn stop_managed_node_for_storage_key_async(
     state: &HostSharedState,
     storage_key: &str,
-) {
+) -> StopManagedNodeOutcome {
     let owner_hint = state
         .sessions
         .read()
@@ -22,7 +28,7 @@ pub(crate) async fn stop_managed_node_for_storage_key_async(
     let dev = state.dev_repo_root.clone();
     let lock = state.node_lifecycle_lock(storage_key);
     let key = storage_key.to_string();
-    let _ = tokio::task::spawn_blocking(move || {
+    match tokio::task::spawn_blocking(move || {
         stop_managed_node_for_storage_key(
             &paths,
             dev.as_deref(),
@@ -30,13 +36,22 @@ pub(crate) async fn stop_managed_node_for_storage_key_async(
             &key,
             Some(&runtime_origin_hint),
             owner_hint.as_deref(),
-        );
+        )
     })
-    .await;
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => StopManagedNodeOutcome::Failed {
+            status: 500,
+            code: "node_stop_failed".to_string(),
+            message: format!("Failed joining local-admin stop task: {err}"),
+        },
+    }
 }
 
-pub(crate) async fn stop_solo_node_only(state: &HostSharedState) {
-    stop_managed_node_for_storage_key_async(state, SOLO_STORAGE_KEY).await;
+#[must_use]
+pub(crate) async fn stop_solo_node_only(state: &HostSharedState) -> StopManagedNodeOutcome {
+    stop_managed_node_for_storage_key_async(state, SOLO_STORAGE_KEY).await
 }
 
 /// Re-verify under `node_lifecycle_lock` whether `storage_key` is still eligible for supervision/startup.
@@ -412,8 +427,138 @@ pub(super) async fn handle_local_config(
 ) -> Result<LocalAdminResult, Response> {
     let (_, caller) = local_node_caller(&state, &headers).await?;
     let owner_id = caller.owner_id;
+    let runtime_handle = tokio::runtime::Handle::current();
 
     change_local_node(state, move |state, bundle, storage_key, runtime_origin| {
+        if !LocalAdminCommand::Config.valid_input(&body) {
+            return Err("Invalid local-admin Config request".into());
+        }
+
+        // Fast-path: when proxy is omitted and worker_runtimes + environment are present, try hot-applying
+        // directly over LocalNodeBridge (0 node.exe / GatewayHost.exe spawns).
+        let eligible_fast_path = body.get("proxy").is_none()
+            && body.get("environment").is_some()
+            && body.get("worker_runtimes").is_some();
+        if eligible_fast_path {
+            if let Some(config_path) = resolve_workspace_config_path(&state.paths, storage_key) {
+                let desktop_active = desktop_active_file_for_config(&config_path)
+                    .is_some_and(|path| path.is_file());
+                if config_path.is_file() && desktop_active {
+                    let endpoint = local_node_bridge_endpoint(&config_path);
+                    let outcome = runtime_handle.block_on(update_runtime_settings_local_bridge(
+                        &endpoint,
+                        &owner_id,
+                        body["worker_runtimes"].clone(),
+                        body["tool_approval_model"].clone(),
+                        body["environment"].clone(),
+                        Duration::from_secs(20),
+                    ));
+                    match outcome {
+                        LocalBridgeCallOutcome::Ok(_) => {
+                            if let LocalBridgeCallOutcome::Ok(mut inspect_body) = runtime_handle
+                                .block_on(inspect_local_bridge(
+                                    &endpoint,
+                                    &owner_id,
+                                    None,
+                                    crate::local_node::LocalInspectOptions::default(),
+                                    Duration::from_secs(5),
+                                ))
+                            {
+                                if LocalAdminCommand::Inspect.valid_output(&inspect_body) {
+                                    apply_desktop_autostart_flag(&state.paths, &config_path, &mut inspect_body);
+                                    inspect_body["restarted"] = json!(false);
+                                    return Ok::<_, String>(LocalAdminResult {
+                                        status: StatusCode::OK.as_u16(),
+                                        ok: true,
+                                        body: inspect_body,
+                                    });
+                                }
+                            }
+                            // Hot-apply succeeded; fall back to CLI inspect only if bridge inspect did not validate.
+                            let mut inspect_res = run_local_admin_sync(
+                                &state.paths,
+                                bundle,
+                                runtime_origin,
+                                LocalAdminCommand::Inspect,
+                                Some(&owner_id),
+                                None,
+                                None,
+                                Some(storage_key),
+                            )?;
+                            if inspect_res.ok {
+                                inspect_res.body["restarted"] = json!(false);
+                            }
+                            return Ok(inspect_res);
+                        }
+                        LocalBridgeCallOutcome::Error { code, .. }
+                            if code == "restart_required" || is_bridge_fallback_code(&code) =>
+                        {
+                            // Fall through to CLI config + restart gate below.
+                        }
+                        LocalBridgeCallOutcome::Error {
+                            status,
+                            code,
+                            message,
+                        } => {
+                            return Ok(LocalAdminResult {
+                                status,
+                                ok: false,
+                                body: json!({ "code": code, "detail": message }),
+                            });
+                        }
+                        LocalBridgeCallOutcome::Timeout => {
+                            return Ok(LocalAdminResult {
+                                status: StatusCode::GATEWAY_TIMEOUT.as_u16(),
+                                ok: false,
+                                body: json!({
+                                    "code": "runtime_settings_bridge_timeout",
+                                    "detail": "本机节点热更新设置超时，未重启本机服务，请稍候刷新状态或重试",
+                                }),
+                            });
+                        }
+                        LocalBridgeCallOutcome::ReceiptLost => {
+                            if let LocalBridgeCallOutcome::Ok(mut inspect_body) = runtime_handle
+                                .block_on(inspect_local_bridge(
+                                    &endpoint,
+                                    &owner_id,
+                                    None,
+                                    crate::local_node::LocalInspectOptions::default(),
+                                    Duration::from_secs(5),
+                                ))
+                            {
+                                if LocalAdminCommand::Inspect.valid_output(&inspect_body)
+                                    && runtime_settings_converged(&body, &inspect_body)
+                                {
+                                    apply_desktop_autostart_flag(
+                                        &state.paths,
+                                        &config_path,
+                                        &mut inspect_body,
+                                    );
+                                    inspect_body["restarted"] = json!(false);
+                                    return Ok::<_, String>(LocalAdminResult {
+                                        status: StatusCode::OK.as_u16(),
+                                        ok: true,
+                                        body: inspect_body,
+                                    });
+                                }
+                            }
+                            return Ok(LocalAdminResult {
+                                status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                                ok: false,
+                                body: json!({
+                                    "code": "runtime_settings_bridge_receipt_lost",
+                                    "detail": "本机节点热更新回执中断，未能确认设置是否已生效，未重启本机服务，请刷新状态后确认或重试",
+                                }),
+                            });
+                        }
+                        LocalBridgeCallOutcome::Unreachable => {
+                            // Node stopped or bridge unavailable; fall through to CLI config path below.
+                        }
+                    }
+                }
+            }
+        }
+
         let cfg_res = run_local_admin_sync(
             &state.paths,
             bundle,

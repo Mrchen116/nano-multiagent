@@ -1,6 +1,8 @@
 """Trusted polling side. Install outside all checkouts. Never execute job content."""
 
 import fcntl
+import tempfile
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -17,14 +19,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 if __package__:
-    from . import admission, release, release_worker, source_cache
+    from . import (
+        admission,
+        candidate,
+        ci_paths,
+        failure_logs,
+        release,
+        release_worker,
+        source_cache,
+    )
 else:
     # launchd uses python -I, so only add the trusted install directory.
     sys.path.insert(0, str(ROOT))
-    import admission, release, release_worker, source_cache
+    import admission, candidate, ci_paths, failure_logs, release, release_worker, source_cache
 
-TASKS = ("ios", "desktop", "archive")
-PROTECTED = (".github/", "scripts/ci_", "scripts/mini_ios/", "src/IM/ios/scripts/")
+TASKS = ("candidate", "ios", "desktop", "archive")
 
 
 def task_of(job):
@@ -45,7 +54,7 @@ def roots():
 
 REPO = "Mrchen116/nano-multiagent"
 OWNER, REPO_ID, WORKFLOW = 45305047, 1157761512, 286794183
-RUNS = f"actions/workflows/{WORKFLOW}/runs?event=pull_request&per_page=30"
+RUNS = f"actions/workflows/{WORKFLOW}/runs?per_page=60"
 
 
 def api(path, **fields):
@@ -59,21 +68,60 @@ def trusted(run):
     return (
         run["workflow_id"] == WORKFLOW
         and run["path"] == ".github/workflows/ci.yml"
-        and run["event"] == "pull_request"
         # Other jobs can keep the run queued after this job has started.
         and run["status"] in ("queued", "in_progress")
         and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
         and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER
-        and len(run["pull_requests"]) == 1
-        and run["pull_requests"][0]["head"]["repo"]["id"] == REPO_ID
-        and run["pull_requests"][0]["head"]["sha"] == run["head_sha"]
-        and run["pull_requests"][0]["base"]["ref"] == "develop"
+        and (
+            (
+                run["event"] == "push"
+                and run.get("head_branch") == "develop"
+                and (ROOT / "develop-enabled").is_file()
+            )
+            or (
+                run["event"] == "pull_request"
+                and len(run["pull_requests"]) == 1
+                and run["pull_requests"][0]["head"]["repo"]["id"] == REPO_ID
+                and run["pull_requests"][0]["head"]["sha"] == run["head_sha"]
+                and run["pull_requests"][0]["base"]["ref"] == "develop"
+            )
+        )
+    )
+
+
+def handed_off(job):
+    # A completed dispatcher can only continue an existing lease.
+    return (
+        job["status"] == "completed"
+        and job.get("conclusion") == "success"
+        and {
+            "Wait for authenticated Mini result v3",
+            "Acknowledge asynchronous Mini dispatch",
+        }
+        <= {s["name"] for s in job.get("steps", []) if s.get("conclusion") == "success"}
     )
 
 
 def matches(run, pr, job, claimed_sha=None):
     # develop can advance while testing. A result belongs to the originally
     # verified merge tree, never to a replacement run or a new head.
+    if run["event"] == "push":
+        sha = run["head_sha"]
+        return (
+            trusted(run)
+            and (claimed_sha is None or claimed_sha == sha)
+            and re.fullmatch("[0-9a-f]{40}", sha) is not None
+            and job["run_id"] == run["id"]
+            and job["run_attempt"] == run["run_attempt"]
+            and job["status"] == "in_progress"
+            and job["name"]
+            in [
+                f"Mini {lane} #develop {sha} {flag}"
+                for lane in ("iOS", "archive", "desktop")
+                for flag in ("true", "false")
+                if lane != "archive" or flag == "false"
+            ]
+        )
     sha = claimed_sha or pr["merge_commit_sha"]
     return (
         trusted(run)
@@ -85,14 +133,14 @@ def matches(run, pr, job, claimed_sha=None):
         and pr["base"]["ref"] == "develop"
         and job["run_id"] == run["id"]
         and job["run_attempt"] == run["run_attempt"]
-        and job["status"] == "in_progress"
+        and (job["status"] == "in_progress" or (claimed_sha == sha and handed_off(job)))
         and re.fullmatch(r"[0-9a-f]{40}", sha or "")
         and job["name"]
         in [
             f"Mini {task} #{pr['number']} {sha} {flag}"
-            for task in ("iOS", "desktop", "archive")
+            for task in ("iOS", "desktop", "archive", "candidate")
             for flag in ("true", "false")
-            if task != "archive" or flag == "false"
+            if task not in ("archive", "candidate") or flag == "false"
         ]
     )
 
@@ -120,8 +168,8 @@ def recover(root):
         lease.unlink()
 
 
-def ready(root):
-    stamp = read_signal("ready", root)
+def ready(root, signal="ready"):
+    stamp = read_signal(signal, root)
     marker = root / "draining"
     if not stamp.isdigit() or not 0 <= time.time() - int(stamp) <= 15:
         return False
@@ -136,40 +184,64 @@ def ready(root):
 def current(run, job, claimed_sha=None):
     live = api(f"actions/runs/{run['id']}")
     actual = api(f"actions/jobs/{job['id']}")
-    return (
+    valid = (
         actual["id"] == job["id"]
         and actual["name"] == job["name"]
         and actual["started_at"] == job["started_at"]
         and live["run_attempt"] == run["run_attempt"]
+        and live["event"] == run["event"]
         and live["head_sha"] == run["head_sha"]
         and trusted(live)
         and matches(
             live,
-            api(f"pulls/{run['pull_requests'][0]['number']}"),
+            None
+            if run["event"] == "push"
+            else api(f"pulls/{run['pull_requests'][0]['number']}"),
             actual,
             claimed_sha,
         )
     )
+    # The jobs list can precede publication of the waiter steps. Only promote
+    # the same verified attempt; never infer support from the branch alone.
+    if valid and supports_standby(actual) and not supports_standby(job):
+        job["steps"] = actual["steps"]
+    return valid
 
 
 def safe_files(run):
     number = run["pull_requests"][0]["number"]
-    changed = api(f"pulls/{number}/files?per_page=100")
-    pr = api(f"pulls/{number}")
-    return (
-        pr["head"]["sha"] == run["head_sha"]
-        and 0 < len(changed) == pr["changed_files"]
-        and all(
-            file["filename"]
-            and not file["filename"].startswith(PROTECTED)
-            and not file.get("previous_filename", "").startswith(PROTECTED)
-            for file in changed
+    path = f"pulls/{number}"
+    pr = api(path)
+    count = pr["changed_files"]
+    if pr["head"]["sha"] != run["head_sha"] or count <= 0:
+        return False
+    seen = set()
+    for offset in range(0, count, 100):
+        files = api(f"{path}/files?per_page=100&page={offset // 100 + 1}")
+        if len(files) != min(100, count - offset):
+            return False
+        for file in files:
+            name = file["filename"]
+            if not name or name in seen or ci_paths.protected(name):
+                return False
+            if ci_paths.protected(file.get("previous_filename", "")):
+                return False
+            seen.add(name)
+    # A PR may move between pages. Never grant a mixed file list.
+    if count > 100:
+        live = api(path)
+        return (
+            live["head"]["sha"] == run["head_sha"]
+            and live["base"]["sha"] == pr["base"]["sha"]
+            and live["changed_files"] == count
         )
-    )
+    return True
 
 
 def supports_standby(job):
-    return any(
+    # The standby grant is PR-specific. Push jobs fall back to the ordinary
+    # hosted lane, and must never displace a waiting PR.
+    return " #develop " not in job["name"] and any(
         step["name"] == "Wait for authenticated Mini result v3"
         for step in job.get("steps", [])
     )
@@ -267,6 +339,9 @@ def send_receipt(run, job, message):
         context=f"Mini dispatch {run['id']}/{run['run_attempt']}/{sha}{suffix}",
         state="success",
         description=message,
+        # A link to this dispatch advertises support without changing the
+        # receipt read by older waiters and the hosted standby workflow.
+        target_url=f"https://github.com/{REPO}/actions/runs/{run['id']}/job/{job['id']}",
     )
     print(run["id"], run["run_attempt"], task_of(job), message, flush=True)
 
@@ -290,10 +365,15 @@ def execute(run, job, nonce, window, guard, lane=None):
             )
         return
     notify(run, job, "claimed")
-    if not guard.begin(lane, nonce):
+    if not guard.begin(
+        lane,
+        nonce,
+        job=dict(ticket=ticket(run, job), pr=job["name"].split()[2], sha=sha),
+    ):
         notify(run, job, "cloud:policy")
         return
     request = root / "request.json"
+    resources = ExitStack()
     try:
 
         def publish(data):
@@ -303,31 +383,61 @@ def execute(run, job, nonce, window, guard, lane=None):
             temp.replace(request)
 
         data = dict(nonce=nonce, sha=sha, journey=flag == "true")
+        if task == "candidate":
+            server = resources.enter_context(candidate.receiver(root))
+
+            def publish_candidate(job):
+                job["candidate"] = candidate.commit(source_cache.CACHE, sha)
+                publish(job)
+
         if (ROOT / "source-cache-enabled").is_file():
             try:
-                source_cache.issue(root, data, publish)
+                source_cache.issue(
+                    root, data, publish_candidate if task == "candidate" else publish
+                )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 print(ticket(run, job), "source", type(exc).__name__, flush=True)
                 if not request.exists():
                     notify(run, job, "cloud:download")
                     return
                 # Once published the worker alone owns the verdict.
+        elif task == "candidate":
+            notify(run, job, "cloud:unavailable")
+            return
         else:
             publish(data)
+        if task == "candidate":
+            tmp = resources.enter_context(
+                tempfile.TemporaryDirectory(dir=source_cache.CACHE)
+            )
+            archive = Path(tmp) / "candidate.tar"
         deadline = time.monotonic() + 1140
         recheck = time.monotonic() + 30
         errors = 0
         heartbeat = time.monotonic() + 90
         while time.monotonic() < deadline:
             time.sleep(10)
+            if task == "candidate":
+                candidate.receive(server, nonce, archive)
             result = read_signal(nonce, root)
+            if result == "fail":
+                try:
+                    failure_logs.save(
+                        ROOT, lane, run, job, read_signal("log-owner", root) == nonce
+                    )
+                except OSError as exc:
+                    print(
+                        "failure log", ticket(run, job), type(exc).__name__, flush=True
+                    )
             try:
                 if result or time.monotonic() >= recheck:
                     if not current(run, job, sha):
                         return
                     recheck = time.monotonic() + 30
-                elif api(f"actions/jobs/{job['id']}")["status"] != "in_progress":
-                    return
+                else:
+                    parent = api(f"actions/jobs/{job['id']}")
+                    if parent["status"] != "in_progress" and not handed_off(parent):
+                        return
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 errors += 1
                 print(
@@ -368,12 +478,29 @@ def execute(run, job, nonce, window, guard, lane=None):
                     elif task != "ios" or reason == "withdrawn":
                         result = "fail"
                 if (
-                    result.startswith("cloud:")
+                    task != "candidate"
+                    and result.startswith("cloud:")
                     and supports_standby(job)
                     and window == 35
                 ):
                     # A resource stop is eligible for one fresh arbitration.
                     return (run, job)
+                if result == "pass" and task == "candidate":
+                    if not archive.is_file() or not handed_off(
+                        api(f"actions/jobs/{job['id']}")
+                    ):
+                        notify(run, job, "fail")
+                        return
+                    key = "pr-mac/" + str(run["id"]) + "/" + str(run["run_attempt"])
+                    result = candidate.upload(
+                        release.transfer,
+                        archive,
+                        key,
+                        run["head_sha"],
+                        lambda: notify(run, job, "claimed"),
+                    )
+                    if not current(run, job, sha):
+                        return
                 notify(run, job, result)
                 return
         notify(run, job, "fail")
@@ -381,6 +508,7 @@ def execute(run, job, nonce, window, guard, lane=None):
         (root / "draining").touch()
         request.unlink(missing_ok=True)
         guard.end(lane)
+        resources.close()
         (root / "out" / nonce).unlink(missing_ok=True)
         (root / "out" / (nonce + ".reason")).unlink(missing_ok=True)
 
@@ -406,7 +534,7 @@ def candidates(seen, complete):
         finished = set()
         for job in jobs:
             if not job["name"].startswith(
-                ("Mini iOS #", "Mini desktop #", "Mini archive #")
+                ("Mini iOS #", "Mini desktop #", "Mini archive #", "Mini candidate #")
             ):
                 continue
             if ticket(run, job) in seen or job["status"] == "completed":
@@ -421,6 +549,7 @@ def candidates(seen, complete):
     return sorted(
         waiting,
         key=lambda pair: (
+            pair[0]["event"] == "push",
             TASKS.index(task_of(pair[1])),
             pair[1]["started_at"],
             pair[1]["id"],
@@ -558,17 +687,16 @@ class Dispatcher:
         task = task_of(job)
         elapsed = time.monotonic() - entry.started
         parent = api(f"actions/jobs/{job['id']}")
-        if (
-            parent["status"] != "in_progress"
-            or parent["run_attempt"] != run["run_attempt"]
-        ):
+        if (parent["status"] != "in_progress" and not handed_off(parent)) or parent[
+            "run_attempt"
+        ] != run["run_attempt"]:
             del self.waiting[key]
             if entry.child:
                 withdraw(entry.child)
             return
         # The PR waiter must have acknowledged standby. A delayed receipt
         # after its no-claim deadline must not race the ordinary hosted job.
-        armed = any(
+        armed = handed_off(parent) or any(
             s["name"] == "Resolve Mac standby" and s["status"] == "in_progress"
             for s in parent["steps"]
         )
@@ -652,8 +780,38 @@ class Dispatcher:
 
     def route(self, run, job):
         task = task_of(job)
+        if task == "candidate":
+            if (
+                run["event"] != "pull_request"
+                or not (ROOT / "candidate-enabled").is_file()
+            ):
+                return
+            if not current(run, job) or not 0 <= age(job) < 35:
+                return
+            self.remember(run, job)
+            if not safe_files(run):
+                notify(run, job, "cloud:policy")
+                return
+            # Prefer the warm release-profile cache; both slots still count against the same guard.
+            active = self.running()
+            lane = self.available("desktop2", active) or self.available(
+                "desktop", active
+            )
+            if lane and age(job) < 35:
+                self.start(run, job, 35, lane)
+            else:
+                notify(run, job, "cloud:unavailable")
+            return
         slot = self.slots[task]
         pending = bool(slot.pending) and not supports_standby(job)
+        if run["event"] == "push":
+            if self.waiting or any(s.pending for s in self.slots.values()):
+                return
+            lane = self.available(task, self.running())
+            if lane and 0 <= age(job) < 35 and current(run, job) and 0 <= age(job) < 35:
+                self.remember(run, job)
+                self.start(run, job, 35, lane)
+            return
         key = run["pull_requests"][0]["number"], run["head_sha"]
         if task != "ios" and (ROOT / (task + "-enabled")).is_file():
             if key not in self.safe and safe_files(run):
@@ -725,7 +883,10 @@ class Dispatcher:
                 self.release_request = None
             elif (
                 not active
-                and all(ready(self.guard.roots[t]) for t in TASKS)
+                and all(
+                    ready(r) or (lane == "archive" and ready(r, "idle"))
+                    for lane, r in self.guard.roots.items()
+                )
                 and not any(
                     (r / "draining").exists() and not ready(r)
                     for r in self.guard.roots.values()
@@ -757,7 +918,11 @@ class Dispatcher:
             task = task_of(job)
             if (
                 ticket(run, job) not in self.seen
-                and (supports_standby(job) or not self.slots[task].pending)
+                and (
+                    task == "candidate"
+                    or supports_standby(job)
+                    or not self.slots[task].pending
+                )
                 and (task == "ios" or (ROOT / (task + "-enabled")).is_file())
             ):
                 self.route(run, job)

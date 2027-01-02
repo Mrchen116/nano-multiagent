@@ -13,7 +13,7 @@
 
 .chat-identity-trigger:focus-visible,
 .chat-identity-trigger[aria-expanded="true"] {
-  outline: 2px solid var(--im-accent);
+  outline: 2px solid var(--im-action);
   outline-offset: 3px;
 }
 
@@ -27,7 +27,7 @@
   position: absolute;
   inset: -4px;
   border-radius: 50%;
-  border: 2px solid var(--im-accent);
+  border: 2px solid var(--im-action);
   animation: chat-identity-press-ring 0.45s linear forwards;
   pointer-events: none;
 }
@@ -60,7 +60,7 @@
 }
 
 .chat-header-identity-trigger:hover .chat-pane-title {
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .chat-pane-title-trigger {
@@ -80,12 +80,12 @@
 
 .chat-pane-title-trigger:hover,
 .chat-pane-title-trigger:focus-visible {
-  color: var(--im-accent);
+  color: var(--im-action);
   outline: none;
 }
 
 .chat-pane-title-trigger:focus-visible {
-  outline: 2px solid var(--im-accent);
+  outline: 2px solid var(--im-action);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -118,8 +118,8 @@
 
 .chat-sender-mention-btn:hover,
 .chat-sender-mention-btn:focus-visible {
-  color: var(--im-accent);
-  background: var(--im-accent-soft, color-mix(in srgb, var(--im-accent) 12%, transparent));
+  color: var(--im-action);
+  background: var(--im-tint, var(--im-tint));
   outline: none;
 }
 
@@ -150,7 +150,7 @@
 .chat-system-actor-chip:hover,
 .chat-system-actor-chip:focus-visible {
   background: var(--im-surface-2);
-  color: var(--im-accent);
+  color: var(--im-action);
   outline: none;
 }
 
@@ -168,7 +168,7 @@
 
 .chat-mention-chip--interactive:hover,
 .chat-mention-chip--interactive:focus-visible {
-  background: color-mix(in srgb, var(--im-accent) 12%, transparent);
+  background: var(--im-tint);
   text-decoration: underline;
   outline: none;
 }
@@ -250,7 +250,7 @@
 
 .chat-identity-card-name-link:hover h3,
 .chat-identity-card-name-link:focus-visible h3 {
-  color: var(--im-accent);
+  color: var(--im-action);
   text-decoration: underline;
 }
 
@@ -271,8 +271,8 @@
 }
 
 .chat-identity-card-badge--self {
-  color: var(--im-accent);
-  background: var(--im-accent-soft, var(--im-surface-2));
+  color: var(--im-action);
+  background: var(--im-tint, var(--im-surface-2));
 }
 
 .chat-identity-card-badge--muted {
@@ -289,7 +289,7 @@
 }
 
 .chat-identity-card-owner-link {
-  color: var(--im-accent);
+  color: var(--im-action);
   font-weight: 600;
   text-decoration: none;
 }
@@ -403,7 +403,7 @@
 }
 
 .chat-identity-card-tool code {
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .chat-identity-card-tool small {
@@ -430,7 +430,7 @@
 }
 
 .chat-identity-card-children > button strong {
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .chat-identity-card-children ul {
@@ -451,7 +451,7 @@
 
 .chat-identity-card-children li a,
 .chat-identity-card-session-btn {
-  color: var(--im-accent);
+  color: var(--im-action);
   overflow-wrap: anywhere;
   text-decoration: none;
   border: 0;
@@ -477,7 +477,7 @@
 }
 
 .chat-identity-card-more {
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .chat-identity-card-computer {
@@ -501,7 +501,7 @@
 }
 
 .chat-identity-card-spinner {
-  color: var(--im-accent);
+  color: var(--im-action);
   animation: chat-identity-card-spin 0.85s linear infinite;
 }
 
@@ -544,14 +544,14 @@
 }
 
 .chat-identity-card-btn--primary {
-  background: var(--im-accent);
-  border-color: var(--im-accent);
-  color: var(--im-accent-fg, #fff);
+  background: var(--im-action);
+  border-color: var(--im-action);
+  color: var(--im-action-fg);
 }
 
 .chat-identity-card-btn--primary:hover:not(:disabled) {
   filter: brightness(0.96);
-  background: var(--im-accent);
+  background: var(--im-action);
 }
 
 .chat-identity-card-btn:disabled {

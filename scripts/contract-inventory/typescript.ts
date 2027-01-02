@@ -518,7 +518,7 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
     } else if (key === 'get' && args[1] && ts.isObjectLiteralExpression(args[1]) && property(args[1],'websocket')?.kind === ts.SyntaxKind.TrueKeyword) {
       enqueue('websocket','provider');
     } else if (builtin('net') && ['connect','createConnection','createServer'].includes(name)) {
-      const local = /\/apps\/node\/src\/local-(?:admin|bridge)\.ts$/.test(call.getSourceFile().fileName);
+      const local = /\/apps\/node\/src\/local-(?:admin(?:-bridge)?|bridge)\.ts$/.test(call.getSourceFile().fileName);
       enqueue(local ? 'desktop-local-ipc' : 'ipc', name === 'createServer' ? 'provider' : 'consumer');
     } else if (builtin('child_process') && ['spawn','exec','execFile','fork','spawnSync','execSync','execFileSync'].includes(name)) {
       enqueue('subprocess', 'consumer');
@@ -540,10 +540,16 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
       const stream = input?.getText() ?? '';
       const boundary = /\b(?:stdin|stdout|stderr)\b/.test(stream) ? 'stdio' : stream === 'socket' ? 'ipc' : 'line-stream';
       add(call, boundary, 'consumer', dynamic(input ?? args[0]), compact(expr));
-    } else if (key === 'write' && receiver && /\/apps\/node\/src\/local-admin\.ts$/.test(call.getSourceFile().fileName) && args[0]) {
-      const frame = ts.isBinaryExpression(args[0]) ? args[0].left : args[0];
-      if (ts.isCallExpression(frame) && frame.expression.getText() === 'JSON.stringify') {
-        const obj = frame.arguments[0];
+    } else if (/\/apps\/node\/src\/local-admin(?:-bridge)?\.ts$/.test(call.getSourceFile().fileName)
+        && (key === 'write' && receiver && args[0] || key === 'sendBridgeRpcFrame' && !receiver && args[1])) {
+      let obj: ts.Expression | undefined;
+      if (key === 'sendBridgeRpcFrame') {
+        obj = initializer(args[1]) ?? args[1];
+      } else {
+        const frame = ts.isBinaryExpression(args[0]) ? args[0].left : args[0];
+        if (ts.isCallExpression(frame) && frame.expression.getText() === 'JSON.stringify') obj = frame.arguments[0];
+      }
+      if (obj) {
         const method = ts.isObjectLiteralExpression(obj) && property(obj, 'method');
         const type = method && checker.getTypeAtLocation(method);
         add(call,'desktop-local-ipc','consumer',type && type.isStringLiteral() ? type.value : messageType(obj),compact(expr));

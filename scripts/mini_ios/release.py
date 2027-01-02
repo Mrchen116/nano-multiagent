@@ -48,8 +48,18 @@ def find(api, seen):
                 r"(ghcr\.io/mrchen116/crewden-im@sha256:[a-f0-9]{64})",
                 job["name"],
             )
-            if match and match[1] == run["head_sha"] and step(job, "Wait for Mini"):
-                return key, run, job, match.groups()
+            if not match or not step(job, "Wait for Mini"):
+                continue
+            target, dispatch = match[1], run["head_sha"]
+            # Both the dispatcher and the build session verify the pinned ancestry.
+            if target != dispatch:
+                comparison = api(f"compare/{target}...{dispatch}?per_page=1")
+                if (
+                    comparison["status"] != "ahead"
+                    or comparison["merge_base_commit"]["sha"] != target
+                ):
+                    continue
+            return key, run, job, match.groups()
 
 
 def step(job, name):
@@ -62,8 +72,8 @@ def capacity(root, active=False):
     internal, external, normal = admission.resources()
     safe = (
         normal
-        and internal > (25 if active else 32)
-        and external > 50
+        and internal >= (15 if active else 20)
+        and external > (50 if active else 100)
         and not (root / "maintenance").exists()
     )
     if active or not safe:
@@ -185,7 +195,8 @@ def transfer(archive, key, sha):
 
 def execute(api, root, request):
     key, run, job, args = request
-    sha = run["head_sha"]
+    dispatch_sha = run["head_sha"]
+    target_sha = args[0]
 
     def checked_api(*args, **kwargs):
         for attempt in range(4):
@@ -198,7 +209,7 @@ def execute(api, root, request):
 
     def report(message):
         checked_api(
-            f"statuses/{sha}",
+            f"statuses/{dispatch_sha}",
             context="Mini " + key.replace("/", " ", 1),
             description=message,
             state="success",
@@ -234,7 +245,7 @@ def execute(api, root, request):
             raise ValueError("NanoCI volume identity")
         with tempfile.TemporaryDirectory(dir=STORE, prefix="release-") as tmp:
             archive = build(root, Path(tmp), *args)
-            message = transfer(archive, key, sha) if archive else "cloud"
+            message = transfer(archive, key, target_sha) if archive else "cloud"
     except Exception:
         report("fail")
         raise

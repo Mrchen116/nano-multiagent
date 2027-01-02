@@ -74,7 +74,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
     );
 
     const link = await screen.findByTestId("node-guardrail-add-api-link");
-    expect(screen.getByText(/尚未开启 AI 安全把关（未配模型 API）/)).toBeVisible();
+    expect(screen.getByTestId("node-guardrail-zero-api-guide")).toHaveTextContent("未配模型 API");
     expect(screen.queryByLabelText("安全审核模型")).toBeNull();
     expect(link).toHaveAttribute(
       "href",
@@ -123,7 +123,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
     );
 
     const select = await screen.findByLabelText("安全审核模型");
-    expect(select).toHaveTextContent("外部引擎用 deepseek:deepseek-v4-flash");
+    expect(select).toHaveTextContent("自动跟随默认（deepseek-v4-flash）");
     expect(select).not.toHaveTextContent("nano-e0d3ee43");
   });
 
@@ -214,6 +214,7 @@ describe("feat-1168 guardrail models & nodes UX", () => {
         onSubmit={vi.fn()}
       />,
     );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     expect(screen.getByTestId("acp-env-guardrail-note")).toHaveTextContent(/只供这个 ACP 引擎自己使用/);
     await user.type(screen.getByLabelText("显示名称"), "Studio ACP");
     await user.type(screen.getByLabelText("可执行命令"), "studio-acp");

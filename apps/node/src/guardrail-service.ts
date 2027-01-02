@@ -3,6 +3,7 @@ import type { CliMainRuntime, ComputerUseReviewRequest, ComputerUseReviewResult 
 import type { NodeConfiguration } from './configuration.js';
 import type { ModelConfiguration, ModelDefinition, ModelProvider } from './model-types.js';
 import type { PartitionRuntime } from './runtime-partitions.js';
+import { effectiveDshProvider } from './providers.js';
 
 interface ResolvedGuardrailModel {
   provider: ModelProvider;
@@ -70,7 +71,7 @@ export function resolveEffectiveGuardrailReviewer(
   const resolved = resolveGuardrailEntry(llm);
   if (!resolved) return null;
   return {
-    provider: resolved.provider.name,
+    provider: effectiveDshProvider(resolved.provider),
     model: resolved.model.id ?? resolved.model.name,
   };
 }

@@ -2,7 +2,7 @@
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {createHash, randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
-import {writeFileSync} from 'node:fs';
+import {existsSync, writeFileSync} from 'node:fs';
 import {lstat, mkdir, mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual, promisify} from 'node:util';
@@ -11,7 +11,7 @@ import {load as loadYaml} from 'js-yaml';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
 import {resolveAgentHome} from './agent-home.js';
 import type {AgentConfiguration} from './index.js';
-import {prepareProfile, RpcError, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
+import {buildProviderPatches, prepareProfile, RpcError, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
 import {WINDOWS_RM_RETRY_OPTIONS} from './fs-retry.js';
 import {terminateRuntimeTree} from './runtime-health.js';
 
@@ -82,7 +82,7 @@ const cleanupFailed = () => new InspectionError('catalog_cleanup_failed', 'Tempo
 function installedProfile(input: ConfigurationInspection): boolean {
   if (input.profilePatch === undefined || (Array.isArray(input.profilePatch) && input.profilePatch.length === 0)) return true;
   // Reverse RPCs carry the active partition's parsed YAML, including its model settings.
-  const providerPatch = input.providers ? [{id:'llm-pi-ai',config:{providers:input.providers}}] : [];
+  const providerPatch = input.providers ? buildProviderPatches(input.providers) : [];
   return [false,true].some(agentDeletion => isDeepStrictEqual(input.profilePatch, standardProfilePatch(providerPatch, agentDeletion)));
 }
 
@@ -919,7 +919,15 @@ async function otherGroupMemberAlive(pgid: number): Promise<boolean> {
 async function processInfo(pid: number): Promise<{command:string;startMs?:number;children?:number[]} | undefined> {
   if (process.platform === 'win32') {
     // Recovery must verify the inspection ID before acting on a reused PID.
-    const {stdout} = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    const candidate = join(
+      process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    const powershell = existsSync(candidate) ? candidate : 'powershell.exe';
+    const {stdout} = await execute(powershell, ['-NoProfile', '-NonInteractive', '-Command',
       `$ErrorActionPreference='Stop'
        $p = $null
        $children = @()

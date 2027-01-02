@@ -3,13 +3,10 @@
   --home-muted: #756886;
   --home-green: #6b43d8;
   --home-line: #e2d9ed;
-  --im-bg: #eee9fb;
+  --im-bg: #fcfbfe;
   --im-text: var(--home-ink);
   --im-text-muted: var(--home-muted);
   --im-topbar-fg: var(--home-ink);
-  --im-accent: var(--home-green);
-  --im-accent-2: #5732bf;
-  --im-accent-soft: #e6ddf8;
   --im-border: var(--home-line);
   --im-border-strong: #c7b9dc;
   --im-surface-2: #f4f0fa;
@@ -18,6 +15,14 @@
   font-family: 'Helvetica Neue', 'PingFang SC', sans-serif;
   color: var(--home-ink);
   background: var(--im-bg);
+}
+
+/* Public site keeps its brand-purple actions (spec non-goal). In-app pages that share
+   .product-entry (auth, onboarding, bind confirm) keep the app's ink/tint roles. */
+.public-home.product-entry {
+  --im-action: var(--home-green);
+  --im-action-hover: #5732bf;
+  --im-tint: #e6ddf8;
 }
 
 .product-header {
@@ -40,8 +45,8 @@
 
 .product-header a { text-decoration: none; }
 .product-brand { color: var(--home-ink); flex: none; }
-.product-brand .im-nano-brand { white-space: nowrap; font-size: 30px; gap: 10px; }
-.product-brand svg { width: 36px; height: 36px; }
+.product-brand .im-nano-brand { white-space: nowrap; font-size: 25px; gap: 11px; letter-spacing: -0.03em; }
+.product-brand svg { width: 38px; height: 38px; padding: 6px; border-radius: 12px 12px 12px 4px; background: #ffe588; border: 1px solid #efd062; color: var(--im-brand); box-shadow: 0 4px 10px -4px rgb(209 158 29 / 0.28); }
 .product-nav { display: flex; align-items: center; gap: 30px; margin-left: auto; font-size: 13px; color: var(--home-muted); }
 .product-nav a:hover, .product-signin:hover { color: var(--home-green); }
 .product-header-actions { display: flex; gap: 22px; align-items: center; margin-left: auto; }

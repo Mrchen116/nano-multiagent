@@ -128,10 +128,69 @@ export function isVideoAttachment(fileName: string, contentType?: string | null)
   return resolvePlayableVideoMime(fileName, contentType) !== null;
 }
 
+/** Maximum number of attachments permitted on a single chat message. */
+export const MAX_MESSAGE_ATTACHMENTS = 5;
+
+/** Maximum byte size permitted for a raster image attachment upload (10 MiB). */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/** Maximum byte size permitted for a non-image file attachment upload (25 MiB). */
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+/** Maximum concurrent attachment uploads permitted per owner across server and clients. */
+export const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2;
+
+/** Safe raster image MIME types eligible for inline preview and vision decoding. */
+export const RASTER_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+const UPLOAD_MIME_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
+
+/** Check whether a declared MIME type is a safe raster image (excludes SVG and other active/non-raster formats).
+ *
+ * Args:
+ *   contentType: Raw or parameterized MIME string.
+ * Returns:
+ *   True only for PNG, JPEG, GIF, or WebP.
+ */
+export function isRasterImageMime(contentType: string | null | undefined): boolean {
+  if (typeof contentType !== 'string') return false;
+  const normalized = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return RASTER_IMAGE_MIME_TYPES.has(normalized);
+}
+
 /** Infer the type used by native IM uploads when no specific type was supplied. */
 export function nativeAttachmentMimeType(extension: string): string {
   const suffix = extension.toLowerCase();
   if (suffix === '.svg') return 'image/svg+xml';
   if (suffix === '.patch' || suffix === '.diff') return 'text/plain';
   return commonTypes.get(suffix) ?? 'application/octet-stream';
+}
+
+/** Normalize an uploaded attachment's MIME type with extension fallback matching IM server rules.
+ *
+ * Args:
+ *   fileName: Original attachment filename used when the declared MIME type is absent or generic.
+ *   mimeType: Optional declared MIME type header or File.type value.
+ * Returns:
+ *   Normalized lowercase MIME type string.
+ */
+export function normalizeUploadedAttachmentMime(fileName: string, mimeType?: string | null): string {
+  const declared = (mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const validDeclared = declared && UPLOAD_MIME_TYPE_RE.test(declared) ? declared : '';
+  if (validDeclared && validDeclared !== 'application/octet-stream') return validDeclared;
+  const ext = normalizedAttachmentExtension(fileName);
+  return nativeAttachmentMimeType(ext ? `.${ext}` : '');
+}
+
+/** Resolve the authoritative upload byte limit for an attachment based on its normalized MIME type.
+ *
+ * Args:
+ *   fileName: Attachment filename used for extension fallback when `mimeType` is missing or generic.
+ *   mimeType: Optional declared MIME type (may include parameters such as `; charset=...`).
+ * Returns:
+ *   `MAX_IMAGE_BYTES` (10 MiB) for raster images, otherwise `MAX_FILE_BYTES` (25 MiB).
+ */
+export function resolveAttachmentUploadByteLimit(fileName: string, mimeType?: string | null): number {
+  const normalized = normalizeUploadedAttachmentMime(fileName, mimeType);
+  return RASTER_IMAGE_MIME_TYPES.has(normalized) ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
 }

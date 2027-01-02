@@ -1673,7 +1673,7 @@ export class WorkRecords {
     const candidates = all(
       this.db,
       `SELECT DISTINCT s.root_agent_id FROM agent_work_sessions s
-       WHERE NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=s.root_agent_id)
+       WHERE NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=s.root_agent_id AND (d.state!='failed' OR d.purged=1))
          AND (
            (SELECT COUNT(*) FROM agent_work_turns t JOIN agent_work_sessions s2 ON s2.session_id=t.session_id WHERE s2.root_agent_id=s.root_agent_id) > ?
            OR EXISTS (
@@ -1701,7 +1701,7 @@ export class WorkRecords {
        JOIN agent_work_sessions s ON s.session_id=i.session_id
        WHERE octet_length(i.payload) > ?
          AND i.kind NOT IN ('permission','control_result','retry_summary','cron_trigger','cron_delivery','recording_degraded','model_fallback')
-         AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=s.root_agent_id)
+         AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=s.root_agent_id AND (d.state!='failed' OR d.purged=1))
          AND NOT EXISTS (SELECT 1 FROM agent_work_active_turns a WHERE a.session_id=i.session_id AND a.turn_id=i.turn_id)
        LIMIT ?`,
       workItemPreviewBytes,

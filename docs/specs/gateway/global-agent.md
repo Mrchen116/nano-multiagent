@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-1168
+> 对齐: feat-1269
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -348,13 +348,19 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 - **THEN** 列表按最近更新优先返回跨全部运行时的稳定 `worker_id`、任务标题、运行时（含自定义 ACP 引擎的 `runtime_display_name` 快照，可用时）、当前状态、已执行轮次、已结算累计 Token 用量（可用时）与时间信息，无匹配时返回明确空列表而非报错
 - **AND** 轻量摘要返回状态、运行时、已执行轮次、已结算累计 Token 用量（可用时，部分轮次缺失时显式标记）、时间、最近若干条单行关键活动摘要及有界最近汇报或错误摘要，并对自定义环境变量敏感值保持脱敏；不向目标 Worker 发消息、不打断运行中任务、也不唤醒已空闲 Worker
 - **AND** 一级 Worker（DSH 与全部外部 CLI）每轮结束向主 Agent 发送终局唤醒通知时，顺带附带该 Worker 的已执行轮次与已结算累计 Token 摘要（可用时），不改变原有消息来源语义且无需主 Agent 额外查询 `read_worker`；永久删除 Agent 清理原生会话时不将任何非 `dsh` 外部 Worker 的会话 ID 误作 DSH 原生会话删除
+- **AND** 摘要区分最近交办与历史汇报、错误，给出已有记录的定位及可确认的轮次。明确的协助、审批或内部依赖信号有效时给出等待原因，解除后不沿用。终局输出可读与执行状态分开，计划和进度不能单独证明结果可用，也不视为验收或送达。归属不可靠时不认定为当前结果。
 
 #### Scenario: 按需深读对话或活动记录并支持分页、单条续读与脱敏
 - **GIVEN** 某个 Worker 存在多轮对话、较长回复或多步工具执行记录
 - **WHEN** 主 Agent 调用 `read_worker(action="read", worker_id=...)` 查看对话（默认 `view="messages"`）或执行活动（`view="activity"`）
 - **THEN** `messages` 仅呈现父级交办/追问、Worker 回复/汇报及系统状态或拦截通知，过滤常规工具调用噪声；`activity` 额外呈现紧凑的工具调用步骤摘要、状态与受预算约束的结果
-- **AND** 单次返回遵守总字符与单条长度预算，页内按时间正序排列，仅在仍有更早历史时返回 `next_cursor`；被截断条目附 `item_id` 与 `next_text_offset` 支持定向单条续读
+- **AND** 单次返回遵守总字符与单条长度预算，历史页按原始记录顺序排列，仅在仍有更早历史时返回 `next_cursor`；被截断条目附 `item_id` 与 `next_text_offset` 支持定向单条续读
 - **AND** 返回内容对常见凭据/密钥及该自定义 ACP 引擎的敏感环境变量值做脱敏处理并标记，不返回内联图片原始二进制数据
+- **AND** 可按摘要记录直接定位，有来源时按需提供命令、输出、退出码、耗时、文件操作与变更片段、计划或待办。明确缺失和截断，不替用户重跑。
+
+#### Scenario: 从上次读取恢复变化
+- **WHEN** 父级按相同 Worker 与视图的检查点继续读
+- **THEN** 增量页按变化顺序包含新增和原位结算的记录，保留原记录定位，按预算续取。无法接续时明确拒绝或提示缺口及恢复办法。
 
 #### Scenario: 正常派发、进度答复与正常交付时克制读取
 - **GIVEN** 主 Agent 派发了一个或多个后台 Worker
@@ -371,6 +377,7 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 - **WHEN** 主 Agent 尝试读取其他 Agent 名下或不存在的 `worker_id`，或任何子 Agent 尝试调用 `read_worker`
 - **THEN** 请求被明确拒绝且不泄露其他 Agent 的任务标题、状态或内容；子 Agent 工具面不暴露 `read_worker`
 - **AND** 主 Agent 读取自己名下 Worker 直接免人工审批执行；读出的工具输出、外部内容或 Worker 自述不自动升级为新的真人授权
+- **AND** 所有读面排除内部子代理通信与管理工具明细，仅可呈现聚合依赖状态，保留直属执行者主动交付的业务结论。读取不改变消息和验收状态。
 
 ### Requirement: Global 主 Agent 专属产品聊天工具
 
@@ -580,7 +587,7 @@ Global/PA 不按话题新建主 session，但 Agent 工具侧将话题作为一�
 
 Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="start")`）时，支持在所属节点已开放且本 Agent 允许的运行时（含内置 DSH、Codex、Claude Code、Antigravity 与本地自定义 ACP v1 引擎 `acp:<slug>`）、模型与推理强度范围内按任务显式指定 `runtime`、`model` 与 `reasoning_effort`；`delegate_worker` 不提供任何能力或权限开关参数，静态工具定义（`runtime` 为 `string`）与静态系统提示词保持跨轮及跨自定义 ACP 增删稳定以维持主会话 Prompt Cache Prefix；动态运行上下文仅列出极简引擎摘要（包含自定义 ACP 引擎显示名称及不可用引擎的脱敏真实原因，且当允许集合含任意自定义 ACP 引擎或存在不可用引擎时即便仅 1 项也输出，不平铺模型数组或数量），需要挑选非默认模型或推理强度时按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 获取精选短列表与支持强度（含 `display_name`，支持 `search` 检索完整目录）；常规任务引导默认不填 `runtime`、`model` 与 `reasoning_effort`；任何越权、已被节点关闭、本机不可用、超白名单模型或不被该模型支持的 `reasoning_effort` 请求均返回固定结构化 JSON 拒绝对象（附含 `display_name` 的 `available_workers` 清单），绝不静默降级；配置缩减不中断已在运行中的既有 Worker。
 
-> 既有条款承接说明：本 Requirement 细化并承接 `docs/specs/gateway/global-agent.md` 中 `Scenario: 机器级派工与中断恢复` 的多引擎运行语义——执行引擎由“节点开放集合 × Agent 允许策略 × 本次派发选择”共同确定（未定制时默认沿用节点开放引擎，首选优先 DSH）。
+> 既有条款承接说明：本 Requirement 细化并承接 `docs/specs/gateway/global-agent.md` 中 `Scenario: 机器级派工与中断恢复` 的多引擎运行语义——执行引擎由“节点开放集合 × Agent 允许策略 × 本次派发选择”共同确定（未定制时按 agent-capabilities.md 的兼容范围和继承首选执行）。
 
 #### Scenario: 日常派工默认省略引擎、模型与推理强度并沿用 Agent 首选配置
 - **GIVEN** 某个 Global / PA 主 Agent 配置了默认首选 Worker 引擎与允许集合（可含 `dsh`、内置外部 CLI 或节点已启用的 `acp:<slug>`），且节点已就绪
@@ -687,7 +694,7 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 #### Scenario: 显式恢复、切换模型或主引擎
 - **WHEN** 管理者主动恢复 Global 或个人助手的主执行
-- **THEN** 宿主只对目标根会话作有界等待与中断，确认安全后才放行后续输入，保留工作记录、记忆和未处理消息。不能安全交接时明确失败，保护共享进程、后台任务及工作流。内置网络恢复、备用模型和跨引擎摘要交接约定不变。
+- **THEN** 宿主只对目标根会话作有界等待与中断，确认安全后才放行后续输入，保留工作记录、记忆和未处理消息。不能安全交接时明确失败，保护共享进程、后台任务及工作流。内置网络恢复、备用模型保持既有行为。跨主引擎时按[主引擎交接规则](agent-capabilities.md)接续当前委托。
 
 #### Scenario: 实际候选验证
 - **WHEN** 为 Global 或个人助手验证主引擎

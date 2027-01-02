@@ -186,6 +186,7 @@ struct ChatMessageView: View {
     var onCardFocus: (() -> Void)?
     var cachedInteractiveSummary: CachedInteractiveCardSummary? = nil
     var isOffline = false
+    var operationChat: ((String) -> Void)?
     let refreshed: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var showProcess = false
@@ -415,7 +416,18 @@ struct ChatMessageView: View {
                     }
                 }
             }
-            if !message.content.isEmpty {
+            let permissionList = message.permission_requests ?? []
+            let isStandalonePermissionMessage =
+                message.sender_type == "agent"
+                && !permissionList.isEmpty
+                && !hasProcess
+                && (message.process_summary?.total ?? 0) == 0
+                && message.attachments.isEmpty
+                && message.interactive == nil
+                && (message.task_cards?.isEmpty ?? true)
+                && (permissionList.contains { $0.worker != nil }
+                    || isLegacyPermissionFallbackContent(message.content, permissions: permissionList))
+            if !message.content.isEmpty && !isStandalonePermissionMessage {
                 let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
                 let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
                 if !visibleContent.isEmpty {
@@ -506,9 +518,14 @@ struct ChatMessageView: View {
                     if expanded && message.process_summary != nil { refreshed() }
                 }
             }
-            ForEach(message.permission_requests ?? []) { permission in
+            ForEach(permissionList.filter { isStandalonePermissionMessage || $0.worker != nil || $0.status != "resolved" }) { permission in
                 ChatPermissionCard(client: client, conversationID: message.conversation_id, messageID: message.id, permission: permission, readOnly: readOnly, refreshed: refreshed)
                     .textSelection(.disabled)
+            }
+            if message.sender.type == "agent", let operation = message.pa_operation {
+                ChatPAOperationCard(chat: chat, message: message, operation: operation,
+                                    readOnly: readOnly || isOffline || operationChat == nil, openChat: operationChat)
+                    .id(operation.operation_ref)
             }
             ForEach(message.event_source_proposals ?? []) { proposal in
                 ChatEventSourceProposalCard(client: client, proposal: proposal, readOnly: readOnly, refreshed: refreshed)
@@ -611,7 +628,7 @@ struct ChatMessageView: View {
     private func toolView(_ tool: ChatToolCall) -> some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
-                if let approval = tool.approval { Label(approval == "user_allow" ? L("已授权", "Authorized") : L("已拒绝", "Denied"), systemImage: "hand.raised") }
+                if let approval = tool.approval { Label(toolApprovalBadgeLabel(approval), systemImage: "hand.raised") }
                 if let reason = tool.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                 if let output = tool.output { Text(output).font(.callout).textSelection(.enabled) }
                 if let input = tool.input { NavigationLink(L("输入", "Input")) { JSONDetailPage(value: input) } }
@@ -803,28 +820,41 @@ struct ChatPermissionCard: View {
     private var isResolved: Bool { permission.status == "resolved" }
     private var isInvalidated: Bool { permission.status == "invalidated" }
     private var isSubmitted: Bool { permission.status == "submitted" || submitted }
-    private var isPendingActionable: Bool { !isResolved && !isInvalidated && !isSubmitted && !readOnly }
+    private var isLocallyExpired: Bool {
+        guard !isResolved && !isInvalidated && !isSubmitted, let expiresAt = permission.expires_at else { return false }
+        return Date().timeIntervalSince1970 * 1000 >= expiresAt
+    }
+    private var isPendingActionable: Bool { !isResolved && !isInvalidated && !isSubmitted && !readOnly && !isLocallyExpired }
 
-    private var invalidatedLabel: String {
-        switch permission.reason {
-        case "agent_disabled":
-            return L("审批已失效 · Agent 已停用", "Permission expired · Agent disabled")
-        case "collaboration_scope_restricted":
-            return L("审批已失效 · 协作权限已变更", "Permission expired · Collaboration scope changed")
-        default:
-            return L("审批已失效", "Permission expired")
+    private var presentation: PermissionPresentation {
+        var effective = permission
+        if submitted && effective.status == "pending" {
+            effective.status = "submitted"
         }
+        return presentPermissionRequest(permission: effective)
     }
 
-    private var summarySnippet: String? {
-        guard case .object(let dict) = permission.tool_input else {
-            if case .string(let text) = permission.tool_input, !text.isEmpty { return text }
-            return nil
+    private var workerSubtitle: String? {
+        guard let worker = permission.worker else { return nil }
+        let runtimeName = worker.runtime_display_name ?? worker.runtimeDisplayName ?? worker.runtime
+        if worker.isMainAgent == true || worker.label.isEmpty {
+            return runtimeName
         }
-        for key in ["command", "cmd", "script", "path", "file_path", "target", "url", "query"] {
-            if let value = dict[key]?.stringValue, !value.isEmpty { return value }
+        return "\(runtimeName) · \(worker.label)"
+    }
+
+    private var expiryText: String? {
+        guard !isResolved && !isInvalidated && !isSubmitted, let expiresAt = permission.expires_at else { return nil }
+        let remainingMs = expiresAt - Date().timeIntervalSince1970 * 1000
+        if remainingMs <= 0 {
+            return L("正在确认超时状态…", "Checking expiration…")
         }
-        return nil
+        if remainingMs < 60_000 {
+            let seconds = max(1, Int(ceil(remainingMs / 1000.0)))
+            return L("约 \(seconds) 秒内有效", "Expires in ~\(seconds)s")
+        }
+        let minutes = max(1, Int(ceil(remainingMs / 60_000.0)))
+        return L("约 \(minutes) 分钟内有效", "Expires in ~\(minutes)m")
     }
 
     private func isRejectOption(_ option: ChatPermissionOption, index: Int) -> Bool {
@@ -836,38 +866,70 @@ struct ChatPermissionCard: View {
         return index > 0 && permission.options.count == 2
     }
 
-    private var resolvedDecisionLabel: String {
-        guard let decisionID = permission.decision, !decisionID.isEmpty else { return "" }
-        return permission.options.first { $0.id == decisionID }?.label ?? decisionID
+    private func localizedOptionLabel(_ option: ChatPermissionOption) -> String {
+        switch option.id {
+        case "allow_once": return L("允许本次", "Allow once")
+        case "allow_session": return L("本会话内允许", "Allow for session")
+        case "allow_always": return L("总是允许", "Always allow")
+        case "deny": return L("拒绝", "Deny")
+        default: return option.label
+        }
+    }
+
+    private var statusSymbol: String {
+        switch presentation.statusTone {
+        case "allowed": return "checkmark.circle.fill"
+        case "denied": return "xmark.circle.fill"
+        case "timed_out": return "clock.badge.exclamationmark"
+        case "submitted": return "clock.arrow.circlepath"
+        case "neutral": return "slash.circle"
+        default: return "hand.raised.fill"
+        }
+    }
+
+    private var statusBadgeTone: CrewdenIconTone {
+        switch presentation.statusTone {
+        case "allowed": return .success
+        case "denied": return .danger
+        case "timed_out", "pending": return .warm
+        case "submitted": return .brand
+        default: return .neutral
+        }
+    }
+
+    private var statusForegroundColor: Color {
+        switch presentation.statusTone {
+        case "allowed": return .green
+        case "denied": return .red
+        case "timed_out", "pending": return .orange
+        case "submitted": return NanoTheme.accent
+        default: return NanoTheme.muted
+        }
     }
 
     var body: some View {
+        let viewModel = presentation
         VStack(alignment: .leading, spacing: 10) {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) {
-                        headerIdentity
+                        headerIdentity(viewModel)
                         paramsToggleButton
                     }
                 } else {
                     HStack(alignment: .center, spacing: 8) {
-                        headerIdentity
+                        headerIdentity(viewModel)
                         Spacer(minLength: 4)
                         paramsToggleButton
                     }
                 }
             }
 
-            Text(permission.question)
-                .font(.subheadline)
-                .foregroundStyle(NanoTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let snippet = summarySnippet, !showParams {
-                Text(snippet)
+            if let target = viewModel.target, !showParams {
+                Text(target)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(NanoTheme.ink)
-                    .lineLimit(2)
+                    .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
@@ -878,8 +940,40 @@ struct ChatPermissionCard: View {
                     }
             }
 
+            if let contextReason = viewModel.contextReason {
+                Text(contextReason)
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let decisionReason = viewModel.decisionReason {
+                HStack(alignment: .top, spacing: 4) {
+                    Text(L("拒绝说明：", "Denial note:"))
+                        .font(.caption.weight(.semibold))
+                    Text(decisionReason)
+                        .font(.caption)
+                }
+                .foregroundStyle(.red)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if let expiryText {
+                Text(expiryText)
+                    .font(.caption2)
+                    .foregroundStyle(isLocallyExpired ? Color.orange : NanoTheme.muted)
+            }
+
             if showParams {
                 VStack(alignment: .leading, spacing: 8) {
+                    if !permission.tool_name.isEmpty {
+                        Text(L("工具：", "Tool: ") + permission.tool_name)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(NanoTheme.muted)
+                    }
                     ViewThatFits(in: .vertical) {
                         Text(permission.tool_input.prettyPrinted)
                             .font(.system(.caption2, design: .monospaced))
@@ -918,22 +1012,12 @@ struct ChatPermissionCard: View {
                 }
             }
 
-            if isResolved {
+            if isResolved || isInvalidated {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text(L("已处理：", "Resolved: ") + resolvedDecisionLabel)
+                    Image(systemName: statusSymbol).foregroundStyle(statusForegroundColor)
+                    Text(viewModel.statusLabel)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(NanoTheme.muted)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else if isInvalidated {
-                HStack(spacing: 6) {
-                    Image(systemName: "slash.circle").foregroundStyle(NanoTheme.muted)
-                    Text(invalidatedLabel)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(NanoTheme.muted)
+                        .foregroundStyle(statusForegroundColor)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -972,7 +1056,7 @@ struct ChatPermissionCard: View {
                         .disabled(busy)
                     }
                 }
-            } else {
+            } else if !isLocallyExpired {
                 Text(L("当前会话只读，无法处理审批", "Read-only conversation; approval unavailable"))
                     .font(.caption)
                     .foregroundStyle(NanoTheme.muted)
@@ -983,7 +1067,7 @@ struct ChatPermissionCard: View {
             }
         }
         .padding(12)
-        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(isResolved || isInvalidated ? NanoTheme.canvas : NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(isPendingActionable ? NanoTheme.accent.opacity(0.26) : NanoTheme.border, lineWidth: 1)
@@ -992,22 +1076,28 @@ struct ChatPermissionCard: View {
         .sheet(isPresented: $showReasonSheet) { reasonSheet }
     }
 
-    private var headerIdentity: some View {
+    private func headerIdentity(_ viewModel: PermissionPresentation) -> some View {
         HStack(alignment: .center, spacing: 8) {
             CrewdenIconBadge(
-                symbol: isResolved ? "checkmark.shield.fill" : isInvalidated ? "slash.circle" : "hand.raised.fill",
-                tone: isResolved ? .success : isInvalidated ? .neutral : .warm,
+                symbol: statusSymbol,
+                tone: statusBadgeTone,
                 size: 28
             )
             VStack(alignment: .leading, spacing: 2) {
-                Text(isResolved ? L("操作已审批", "Action reviewed") : isInvalidated ? L("审批已失效", "Approval expired") : L("需要你确认操作", "Approval needed"))
+                Text(viewModel.statusLabel)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(isResolved ? Color.green : isInvalidated ? NanoTheme.muted : Color.orange)
+                    .foregroundStyle(statusForegroundColor)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(permission.tool_name)
+                Text(viewModel.title)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(NanoTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                if let subtitle = workerSubtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(NanoTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -1017,7 +1107,7 @@ struct ChatPermissionCard: View {
             withAnimation(.easeInOut(duration: 0.16)) { showParams.toggle() }
         } label: {
             HStack(spacing: 3) {
-                Text(showParams ? L("收起", "Hide") : L("参数", "Params"))
+                Text(showParams ? L("收起", "Hide") : L("详情", "Details"))
                 Image(systemName: showParams ? "chevron.up" : "chevron.down")
                     .font(.caption2.weight(.bold))
             }
@@ -1056,7 +1146,7 @@ struct ChatPermissionCard: View {
                     ProgressView().controlSize(.mini).tint(isPrimary ? NanoTheme.surface : NanoTheme.ink)
                 }
                 VStack(spacing: 1) {
-                    Text(option.label)
+                    Text(localizedOptionLabel(option))
                     if !option.description.isEmpty && permission.options.count != 2 {
                         Text(option.description)
                             .font(.caption2)
@@ -1079,7 +1169,7 @@ struct ChatPermissionCard: View {
                         Button {
                             selectedOptionID = option.id
                         } label: {
-                            CrewdenRow(option.label, subtitle: option.description.isEmpty ? nil : option.description) {
+                            CrewdenRow(localizedOptionLabel(option), subtitle: option.description.isEmpty ? nil : option.description) {
                                 Image(systemName: chosen?.id == option.id ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(chosen?.id == option.id ? NanoTheme.accent : NanoTheme.muted)
                             }
@@ -1121,7 +1211,7 @@ struct ChatPermissionCard: View {
             static let imRequests: Set<IMNativeOperation> = [.chatRelayPermission]
             let message_id: String; let decision: String; let reason: String?
         }
-        let trimmedReason = reasonText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedReason = option.id == "deny" ? reasonText?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         busy = true; submittingOptionID = option.id; error = nil
         defer { busy = false; submittingOptionID = nil }
         do {
@@ -1228,13 +1318,7 @@ struct ChatEventSourceProposalCard: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(NanoTheme.border, lineWidth: 1)
-        }
-        .textSelection(.disabled)
+        .chatProposalSurface()
     }
 
     private func cancel() async {

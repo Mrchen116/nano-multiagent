@@ -10,10 +10,12 @@ interface BubbleActionsOptions {
   onRetryProcessing: MessagePaneProps["onRetryProcessing"];
   onFork: MessagePaneProps["onFork"];
   onSendRef: React.RefObject<MessagePaneProps["onSend"]>;
+  forceScrollToBottomRef?: React.MutableRefObject<boolean>;
 }
 
 export function useBubbleActions({
-  historyProcess, onComposeMessage, onCredentialConverged, onRetryProcessing, onFork, onSendRef
+  historyProcess, onComposeMessage, onCredentialConverged, onRetryProcessing, onFork, onSendRef,
+  forceScrollToBottomRef,
 }: BubbleActionsOptions) {
   const historyProcessLoadRef = useRef(historyProcess?.load);
   historyProcessLoadRef.current = historyProcess?.load;
@@ -57,8 +59,11 @@ export function useBubbleActions({
     [],
   );
   const handleInteractionSend = useCallback(
-    (input: InteractionReplyInput, key: string) => Promise.resolve(onSendRef.current("", [], input, key)),
-    [],
+    (input: InteractionReplyInput, key: string) => {
+      if (forceScrollToBottomRef) forceScrollToBottomRef.current = true;
+      return Promise.resolve(onSendRef.current("", [], input, key));
+    },
+    [forceScrollToBottomRef],
   );
 
   return {

@@ -579,7 +579,13 @@ export function ToolCallRow({ call, expanded, onExpandedChange, detailFooter }: 
           <span className={`chat-tool-call-gate chat-tool-call-gate--${verdict}`}>
             {verdict === "allow"
               ? t("chat.messagePane.toolGateAllowed")
-              : t("chat.messagePane.toolGateDenied")}
+              : verdict === "timed_out"
+                ? t("chat.messagePane.toolGateTimedOut")
+                : verdict === "cancelled"
+                  ? t("chat.messagePane.toolGateCancelled")
+                  : verdict === "unavailable"
+                    ? t("chat.messagePane.toolGateUnavailable")
+                    : t("chat.messagePane.toolGateDenied")}
           </span>
         )}
         {unsent && <span>{sendState === "pending_revalidation" ? "待发送" : "未发送"}</span>}

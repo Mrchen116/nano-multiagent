@@ -1,6 +1,7 @@
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const fetch = vi.hoisted(() => vi.fn());
 vi.mock("../auth/auth-fetch", () => ({ authFetch: fetch }));
@@ -22,9 +23,83 @@ describe("local device acceptance", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("local Gateway terminal");
     expect(screen.getByText("Agents: a, b")).toBeInTheDocument();
   });
-  it("does not consume legacy query tokens", () => {
+  it("does not consume legacy query tokens and offers recovery exits instead of infinite loading", () => {
     page("/bind/confirm?token=legacy");
     expect(screen.getByRole("button",{name:"Connect this node"})).toBeDisabled();
+    expect(screen.queryByText(/Loading node details/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Link invalid or expired/i)).toBeInTheDocument();
+    expect(screen.getByRole("link",{name:"Connection guide"})).toHaveAttribute("href","/onboarding");
+    expect(screen.getByRole("link",{name:"Back to home"})).toHaveAttribute("href","/chat");
+  });
+  it("stops loading and exposes recovery actions when inspect fails for an expired link", async () => {
+    fetch.mockResolvedValueOnce({ok:false,status:410,json:async()=>({detail:"expired"})});
+    page("/bind/confirm#token=expired-token");
+    expect(await screen.findByText(/Link invalid or expired/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Loading node details/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("link",{name:"Connection guide"})).toBeInTheDocument();
+    expect(screen.getByRole("link",{name:"Back to home"})).toBeInTheDocument();
+    expect(screen.getByRole("link",{name:/Switch account/i})).toBeInTheDocument();
+  });
+  it("preserves progress, retry, and cancel (decline) when status refresh transiently returns 503 after acceptance (03)", async () => {
+    const user = userEvent.setup();
+    fetch
+      .mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node-1",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_account"})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node-1",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_local_confirmation"})})
+      .mockResolvedValueOnce({ok:false,status:503,json:async()=>({detail:"temporarily unavailable"})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({state:"cancelled"})});
+
+    render(
+      withMemoryRouter(
+        createTestQueryClient(),
+        <Routes>
+          <Route path="/bind/confirm" element={<BindConfirmPage />} />
+          <Route path="/chat" element={<div data-testid="chat-home">Chat</div>} />
+        </Routes>,
+        { initialEntries: ["/bind/confirm#token=live-token"] },
+      ),
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Connect this node" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Connect this node" }));
+
+    // Transient 503 on post-accept status refresh must NOT collapse into invalid-link state or hide Cancel.
+    expect(await screen.findByTestId("bind-poll-error")).toBeInTheDocument();
+    expect(screen.getByText("Work Mac")).toBeInTheDocument();
+    expect(screen.queryByText(/switch accounts above/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
+
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    expect(cancelBtn).toBeEnabled();
+    await user.click(cancelBtn);
+    expect(fetch).toHaveBeenCalledWith(
+      "/im/v1/device-binding/decline",
+      expect.objectContaining({ body: JSON.stringify({ browser_token: "live-token" }) }),
+    );
+    expect(await screen.findByTestId("chat-home")).toBeInTheDocument();
+  });
+  it("exits waiting state into expired recovery when post-accept status refresh returns backend HTTP 409 (B)", async () => {
+    const user = userEvent.setup();
+    fetch
+      .mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node-1",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_account"})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node-1",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_local_confirmation"})})
+      .mockResolvedValueOnce({ok:false,status:409,json:async()=>({detail:"binding operation invalid or expired"})});
+
+    page("/bind/confirm#token=expiring-token");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Connect this node" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Connect this node" }));
+
+    // HTTP 409 invalid/expired must stop waiting immediately, hide Cancel, and offer recovery links without contradictory prompts.
+    expect(await screen.findByRole("link", { name: "Connection guide" })).toHaveAttribute("href", "/onboarding");
+    expect(screen.getByRole("link", { name: "Back to home" })).toHaveAttribute("href", "/chat");
+    expect(screen.queryByTestId("bind-poll-error")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Waiting for confirmation on this computer/i)).not.toBeInTheDocument();
+  });
+  it("shows Switch account exit when inspect returns 409 receiving account already fixed (B)", async () => {
+    fetch.mockResolvedValueOnce({ok:false,status:409,json:async()=>({detail:"receiving account already fixed"})});
+    page("/bind/confirm#token=other-account-token");
+    expect(await screen.findByText(/locked to another account/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Switch account/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Connection guide" })).toBeInTheDocument();
   });
   it("returns the confirmed computer to the signed-in account's setup", async () => {
     useAuthStore.getState().setSession({access_token:"test",user:{...TEST_AUTH_USER, }});

@@ -49,8 +49,13 @@ concurrency:
 
 jobs:
   source:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     outputs:
+      mini: ${{ steps.evidence.outputs.mini }}
+      mac15: ${{ steps.evidence.outputs.mac15 }}
       im_image: ${{ steps.image.outputs.ref }}
       windows: ${{ steps.platform.outputs.windows }}
       desktop: ${{ steps.platform.outputs.desktop }}
@@ -71,6 +76,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Check develop ancestry and macOS 15 daily evidence
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: python3 -I scripts/ci_release_evidence.py
       - name: Verify public IM image before building installers
         id: image
         env:
@@ -147,7 +160,7 @@ jobs:
     steps:
       - name: Wait for Mini
         id: wait
-        if: github.ref == 'refs/heads/develop' && github.sha == inputs.commit && github.actor_id == '45305047'
+        if: github.ref == 'refs/heads/develop' && needs.source.outputs.mini == 'true' && github.actor_id == '45305047'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -211,7 +224,7 @@ jobs:
   mac-15:
     name: Release wire contracts (macos-15)
     needs: source
-    if: needs.source.outputs.desktop == 'true'
+    if: needs.source.outputs.desktop == 'true' && needs.source.outputs.mac15 != 'true'
     permissions:
       contents: read
     runs-on: macos-15
@@ -231,7 +244,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -345,7 +358,7 @@ jobs:
         run: python -m pip install "PyYAML>=6,<7"
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
       - uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
@@ -394,7 +407,9 @@ jobs:
       (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
       (needs.desktop-windows.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.desktop-windows.result == 'skipped')) &&
       (needs.desktop.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.desktop.result == 'skipped')) &&
-      (needs.mac-15.result == 'success' || (needs.source.outputs.desktop == 'false' && needs.mac-15.result == 'skipped')) &&
+      (needs.mac-15.result == 'success' ||
+       (needs.source.outputs.mac15 == 'true' && needs.mac-15.result == 'skipped') ||
+       (needs.source.outputs.desktop == 'false' && needs.mac-15.result == 'skipped')) &&
       ((inputs.macos_distribution == 'unnotarized' && needs.verify-macos.result == 'skipped') ||
        (inputs.macos_distribution == 'developer-id-notarized' && needs.verify-macos.result == 'success'))
     runs-on: ubuntu-latest
@@ -408,7 +423,7 @@ jobs:
           ref: ${{ inputs.commit }}
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
       - name: Require the successful producer's artifact ID
         env:
           RELEASE_COMMIT: ${{ inputs.commit }}

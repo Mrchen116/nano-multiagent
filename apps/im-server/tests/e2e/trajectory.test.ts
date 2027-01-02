@@ -28,7 +28,7 @@ it.each([true, false])('pairs a shared Work reader separately from device traffi
   cleanups.push(() => node.terminate());
   await once(node, 'open');
   expect(node.extensions).toBe('permessage-deflate');
-  node.send(JSON.stringify({ type: 'ready', observerId: prepare.payload.scope.observerId, version: '0.2.2-rc.5' }));
+  node.send(JSON.stringify({ type: 'ready', observerId: prepare.payload.scope.observerId, version: '0.4.0-rc.2' }));
   expect((await browserFrames.next()).type).toBe('ready');
   expect(browser.extensions).toBe(compression ? 'permessage-deflate' : '');
   const reused = new WebSocket(url); cleanups.push(() => reused.terminate());
@@ -46,7 +46,7 @@ it.each([true, false])('pairs a shared Work reader separately from device traffi
   const viewer = createReadonlyTransport(channel.port2 as unknown as MessagePort, {onGenerationChanged:()=>{}});
   cleanups.push(()=>{viewer.dispose(); channel.port1.close(); channel.port2.close();});
   bindViewerPort(parentPort, ()=>browser.readyState === WebSocket.OPEN, req=>browser.send(JSON.stringify(req)));
-  const result = viewer.rpc.call('/api','session/page',{});
+  const result = viewer.rpc.call('/api','session/events',{});
   const request = await nodeFrames.next(frame=>frame.type==='call' && frame.method==='session/page');
   node.send(JSON.stringify({type:'result',observerId:prepare.payload.scope.observerId,requestId:request.requestId,value:{ok:true,value:{items:['via-real-port']}}}));
   sendViewerResponse(parentPort,await browserFrames.next(frame=>frame.requestId===request.requestId));
@@ -148,7 +148,7 @@ it('admits same-origin LAN chat and authorized trajectory without spending the t
   cleanups.push(() => node.terminate());
   await once(node, 'open');
   const observerId = prepare.payload.scope.observerId;
-  node.send(JSON.stringify({ type: 'ready', observerId, version: '0.2.2-rc.5' }));
+  node.send(JSON.stringify({ type: 'ready', observerId, version: '0.4.0-rc.2' }));
   const browser = new WebSocket(url, lan);
   cleanups.push(() => browser.terminate());
   expect(await new Frames(browser).next()).toMatchObject({ type: 'ready', observerId });
@@ -166,7 +166,7 @@ it.each([false,true])('pairs an authorized prepared reader without repeating nod
     node = new WebSocket(f.base.replace('http:','ws:')+`/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`);
     cleanups.push(()=>node!.terminate());
     await once(node,'open');
-    node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.2-rc.5'}));
+    node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.4.0-rc.2'}));
   };
   if(nodeFirst) await pairNode();
   const url=f.base.replace('http:','ws:')+`/im/ws/agent-trajectory?ticket=${grant.body.ticket}&agent_id=global&session_id=prepared-main`;
@@ -198,7 +198,7 @@ it('expires an unclaimed prepared reader even when the node has already paired',
   const grant=await f.http('POST','/im/v1/agents/global/trajectory/prepare',{session_id:'prepared-main'},f.tokens.bob);
   const prepare=await device.frames.next(frame=>frame.type==='trajectory.prepare');
   const node=new WebSocket(f.base.replace('http:','ws:')+`/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`);cleanups.push(()=>node.terminate());await once(node,'open');
-  node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.2-rc.5'}));
+  node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.4.0-rc.2'}));
   // Bound the real expiry separately from process startup and password hashing in the fixture.
   const remaining = Math.max(0,grant.body.expires_at - Date.now());
   expect(grant.body.expires_in).toBe(15);
@@ -271,7 +271,7 @@ it('bounds first-frame preparation in either pairing order and keeps successful 
   }
   const retry = await connect(false);
   expect(stalled.map(reader => reader.observerId)).not.toContain(retry.observerId);
-  retry.node.send(JSON.stringify({ type: 'ready', observerId: retry.observerId, version: '0.2.2-rc.5' }));
+  retry.node.send(JSON.stringify({ type: 'ready', observerId: retry.observerId, version: '0.4.0-rc.2' }));
   expect(await retry.frames.next()).toMatchObject({ type: 'ready', observerId: retry.observerId });
   // The readiness deadline must not become a limit on quiet, established readers.
   await new Promise(resolve => setTimeout(resolve, 31_000));

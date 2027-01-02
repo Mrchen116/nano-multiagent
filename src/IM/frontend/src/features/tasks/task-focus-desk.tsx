@@ -9,6 +9,8 @@ import { useIsMobile } from "../../hooks/use-is-mobile";
 import { getCurrentLanguage, useTranslation } from "../../i18n";
 import { listConversations } from "../chat/chat-api";
 import type { Conversation } from "../chat/chat-types";
+import { AnchoredPortal } from "../chat/components/anchored-portal";
+import { isImeComposing } from "../chat/ime-guard";
 import { useAuthStore } from "../auth/auth-store";
 import { listContacts } from "../chat/contacts-api";
 import {
@@ -76,6 +78,11 @@ export function TaskFocusDesk({
   const [sectionCursors, setSectionCursors] = useState<Partial<Record<TaskFocusSection, string | null>>>({});
   const toastTimer = useRef<number | null>(null);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
+  const openMenuPanelRef = useRef<HTMLDivElement | null>(null);
+  const scopeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const assigneeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const chatFilterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const createTargetBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setSearchInput(queryText);
@@ -99,13 +106,38 @@ export function TaskFocusDesk({
   }, [viewerId, scope, assigneeType, assigneeId, conversationFilter, queryText]);
 
   useEffect(() => {
+    if (!openMenu) return;
+    const activeTrigger =
+      openMenu === "scope"
+        ? scopeBtnRef.current
+        : openMenu === "assignee"
+          ? assigneeBtnRef.current
+          : openMenu === "chatFilter"
+            ? chatFilterBtnRef.current
+            : openMenu === "createTarget"
+              ? createTargetBtnRef.current
+              : null;
     const onDocClick = (event: MouseEvent) => {
-      if (openMenu && menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (openMenuPanelRef.current?.contains(target)) return;
+      if (activeTrigger?.contains(target)) return;
+      setOpenMenu("");
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         setOpenMenu("");
       }
     };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [openMenu]);
 
   useEffect(
@@ -592,6 +624,7 @@ export function TaskFocusDesk({
           {/* Scope pill popover */}
           <div className="tasks-menu-anchor">
             <button
+              ref={scopeBtnRef}
               type="button"
               className="tasks-pill-select"
               aria-expanded={openMenu === "scope"}
@@ -602,7 +635,16 @@ export function TaskFocusDesk({
               <span aria-hidden>▾</span>
             </button>
             {openMenu === "scope" && (
-              <div className="tasks-popover-menu tasks-popover-menu--right" role="menu">
+              <AnchoredPortal
+                anchorRef={scopeBtnRef}
+                panelRef={openMenuPanelRef}
+                placement={isMobile ? "below-start" : "below"}
+                gap={7}
+                viewportPadding={8}
+                onAnchorHidden={() => setOpenMenu("")}
+                className="tasks-popover-menu tasks-popover-menu--right"
+                role="menu"
+              >
                 {(
                   [
                     ["mine", t("tasks.focus.scopeMine"), t("tasks.focus.scopeMineDesc")],
@@ -634,7 +676,7 @@ export function TaskFocusDesk({
                     {scope === val && <span aria-hidden>✓</span>}
                   </button>
                 ))}
-              </div>
+              </AnchoredPortal>
             )}
           </div>
 
@@ -642,6 +684,7 @@ export function TaskFocusDesk({
           {scope === "assignee" && (
             <div className="tasks-menu-anchor">
               <button
+                ref={assigneeBtnRef}
                 type="button"
                 className="tasks-pill-select"
                 aria-label={t("tasks.assignee")}
@@ -652,7 +695,16 @@ export function TaskFocusDesk({
                 <span aria-hidden>▾</span>
               </button>
               {openMenu === "assignee" && (
-                <div className="tasks-popover-menu tasks-popover-menu--right" role="menu">
+                <AnchoredPortal
+                  anchorRef={assigneeBtnRef}
+                  panelRef={openMenuPanelRef}
+                  placement={isMobile ? "below-start" : "below"}
+                  gap={7}
+                  viewportPadding={8}
+                  onAnchorHidden={() => setOpenMenu("")}
+                  className="tasks-popover-menu tasks-popover-menu--right"
+                  role="menu"
+                >
                   {(contactsQuery.data ?? []).map(contact => {
                     const cType = contact.kind === "human" ? "user" : "agent";
                     const cId = contact.agent_id ?? contact.user_id;
@@ -678,7 +730,7 @@ export function TaskFocusDesk({
                       </button>
                     );
                   })}
-                </div>
+                </AnchoredPortal>
               )}
             </div>
           )}
@@ -687,6 +739,7 @@ export function TaskFocusDesk({
           {accessibleChats.length > 0 && (
             <div className="tasks-menu-anchor">
               <button
+                ref={chatFilterBtnRef}
                 type="button"
                 className="tasks-pill-select"
                 aria-label={t("tasks.focus.conversationFilter")}
@@ -697,7 +750,16 @@ export function TaskFocusDesk({
                 <span aria-hidden>▾</span>
               </button>
               {openMenu === "chatFilter" && (
-                <div className="tasks-popover-menu tasks-popover-menu--right" role="menu">
+                <AnchoredPortal
+                  anchorRef={chatFilterBtnRef}
+                  panelRef={openMenuPanelRef}
+                  placement={isMobile ? "below-start" : "below"}
+                  gap={7}
+                  viewportPadding={8}
+                  onAnchorHidden={() => setOpenMenu("")}
+                  className="tasks-popover-menu tasks-popover-menu--right"
+                  role="menu"
+                >
                   <button
                     type="button"
                     role="menuitemradio"
@@ -727,7 +789,7 @@ export function TaskFocusDesk({
                       {conversationFilter === chat.id && <span aria-hidden>✓</span>}
                     </button>
                   ))}
-                </div>
+                </AnchoredPortal>
               )}
             </div>
           )}
@@ -807,6 +869,7 @@ export function TaskFocusDesk({
         <form className="tasks-quick-create" onSubmit={e => void submitQuickCapture(e)}>
           <div className="tasks-menu-anchor">
             <button
+              ref={createTargetBtnRef}
               type="button"
               className={`tasks-pill-select ${
                 targetIsPersonal ? "tasks-pill-select--butter" : "tasks-pill-select--mint"
@@ -820,7 +883,16 @@ export function TaskFocusDesk({
               <span aria-hidden>▾</span>
             </button>
             {openMenu === "createTarget" && writableChats.length > 0 && (
-              <div className="tasks-popover-menu" role="menu">
+              <AnchoredPortal
+                anchorRef={createTargetBtnRef}
+                panelRef={openMenuPanelRef}
+                placement="below-start"
+                gap={7}
+                viewportPadding={8}
+                onAnchorHidden={() => setOpenMenu("")}
+                className="tasks-popover-menu"
+                role="menu"
+              >
                 {writableChats.map(chat => {
                   const personal = isPersonalConversation(chat);
                   const selected = chat.id === targetChatId;
@@ -846,7 +918,7 @@ export function TaskFocusDesk({
                     </button>
                   );
                 })}
-              </div>
+              </AnchoredPortal>
             )}
           </div>
 

@@ -185,7 +185,7 @@ def test_real_entrypoints_with_local_toolchain_doubles(tmp_path, task, flag, cod
     tools = tmp_path / "node/bin"
     tools.mkdir(parents=True)
     for name, cmd in {
-        "node": 'if [[ $1 == -p ]]; then echo "$0"; else echo v24.22.1; fi',
+        "node": 'if [[ $1 == -p ]]; then echo "$0"; else echo v24.22.3; fi',
         "pnpm": "if [[ $1 == -v ]]; then echo 11.7.0; fi",
         "sw_vers": "echo 26.5.2",
         "xcodebuild": "echo Xcode 26.4.1",
@@ -220,6 +220,30 @@ def test_real_entrypoints_with_local_toolchain_doubles(tmp_path, task, flag, cod
         assert commands.count(f"{tools}/node /bin/bash 2 2\n") == (1 if code else 3)
     else:
         assert "build archive" in commands
+
+
+def test_worker_rejects_old_node_before_build(tmp_path):
+    import shutil
+
+    script = tmp_path / "run.sh"
+    shutil.copy(worker.ROOT / "run.sh", script)
+    tools = tmp_path / "node/bin"
+    tools.mkdir(parents=True)
+    for name, cmd in {
+        "node": "echo v24.22.1",
+        "pnpm": "echo 11.7.0",
+        "sw_vers": "touch started; exit 42",
+    }.items():
+        program = tools / name
+        program.write_text(f"#!/bin/bash\n{cmd}\n")
+        program.chmod(0o700)
+    result = subprocess.run(
+        ["/bin/bash", script, JOB["sha"], "false"],
+        cwd=tmp_path,
+        env=dict(os.environ, NANO_SLOT=str(tmp_path), NANO_TASK="desktop"),
+    )
+    assert result.returncode != 0
+    assert not (tmp_path / "started").exists()
 
 
 def test_volume_loss_during_build_kills_group_before_cloud(slot):
@@ -429,3 +453,41 @@ def test_desktop_sandboxes_cannot_read_or_clean_other_slot(monkeypatch):
                 check=True,
             )
             assert (peer / "target/cache").read_text() == "other build"
+
+
+@pytest.mark.parametrize(
+    "task,second",
+    [
+        ("ios", False),
+        ("desktop", False),
+        ("desktop", True),
+        ("archive", False),
+    ],
+)
+def test_external_slot_system_disk_limits(slot, monkeypatch, task, second):
+    monkeypatch.setattr(worker, "TASK", task)
+    monkeypatch.setattr(worker, "SECOND", second)
+    monkeypatch.setattr(worker, "BASE", worker.external_slot(task))
+    monkeypatch.setattr(worker, "storage_reason", lambda *_: "")
+    monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: b"1")
+    disk = Mock()
+    monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: disk)
+    for active, threshold in [(False, 20), (True, 15)]:
+        disk.free = threshold * 2**30 - 1
+        assert worker.pressure_reason(active) == "disk"
+        disk.free += 1
+        assert worker.pressure_reason(active) == ""
+
+
+def test_low_system_disk_preserves_external_build_cache(slot, monkeypatch):
+    monkeypatch.setattr(worker, "TASK", "ios")
+    cache = worker.BASE / "DerivedData"
+    cache.mkdir(parents=True)
+    monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: Mock(free=19 * 2**30))
+    worker.trim_cache()
+    assert cache.exists()
+    monkeypatch.setattr(
+        worker.subprocess, "check_output", lambda *_: b"5242881 DerivedData"
+    )
+    worker.trim_cache()
+    assert not cache.exists()

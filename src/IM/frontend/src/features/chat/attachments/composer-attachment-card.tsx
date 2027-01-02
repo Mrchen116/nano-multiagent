@@ -104,12 +104,14 @@ export function ComposerAttachmentCard({ item, busy, retryClock, onRemove, onRet
   const seconds = Math.max(0, Math.ceil(((item.retryAt ?? 0) - retryClock) / 1000));
   const reason = item.code === "capacity" ? t("chat.messagePane.attachmentCapacity")
     : item.code === "tooLarge" ? t("chat.messagePane.attachmentTooLarge")
+    : item.code === "emptyFile" ? (zh ? "不能上传空文件（0 字节）。" : "Empty files (0 bytes) cannot be uploaded.")
     : item.code === "unsupportedType" ? t("chat.messagePane.attachmentUnsupportedType")
     : item.code === "invalidImage" ? (zh ? "图片内容与格式不匹配，请重新复制或选择图片" : "Image contents do not match its format. Copy or choose the image again.")
     : item.code === "cooldown" ? t("chat.messagePane.attachmentCooldown")
     : t("chat.messagePane.attachmentNetwork");
   const errorLabel = item.code === "capacity" ? (zh ? "暂时无法上传" : "Uploads unavailable")
     : item.code === "tooLarge" ? (zh ? "文件过大" : "File too large")
+    : item.code === "emptyFile" ? (zh ? "空文件无法上传" : "Empty file")
     : item.code === "unsupportedType" ? (zh ? "格式不支持" : "Unsupported format")
     : item.code === "invalidImage" ? (zh ? "无法识别图片" : "Invalid image")
     : item.code === "cooldown" ? (zh ? "请稍后重试" : "Try again shortly")

@@ -30,7 +30,14 @@ import { extractConversationArtifacts } from "../artifacts/artifact-inventory";
 import { anchorQuoteText, formatAnchorBadgeLabel } from "../artifacts/attachment-annotations";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
-import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
+import {
+  patchComposerUpload,
+  prepareAttachmentUploadBatch,
+  resolveAttachmentUploadError,
+  sharedAttachmentUploadScheduler,
+  validateAttachmentFileBeforeUpload,
+} from "../attachments/attachment-upload-queue";
+import { uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
   composerStoreFor,
   editComposerDraft,
@@ -61,6 +68,7 @@ import {
 } from "./optimistic-send-bubble";
 import { AvatarIdentities } from "./avatar";
 import { ChatComposer } from "./chat-composer";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import { formatBatchAnnotationsCopyText, summarizeBatchAnnotations } from "./forward-message-modal";
 import {
   isSystemMessage,
@@ -115,7 +123,7 @@ interface ThreadColumnProps {
   slashCommands?: SlashCommandCandidate[];
   singleThreadAgentIds?: ReadonlySet<string>;
   conversationAgentIds?: readonly string[];
-  uploadAttachment?(file: File): Promise<Attachment>;
+  uploadAttachment?(file: File, options?: { signal?: AbortSignal }): Promise<Attachment>;
   isMobile: boolean;
   /** True when transient GroupSettings occupies Slot 3 while ThreadColumn stays mounted hidden. */
   slot3Superseded?: boolean;
@@ -126,10 +134,12 @@ interface ThreadColumnProps {
   /** Explicit offline signal so pending threads only show offline copy when actually offline. */
   isOffline?: boolean;
   readOnlyNotice?: ReactNode;
-  threadInputRef?: RefObject<HTMLTextAreaElement | null>;
+  threadInputRef?: RefObject<ChatComposerHandle | null>;
   activeMenuMessageId?: string | null;
   onDismissMenu?(): void;
   onRead?(id: string): void | Promise<boolean | void>;
+  /** Register a pre-close read flush callback so parent close triggers (Escape / panel switch) share it. */
+  registerFlushReadOnClose?(fn: (() => void) | null): void;
   onSent(message: Message): void;
   onClose(): void;
   onPickerOpenChange?(open: boolean): void;
@@ -345,6 +355,7 @@ export function ThreadColumn({
   activeMenuMessageId,
   onDismissMenu,
   onRead,
+  registerFlushReadOnClose,
   onSent,
   onClose,
   onPickerOpenChange,
@@ -485,7 +496,7 @@ export function ThreadColumn({
   const [error, setError] = useState("");
   const [highlight, setHighlight] = useState<string>();
   const highlightTimerRef = useRef<number | null>(null);
-  const fallbackInputRef = useRef<HTMLTextAreaElement>(null);
+  const fallbackInputRef = useRef<ChatComposerHandle>(null);
   const inputRef = threadInputRef ?? fallbackInputRef;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -591,6 +602,27 @@ export function ThreadColumn({
     () => (data?.items ?? []).map((item) => item.message),
     [data?.items],
   );
+  const threadAnchorScope = `${conversation.id}:${rootId}`;
+  const initialThreadUnreadRef = useRef<{ scope: string; captured: boolean; firstUnreadId: string | null }>({
+    scope: threadAnchorScope,
+    captured: false,
+    firstUnreadId: null,
+  });
+  if (initialThreadUnreadRef.current.scope !== threadAnchorScope) {
+    initialThreadUnreadRef.current = { scope: threadAnchorScope, captured: false, firstUnreadId: null };
+  }
+  if (!initialThreadUnreadRef.current.captured && data) {
+    initialThreadUnreadRef.current.captured = true;
+    initialThreadUnreadRef.current.firstUnreadId = data.first_unread_message_id ?? null;
+  }
+  const initialFirstUnreadMessageId = initialThreadUnreadRef.current.captured
+    ? initialThreadUnreadRef.current.firstUnreadId
+    : undefined;
+  const unreadRetryToken =
+    data && (data.unread_count ?? 0) > 0
+      ? `${latest.dataUpdatedAt}:${data.unread_count}`
+      : null;
+
   const showHistory = allowSavedHistory && !denied && !targetId;
   const savedMain = useDesktopHistoryPage(conversation.id, null, showHistory && !data);
   const savedRoot = savedMain?.messages.find(row => row.id === rootId && row.root_id === null);
@@ -606,6 +638,7 @@ export function ThreadColumn({
     scrollToLatestBottom,
     capturePrependAnchor,
     forceFollowTail,
+    flushReadOnClose,
     resetLocatedTarget,
   } = useThreadScroll({
     conversationId: conversation.id,
@@ -615,8 +648,10 @@ export function ThreadColumn({
     replyMessages,
     hasOnlineData: Boolean(data),
     hasSavedReplies: replies.length > 0,
-    firstUnreadMessageId: data ? (data.first_unread_message_id ?? null) : undefined,
+    firstUnreadMessageId: initialFirstUnreadMessageId,
     awaitingUnreadAnchor: !data && !denied && !pendingTarget && remoteEnabled && !isOffline,
+    unreadRetryToken,
+    slot3Superseded,
     pendingTarget,
     hasRouteTarget: Boolean(targetId),
     nextCursor,
@@ -634,33 +669,46 @@ export function ThreadColumn({
   handleThreadScrollRef.current = trackScroll;
   capturePrependAnchorRef.current = capturePrependAnchor;
   forceFollowTailRef.current = forceFollowTail;
+  const flushReadOnCloseRef = useRef(flushReadOnClose);
+  flushReadOnCloseRef.current = flushReadOnClose;
+  useEffect(() => {
+    if (!registerFlushReadOnClose) return;
+    registerFlushReadOnClose(() => flushReadOnCloseRef.current());
+    return () => registerFlushReadOnClose(null);
+  }, [registerFlushReadOnClose]);
+  const handleCloseThread = useCallback(() => {
+    flushReadOnCloseRef.current();
+    onClose();
+  }, [onClose]);
 
-  // Unified attachment state machine matching MessagePane: project ready uploads into pending and count deduplicated total.
-  function projectUploads(nextUploads: ComposerUpload[], basePending: ComposerSnapshot["pending"]) {
-    const existingUrls = new Set(basePending.map((att) => att.url));
-    const added = nextUploads.flatMap((u) => (u.attachment && !existingUrls.has(u.attachment.url) ? [u.attachment] : []));
-    return { uploads: nextUploads, pending: [...basePending, ...added] };
-  }
-
-  async function upload(item: ComposerUpload) {
-    const update = (patch: Partial<ComposerUpload>) => {
-      const current = readDraft();
-      const currentUploads = current.uploads ?? [];
-      if (!currentUploads.some((file) => file.id === item.id)) return;
-      const nextUploads = currentUploads.map((file) => (file.id === item.id ? { ...file, ...patch } : file));
-      save(projectUploads(nextUploads, current.pending));
+  function enqueueUploadItems(items: ComposerUpload[]) {
+    const targetStore = store;
+    const targetDraftKey = draftKey;
+    const targetConversationId = conversation.id;
+    const ownerUserId = selfUserId ?? "anon";
+    const uploadFn = uploadAttachment;
+    const patchItem = (uploadId: string, patch: Partial<ComposerUpload>) => {
+      const current = targetStore.get(targetDraftKey) ?? EMPTY_COMPOSER_SNAPSHOT;
+      const next = patchComposerUpload(current, uploadId, patch);
+      if (!next) return;
+      editComposerDraft(targetStore, targetDraftKey, next, targetConversationId);
     };
-    update({ status: "uploading" });
-    try {
-      const uploaded = uploadAttachment
-        ? await uploadAttachment(item.file)
-        : await uploadOneAttachment(item.file, conversation.id);
-      update({ status: "ready", attachment: uploaded });
-    } catch (cause) {
-      update({
-        status: "failed",
-        code: cause instanceof AttachmentUploadError ? cause.code : "network",
-        retryAt: cause instanceof AttachmentUploadError ? cause.retryAt : undefined,
+    for (const item of items) {
+      sharedAttachmentUploadScheduler.enqueue({
+        uploadId: item.id,
+        userId: ownerUserId,
+        conversationId: targetConversationId,
+        scopeKey: targetDraftKey,
+        run: (signal) =>
+          uploadFn
+            ? uploadFn(item.file, { signal })
+            : uploadOneAttachment(item.file, targetConversationId, { signal }),
+        onStart: () => patchItem(item.id, { status: "uploading", code: undefined, retryAt: undefined }),
+        onSuccess: (attachment) => patchItem(item.id, { status: "ready", attachment }),
+        onError: (cause) => {
+          const mapped = resolveAttachmentUploadError(cause);
+          patchItem(item.id, { status: "failed", code: mapped.code, retryAt: mapped.retryAt });
+        },
       });
     }
   }
@@ -668,17 +716,27 @@ export function ThreadColumn({
   function addFiles(files: File[]) {
     if (!files.length) return;
     const current = readDraft();
-    const currentUploads = current.uploads ?? [];
-    const uploadUrls = new Set(currentUploads.flatMap((u) => (u.attachment ? [u.attachment.url] : [])));
-    const standalonePendingCount = current.pending.filter((att) => !uploadUrls.has(att.url)).length;
-    if (files.length + currentUploads.length + standalonePendingCount > 5) {
+    const currentUploads = current.uploads ?? EMPTY_UPLOADS;
+    const prepared = prepareAttachmentUploadBatch(files, currentUploads, current.pending, randomUuid);
+    if (!prepared.ok) {
       setError(t("chat.messagePane.threadFileLimit"));
       return;
     }
     setError("");
-    const items: ComposerUpload[] = files.map((file) => ({ id: randomUuid(), file, status: "queued" }));
-    save({ uploads: [...currentUploads, ...items] });
-    items.forEach((item) => void upload(item));
+    save({ uploads: [...currentUploads, ...prepared.items] });
+    enqueueUploadItems(prepared.uploadable);
+  }
+
+  function retryUpload(item: ComposerUpload) {
+    const check = validateAttachmentFileBeforeUpload(item.file);
+    if (!check.ok) {
+      const next = patchComposerUpload(readDraft(), item.id, { status: "failed", code: check.code, retryAt: 0 });
+      if (next) save(next);
+      return;
+    }
+    const next = patchComposerUpload(readDraft(), item.id, { status: "queued", code: undefined, retryAt: undefined });
+    if (next) save(next);
+    enqueueUploadItems([item]);
   }
 
   // Register this open Thread's composer & loaded files with the Artifact Workspace so Quote/Attach
@@ -713,15 +771,7 @@ export function ThreadColumn({
         const nextDraft = `${existing}${separator}${quoteText}`;
         saveRef.current({ draft: nextDraft });
         window.requestAnimationFrame(() => {
-          const input = inputRef.current;
-          if (!input) return;
-          input.focus();
-          const end = input.value.length;
-          try {
-            input.setSelectionRange(end, end);
-          } catch {
-            // Ignore non-selectable input states.
-          }
+          inputRef.current?.focusEnd();
         });
       },
       attachFiles(files: File[]) {
@@ -752,11 +802,14 @@ export function ThreadColumn({
   }, [registerSupplementalArtifacts, threadArtifacts]);
 
   function removePending(url: string) {
+    setError("");
     const current = readDraft();
     save({ pending: current.pending.filter((att) => att.url !== url) });
   }
 
   function removeUpload(item: ComposerUpload) {
+    sharedAttachmentUploadScheduler.cancel(item.id);
+    setError("");
     const current = readDraft();
     const nextUploads = (current.uploads ?? []).filter((file) => file.id !== item.id);
     const nextPending = item.attachment
@@ -1318,7 +1371,7 @@ export function ThreadColumn({
         >
         <header className="chat-pane-header">
           {isMobile && (
-            <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
+            <button type="button" className="chat-pane-back" onClick={handleCloseThread} aria-label={t("common.back", "Back")}>
               <ArrowLeft size={20} />
             </button>
           )}
@@ -1470,7 +1523,7 @@ export function ThreadColumn({
             </button>
           )}
           {!isMobile && (
-            <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.close", "Close")}>
+            <button type="button" className="chat-pane-back" onClick={handleCloseThread} aria-label={t("common.close", "Close")}>
               <X size={18} />
             </button>
           )}
@@ -1634,7 +1687,7 @@ export function ThreadColumn({
             onAddFiles={addFiles}
             onRemovePending={removePending}
             onRemoveUpload={removeUpload}
-            onRetryUpload={(item) => void upload(item)}
+            onRetryUpload={retryUpload}
             onSubmit={send}
             onSendSticker={sendSticker}
             onPickerOpenChange={onPickerOpenChange}

@@ -22,6 +22,7 @@ def test_scheduled_independent_of_mini():
         (22, "in_progress", False, False),
         (22, "completed", True, False),
         (22, "completed", False, True),
+        (22, "other_failure", False, True),
         (22, "failure", False, False),
         (20, "stale", False, False),
     ],
@@ -42,8 +43,12 @@ def test_watch(monkeypatch, hour, state, missing, expected):
                         created_at="2026-12-24T19:17:00Z"
                         if state != "stale"
                         else "2026-12-23T19:17:00Z",
-                        status=state,
-                        conclusion="failure" if state == "failure" else "success",
+                        status="completed"
+                        if state in ("failure", "other_failure")
+                        else state,
+                        conclusion="failure"
+                        if state in ("failure", "other_failure")
+                        else "success",
                     )
                 ]
             }
@@ -52,7 +57,9 @@ def test_watch(monkeypatch, hour, state, missing, expected):
                 dict(
                     name=f"Desktop wire contracts (macos-{v})",
                     labels=[f"macos-{v}"],
-                    conclusion="success",
+                    conclusion="failure"
+                    if state == "failure" and v == 15
+                    else "success",
                     head_sha="new",
                 )
                 for v in ([15] if missing else [15, 26])

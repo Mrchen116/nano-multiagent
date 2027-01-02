@@ -30,7 +30,7 @@
   justify-content: center;
   cursor: pointer;
 }
-.agent-pulse button { flex: none; margin-left: auto; padding: 10px 0; color: var(--im-accent); }
+.agent-pulse button { flex: none; margin-left: auto; padding: 10px 0; color: var(--im-action); }
 .agent-pulse button:hover { text-decoration: underline; }
 @container (max-width: 520px) {
   .agent-pulse { gap: 8px; }
@@ -64,7 +64,7 @@
 }
 .agent-overview-signature button {
   flex: none;
-  color: var(--im-accent);
+  color: var(--im-action);
   background: none;
   border: 0;
   padding: 4px;

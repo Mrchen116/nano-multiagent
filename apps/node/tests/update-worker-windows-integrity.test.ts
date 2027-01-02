@@ -7,6 +7,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { DESKTOP_SHELL_PROTOCOL, type ReleaseManifest } from '@nano/product-contracts';
 import {
   canonicalizePathForComparison,
+  extractTarGz,
   isDirectEntrypoint,
   prepareDesktopUpdate,
   resolveWindowsSystemBinary,
@@ -54,12 +55,16 @@ async function createDesktopFixture() {
   const app = await archive('app', {
     '.nano-release.json': JSON.stringify(meta),
     'workspaces.json': JSON.stringify({ 'node_modules/@nano/dsh-integration': 'packages/dsh-integration' }),
-    'packages/dsh-integration/client.js': 'export const healthy = true;\n',
+    // Match the shipped package boundary so a missing client cannot resolve via pnpm's NODE_PATH.
+    'packages/dsh-integration/package.json': JSON.stringify({type: 'module', exports: {'./client': './lib/client.js'}}),
+    'node_modules/@nano/channels/index.js': '',
+    'packages/dsh-integration/lib/client.js': 'export const healthy = true;\n',
     'node_modules/@nano/personal-assistant/index.js': '',
     'node_modules/@deepseek-ai/dsh/package.json': '{}',
     'node_modules/@deepseek-ai/dsh-base/package.json': '{}',
     'node_modules/fastify/index.js': 'module.exports = {};',
     'node_modules/sharp/index.js': 'module.exports = () => ({ png: () => ({ toBuffer: async () => Buffer.alloc(8) }) });',
+    'packages/cli-runtime/lib/WindowsJobRunner.exe': 'MZ',
     'ui/frontend/index.html': 'ok',
   });
   const bytes = Buffer.from(JSON.stringify({ ...meta, runtime, app }));
@@ -164,7 +169,7 @@ describe('prepareDesktopUpdate damaged .ready slot and runtime recovery', () => 
     await prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
 
     // Case 1: required package file deleted while .ready still exists.
-    const clientFile = join(versionRoot, 'packages/dsh-integration/client.js');
+    const clientFile = join(versionRoot, 'packages/dsh-integration/lib/client.js');
     await rm(clientFile);
     await prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
     await access(clientFile);
@@ -224,4 +229,39 @@ describe('prepareDesktopUpdate damaged .ready slot and runtime recovery', () => 
     await access(join(versionRoot, '.ready'));
     expect(await readFile(join(versionRoot, '.ready'), 'utf8')).toBe(`${target.sha256}\n`);
   }, 30_000);
+
+  it('extractTarGz extracts archives with spaces and Chinese characters in both archive and destination paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'tar-unicode-'));
+    onTestFinished(async () => {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
+    const src = join(root, 'src');
+    const archiveDir = join(root, '归档 目录 空间');
+    const destDir = join(root, '解压 目标 目录 中文');
+    await mkdir(join(src, 'sub'), { recursive: true });
+    await mkdir(archiveDir, { recursive: true });
+    await mkdir(destDir, { recursive: true });
+    await writeFile(join(src, 'sub/hello.txt'), '你好 Crewden');
+
+    // Pack using stdin/stdout streaming with ASCII cwd so fixture creation itself is Unicode-safe.
+    const tgzBytes = execFileSync(resolveWindowsSystemBinary('tar'), ['-czf', '-', '.'], {
+      cwd: src,
+      windowsHide: true,
+    });
+    const archivePath = join(archiveDir, '更新 包 空间.tar.gz');
+    await writeFile(archivePath, tgzBytes);
+
+    await extractTarGz(archivePath, destDir);
+    expect(await readFile(join(destDir, 'sub/hello.txt'), 'utf8')).toBe('你好 Crewden');
+  }, 30_000);
+
+  it('commits .desktop-active.json only after verify() succeeds during desktop OTA switch', async () => {
+    const source = await readFile(new URL('../src/update-worker.ts', import.meta.url), 'utf8');
+    const startIdx = source.indexOf("await cli(targetProcess, 'start');");
+    const verifyIdx = source.indexOf('await verify(target, old.pid);');
+    const commitIdx = source.indexOf("managed_by: 'crewden-desktop',\n            sha256: target.sha256");
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(verifyIdx).toBeGreaterThan(startIdx);
+    expect(commitIdx).toBeGreaterThan(verifyIdx);
+  });
 });

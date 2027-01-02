@@ -26,6 +26,25 @@ export class NodeAgentLifecycle {
   synchronized = false;
   constructor(private readonly options: Options) {}
   allowed(agentId: string): boolean { return this.synchronized && this.options.snapshot(agentId)?.desired === 'enabled'; }
+  /** Seed initial enabled intent for a newly created Agent before its first runtime apply or message. */
+  seedCreated(agentId: string): void {
+    if (this.options.snapshot(agentId)) return;
+    this.options.save({
+      agent_id: agentId,
+      desired: 'enabled',
+      revision: 1,
+      disabled_through_revision: 0,
+      request_id: null,
+      actor_user_id: null,
+      requested_at: new Date().toISOString(),
+      applied_revision: 0,
+      observed: 'enabling',
+      process_instance_id: null,
+      confirmed_at: null,
+      error_code: null,
+      error_detail: null,
+    });
+  }
   /** Wait for the authoritative transition for one incoming Relay target. */
   async waitFor(agentId: string): Promise<void> {
     while (true) {

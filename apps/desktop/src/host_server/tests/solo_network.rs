@@ -32,12 +32,30 @@ async fn solo_network_lan_toggle_restarts_im_and_mock_tailscale_serve_enable_con
         ..Default::default()
     })
     .unwrap();
+    // Concurrent Desktop slots restart their fake IMs on the same host.
+    // Give each fixture its own preferred port across the LAN toggle.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    write_private_json(
+        &paths.host_config_path(),
+        &PersistedHostConfig {
+            im_origin: format!("http://127.0.0.1:{port}"),
+            workspace_mode: WorkspaceMode::Solo,
+            solo_im_port: port,
+            last_remote_im_origin: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     // Pre-seed `solo-local` node config with `node_id: computer-primary-host` and `user_stopped: true`
     // so `start_and_bootstrap_solo_for_bundle` exercises Solo IM boot + policy sync directly.
     fs::create_dir_all(paths.solo_connection_dir()).unwrap();
     fs::write(
         paths.solo_connection_dir().join("config.yaml"),
-        "node:\n  node_id: computer-primary-host\n  user_id: u-solo-1\nim_service:\n  url: http://127.0.0.1:18011\n  token: t1\n",
+        format!("node:\n  node_id: computer-primary-host\n  user_id: u-solo-1\nim_service:\n  url: http://127.0.0.1:{port}\n  token: t1\n"),
     )
     .unwrap();
     fs::write(
@@ -130,7 +148,7 @@ async fn solo_network_lan_toggle_restarts_im_and_mock_tailscale_serve_enable_con
         .json()
         .await
         .unwrap();
-    assert_eq!(lan_on["lan_enabled"], json!(true));
+    assert_eq!(lan_on["lan_enabled"], json!(true), "LAN response: {lan_on}");
     let active_solo_port = host.state.host_config.read().unwrap().solo_im_port;
     let expected_lan_origin = format!("http://192.168.50.10:{}", active_solo_port);
     assert_eq!(lan_on["active_share_origin"], json!(expected_lan_origin));

@@ -163,7 +163,7 @@ async fn enforces_deep_link_confirmation_public_http_rejection_route_preservatio
         .text()
         .await
         .unwrap();
-    assert!(prep_html.contains("正在准备运行环境"));
+    assert!(prep_html.contains("正在准备启动"));
     assert!(!prep_html.contains("spa-ready"));
 
     let local_gate = client

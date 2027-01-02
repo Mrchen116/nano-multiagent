@@ -8,10 +8,19 @@ import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { isHumanSource, isPrincipalSource, isRepresentedSource, isRestartContinuation, scopedChatEvents } from '../input-source.js';
-import { computerScope, permitsWindow, scopeAllows } from './scope.js';
+import {
+  assistantAskedForegroundConsent,
+  computerScope,
+  permitsForegroundTakeover,
+  permitsWindow,
+  scopeAllows,
+} from './scope.js';
 import { BrowserBackend } from './browser.js';
+import { requestsClipboard } from './clipboard-intent.js';
 import { DesktopBackend } from './desktop.js';
 import type { ComputerBackend, ComputerContent, PreparedAction } from './backend.js';
+
+export { requestsClipboard };
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -20,7 +29,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 type Surface = 'browser' | 'desktop';
-type Call = { surface: Surface; action: string; input?: Record<string, unknown>; request_ref?: string };
+type Call = { surface: Surface; action: string; input?: Record<string, unknown> };
 type OwnerRequest = { id: string; text: string; ref: string; read?: string; ownerContext?: string };
 type Seat = {
   root: Agent;
@@ -69,29 +78,12 @@ const parameters = {
     surface: { enum: ['browser', 'desktop'] },
     action: { type: 'string' },
     input: { type: 'object', additionalProperties: true },
-    request_ref: {
-      type: 'string',
-      description: 'Inbox message ID or direct IM message ID. Omit for the sole direct owner request or when running as a delegated worker.',
-    },
   },
   required: ['surface', 'action'],
   additionalProperties: false,
 } as const;
 
 const unattendedChannels = new Set(['heartbeat', 'proactive_review', 'proactive_nightly', 'event-source-diagnostic']);
-
-/** Recognize direct requests to use the current clipboard, without interpreting quotations or subordinate clauses. */
-export function requestsClipboard(text: string): boolean {
-  const zh =
-    /^(?:请|帮我|请帮我)?(?:把我刚复制的(?:内容|文字|文本)(?:整理(?:一下)?|总结(?:一下)?|翻译(?:一下)?)|(?:读取|读一下|整理|总结|翻译)(?:一下)?(?:我刚复制的(?:内容|文字|文本)|(?:我的|系统)?剪贴板(?:里|中|上)?的?(?:内容|文字|文本)?))$/u;
-  const en =
-    /^(?:please )?(?:read|summarize|organize|translate) (?:my (?:current )?clipboard(?: contents)?|what i (?:just )?copied)$/i;
-  const instruction = text
-    .trim()
-    .replace(/[。.!！]+$/u, '')
-    .trim();
-  return zh.test(instruction) || en.test(instruction);
-}
 
 /** A root turn and each authorized worker own distinct backend connections, serialized per surface within this runtime partition. */
 export class ComputerHost {
@@ -323,70 +315,13 @@ export class ComputerHost {
     await Promise.allSettled([seat.browser?.close(), seat.desktop?.close()]);
   }
 
-  /** Resolve one explicitly targeted or sole direct owner request for root-direct computer_use calls. */
-  private async original(root: Agent, ref: string | undefined, signal: AbortSignal): Promise<OwnerRequest> {
-    if (ref === 'current') ref = undefined;
-    const binding = this.bindings.get(root.id);
-    const owner = binding?.ownerId;
-    const events = scopedChatEvents(root.session.snapshotEvents());
-    const start = events.findLast((e) => e.type === 'turn/start' || e.type === 'turn/end');
-    if (!owner || start?.type !== 'turn/start') throw new Error('No active owner request');
-    const minRevoked = this.revokedAt.get(root.id);
-    const afterReads =
-      minRevoked !== undefined
-        ? events
-            .filter((ev) => ev.seq > minRevoked && ev.type === 'tool/result' && !ev.data.message.isError)
-            .map((ev) => (ev as Extract<typeof ev, { type: 'tool/result' }>).data.message.toolCallId)
-        : undefined;
-    const matches = new Map<string, OwnerRequest>();
-    const seenReads = new Set<string>();
-    for (const e of events) {
-      if (e.seq <= Math.max(start.seq, minRevoked ?? -1)) continue;
-      if (e.type === 'user/message' && this.direct.get(root.id)?.has(e.data.id) && this.isAuthorizedDirectOwnerSource(root, e.data.source, binding)) {
-        const src = e.data.source;
-        if (
-          src.computerOwnerRequest &&
-          src.directHumanText &&
-          (!ref || ref === e.data.id || ref === src.messageId || ref === src.computerOwnerRequest)
-        )
-          matches.set(src.messageId, { id: src.messageId, ref: src.messageId, text: src.directHumanText });
-      }
-      if (
-        e.type !== 'tool/result' ||
-        e.data.message.isError ||
-        !this.ctx.get('nanoApproval')!.sources.isLiveInbox(root.id, e.data.message.toolCallId)
-      )
-        continue;
-      const block = e.data.message.content.find((part) => part.type === 'text');
-      if (!block || !ref) continue;
-      let page: { messages?: Array<{ id: string; partial?: boolean }> };
-      try {
-        page = JSON.parse(block.text);
-      } catch {
-        continue;
-      }
-      if (!page.messages?.some((m) => m.id === ref && !m.partial)) continue;
-      const read = e.data.message.toolCallId;
-      if (seenReads.has(read)) continue;
-      seenReads.add(read);
-      const source = (await this.ctx
-        .get('nanoProduct')!
-        .call(
-          'computer.request',
-          { ref, read, ...(afterReads ? { afterReads } : {}) },
-          { agent: root, signal, callId: ToolCallId(randomUUID()) },
-        )) as {
-        id: string;
-        text: string;
-        ownerContext?: string;
-      } | null;
-      if (source) matches.set(source.id, { ...source, ref, read });
+  /** Auto-resolve the current turn's verified owner request using the same fail-closed invariants as worker turns. */
+  private async original(root: Agent, signal: AbortSignal): Promise<OwnerRequest> {
+    const auth = await this.resolveWorkerTurnAuth(root, signal);
+    if (!auth.activeTurn || auth.untrustedOrUnattended || !auth.request) {
+      throw new Error('No active verified owner request addressed to this Agent.');
     }
-    if (matches.size !== 1)
-      throw new Error(
-        'Identify one complete owner instruction addressed to this Agent. For Inbox tasks pass its message ID as request_ref.',
-      );
-    return matches.values().next().value!;
+    return auth.request;
   }
 
   /** Automatically inspect the current root turn for worker computer_use authorization without a manual ref parameter. */
@@ -449,6 +384,7 @@ export class ComputerHost {
     let turnHasLiveInboxReads = false;
     let lastInboxReadHadOwnerMatch = false;
     let latestInboxMatch: { seq: number; request: OwnerRequest } | undefined;
+    const seenReads = new Set<string>();
     const seenPairs = new Set<string>();
     const approval = typeof this.ctx.get === 'function' ? this.ctx.get('nanoApproval') : undefined;
     const product = typeof this.ctx.get === 'function' ? this.ctx.get('nanoProduct') : undefined;
@@ -462,6 +398,8 @@ export class ComputerHost {
         !approval?.sources.isLiveInbox(root.id, e.data.message.toolCallId)
       )
         continue;
+      const read = e.data.message.toolCallId;
+      if (seenReads.has(read)) continue;
       const block = e.data.message.content.find((part) => part.type === 'text');
       if (!block) continue;
       let page: { messages?: Array<{ id?: unknown; partial?: boolean; sender?: Record<string, unknown> }> };
@@ -471,9 +409,9 @@ export class ComputerHost {
         continue;
       }
       if (!Array.isArray(page.messages)) continue;
+      seenReads.add(read);
       turnHasLiveInboxReads = true;
       lastInboxReadHadOwnerMatch = false;
-      const read = e.data.message.toolCallId;
       if (!product) continue;
       for (const m of page.messages) {
         if (typeof m.id !== 'string' || !m.id || m.partial) continue;
@@ -639,15 +577,12 @@ export class ComputerHost {
     const seat = this.workers.get(id);
     if (!seat || seat.root !== root || !this.enabled(root)) throw new Error('Computer assignment has ended');
     const boundSignal = AbortSignal.any([signal, seat.controller.signal]);
-    const modelSelection = root.model.current() ?? { provider: root.options.provider!, model: root.options.model! };
-    const toolSet = await root.ctx.tools.resolve({ agent: root, modelSelection, signal: boundSignal });
     const callId = ToolCallId(randomUUID());
     const origin: WorkerCall = { seat };
     this.calls.set(callId, origin);
     try {
       const batch = await root.ctx.tools.execute({
         agent: root,
-        toolSet,
         signal: boundSignal,
         calls: [{ id: callId, type: 'tool-call', name: 'computer_use', arguments: JSON.stringify(args) }],
       });
@@ -662,7 +597,6 @@ export class ComputerHost {
       return origin.result;
     } finally {
       this.calls.delete(callId);
-      toolSet.dispose();
     }
   }
 
@@ -691,7 +625,7 @@ export class ComputerHost {
         releaseLock = await this.acquireSurfaceLock(args.surface, signal);
       }
       let request = boundWorkerSeat?.request;
-      if (!observation && !request) request = await this.original(ownerRoot, args.request_ref, signal);
+      if (!observation && !request) request = await this.original(ownerRoot, signal);
       if (!boundWorkerSeat && request && seat.request && seat.request.id !== request.id)
         throw new Error('This seat belongs to another owner request in the current turn');
       if (request && !observation) {
@@ -714,6 +648,16 @@ export class ComputerHost {
       const ownerContext = request ? this.sessionOwnerContext(ownerRoot, request) : '';
       if (action.window && (!request || !permitsWindow(ownerContext, action.window)))
         throw new Error('Name the intended window title in the owner request.');
+      if (
+        action.access === 'foreground' &&
+        (!request ||
+          !permitsForegroundTakeover(ownerContext, {
+            assistantAskedForeground: this.recentAssistantAskedForeground(ownerRoot),
+          }))
+      )
+        throw new Error(
+          'Foreground delivery requires explicit owner confirmation first. Ask the owner if briefly bringing the window to the front is okay before retrying with delivery_mode="foreground".',
+        );
       if (action.access === 'system_clipboard' && (!request || !requestsClipboard(request.text)))
         throw new Error(
           'Reading the system clipboard requires a direct owner request such as “把我刚复制的内容整理一下”.',
@@ -725,6 +669,7 @@ export class ComputerHost {
       this.prepared.set(exec.token, { seat, action, signal, request, releaseLock, cleanupAbort });
       return {
         access: action.access,
+        ...(action.access === 'foreground' ? { foreground_takeover: true } : {}),
         target: action.evidence,
         ownerRequest: request?.text,
         ...(ownerContext && ownerContext !== request?.text ? { ownerContext } : {}),
@@ -735,6 +680,32 @@ export class ComputerHost {
       delete seat.busy;
       throw error;
     }
+  }
+
+  /** Check recent assistant messages / send_message outputs to see if the agent asked for foreground confirmation. */
+  private recentAssistantAskedForeground(root: Agent): boolean {
+    const events = scopedChatEvents(root.session.snapshotEvents());
+    const minRevoked = this.revokedAt.get(root.id) ?? -1;
+    let inspected = 0;
+    for (let i = events.length - 1; i >= 0 && inspected < 12; i--) {
+      const e = events[i]!;
+      if (e.seq <= minRevoked) break;
+      if (e.type === 'assistant/message') {
+        inspected += 1;
+        for (const part of e.data.message.content) {
+          if (part.type === 'text' && assistantAskedForegroundConsent(part.text)) return true;
+        }
+      } else if (e.type === 'tool/call' && e.data.name === 'send_message') {
+        inspected += 1;
+        try {
+          const parsed = JSON.parse(e.data.arguments) as { text?: unknown };
+          if (typeof parsed.text === 'string' && assistantAskedForegroundConsent(parsed.text)) return true;
+        } catch {
+          // ignore malformed arguments
+        }
+      }
+    }
+    return false;
   }
 
   /** Idempotently release a prepared computer operation, its seat busy guard, and its surface lock. */

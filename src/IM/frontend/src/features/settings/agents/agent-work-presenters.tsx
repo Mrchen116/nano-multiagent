@@ -110,7 +110,19 @@ export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailF
   const sendError = !workerTool && call.name === "send_message" && text(detail.status) && !["ok", "sent", "held_for_revalidation", "pending_revalidation"].includes(text(detail.status)) ? text(detail.status) : "";
   const error = Boolean(sendError) || Boolean(detail.error) || detail.success === false || call.status === "failed";
   const pending = call.status === "running";
-  const denied = call.approval === "user_deny" || call.reason === "denied";
+  const approvalLabel =
+    call.approval === "user_allow"
+      ? "已授权"
+      : call.approval === "approval_timed_out"
+        ? "审批超时"
+        : call.approval === "approval_cancelled"
+          ? "审批已取消"
+          : call.approval === "approval_unavailable"
+            ? "审批失效"
+            : (call.approval === "user_deny" || call.reason === "denied")
+              ? "已拒绝"
+              : null;
+  const blockedByApproval = approvalLabel !== null && approvalLabel !== "已授权";
   const business = ["continuable", "background"].includes(text(detail.delegation_kind)) ? "async_launched" : text(detail.status);
   const labels: Record<string, string> = { async_launched: "子执行已启动", message_queued: "补充已排队", held_for_revalidation: "未发送", pending_revalidation: "待发送" };
   const prompt = text(detail.prompt) || text(input.prompt);
@@ -137,7 +149,7 @@ export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailF
     !(outgoing && ["target", "to", "text", "message"].includes(key)) &&
     !((call.name === "bash" && detail.native_view) && ["command", "cmd", "cwd"].includes(key))
   ));
-  const status = tr(denied ? "未执行" : call.reason === "interrupted" ? "已中断" : error ? "调用失败" : pending ? "调用中" : !call.status ? "状态未知" : "调用完成");
+  const status = tr(blockedByApproval ? "未执行" : call.reason === "interrupted" ? "已中断" : error ? "调用失败" : pending ? "调用中" : !call.status ? "状态未知" : "调用完成");
   return <li ref={itemRef} className="im-work-tool-group" data-testid="process-item">
     {timeline && observedAt && <WorkEventTime value={observedAt} />}
     <div className="im-work-tool">
@@ -146,7 +158,7 @@ export function WorkTool({ call, workerTool, expanded, onExpandedChange, detailF
       <span className="im-work-tool-icon" aria-hidden="true">{timeline ? <span className="im-work-tool-chevron" /> : icons[call.name] || "◇"}</span>
       <span className="im-work-tool-name"><strong>{call.name}</strong>{summary && <span className="im-work-tool-summary">{summary}</span>}</span>
       <span className="im-work-tool-meta">
-        {(call.approval === "user_allow" || denied) && <span className="im-work-status-label">{tr(denied ? "已拒绝" : "已授权")}</span>}
+        {approvalLabel && <span className="im-work-status-label">{tr(approvalLabel)}</span>}
         <span className={error ? "im-work-error" : "im-work-muted"}>{status}</span>
         {labels[business] && <span className={timeline ? undefined : "im-work-status-label"}>{timeline && <span aria-hidden="true"> · </span>}{tr(labels[business])}</span>}
         {!timeline && observedAt && <time dateTime={observedAt}>{new Date(observedAt).toLocaleTimeString(undefined, {hour12: false})}</time>}

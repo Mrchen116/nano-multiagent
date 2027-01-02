@@ -58,9 +58,12 @@ vi.mock("./agent-lifecycle", () => ({
 }));
 
 vi.mock("./agent-deletion", () => ({
-  useAgentDeletion: () => ({ query: { data: null } }),
+  useAgentDeletion: () => ({ query: { data: null, isError: false }, mutation: { isPending: false, isError: false, reset: () => {}, mutate: () => {} } }),
+  AgentDeletionCard: () => null,
+  AgentDeletionDialog: () => null,
   AgentDeletionControls: () => null,
   AgentDeletionStatus: () => null,
+  deletionUnavailableReason: () => null,
 }));
 
 function buildMockCapabilities() {
@@ -305,7 +308,7 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     await userEvent.click(singleRadio);
     await userEvent.type(screen.getByLabelText(/Agent ID/), "single-helper");
     await userEvent.type(screen.getByLabelText(/^名字/), "Single Helper");
-    await userEvent.click(screen.getByRole("button", { name: /创建 Agent/ }));
+    await userEvent.click(screen.getByRole("button", { name: /创建助手/ }));
 
     await waitFor(() => expect(createCalls).toHaveLength(1));
     expect(screen.queryByRole("radio", {name:/Native/})).toBeNull();

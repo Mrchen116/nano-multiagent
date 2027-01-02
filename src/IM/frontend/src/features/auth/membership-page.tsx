@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { isDesktopClient } from "../../desktop/desktop-context";
+import { DesktopSoloSwitchFooterLink } from "../../desktop/desktop-server-bar";
 import { useTranslation } from "../../i18n";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { AuthRecoveryScreen } from "./auth-recovery-screen";
@@ -55,13 +56,22 @@ export function MembershipPage() {
   if (!hydrated && hydrationError) return <AuthRecoveryScreen onRetry={retryHydrate} />;
   if (!hydrated) return null;
   if (!user) return <Navigate to="/login" replace />;
-  const from = safeReturnPath((location.state as { from?: string } | null)?.from);
+  const locationState = location.state as { from?: string; openJoinFilled?: boolean } | null;
+  const from = safeReturnPath(locationState?.from);
+  const openJoinFilled = Boolean(locationState?.openJoinFilled);
   if (accountEnabled(user) && !approved) return <Navigate to={from === "/chat" && !user.owned_node_ids.length && !isDesktopClient() ? "/onboarding" : from} replace />;
   const state = user.membership_status;
   const teamName = user.team?.name || config?.team_name || t("teamJoin.thisTeam");
   return <AuthPageFrame title={t(state === "active" ? "teamJoin.approvedTitle" : state === "rejected" ? "company.rejected" : state === "suspended" ? "company.suspended" : "company.pending")}
     subtitle={t(`teamJoin.stateHint.${state}`,{name:teamName})}
-    footer={<button className="im-auth-link" onClick={() => navigate("/login", {replace:true,state:{signOut:true}})}>{t("shell.userMenu.signOut")}</button>}>
+    footer={
+      <>
+        <div className="im-auth-footer-primary">
+          <button className="im-auth-link" onClick={() => navigate("/login", {replace:true,state:{signOut:true}})}>{t("shell.userMenu.signOut")}</button>
+        </div>
+        {state === "pending" && <DesktopSoloSwitchFooterLink />}
+      </>
+    }>
     <div className="im-membership-content">
       <div className="team-join-status">
         <span className="team-join-mark" aria-hidden="true">{teamName.slice(0,2)}</span>
@@ -69,9 +79,10 @@ export function MembershipPage() {
         <span className={`team-join-pill is-${state}`}>{t(`company.statusLabel.${state}`)}</span>
       </div>
       {state === "active" && <p className="team-join-note" role="status">{t("teamJoin.entering")}</p>}
+      {state === "pending" && openJoinFilled && <p className="im-auth-admin-notice" role="status">{t("teamJoin.openJoinFilledNotice")}</p>}
       {state === "pending" && <p className="team-join-note">{t("teamJoin.automaticEntry")}</p>}
       {error && state === "pending" && <AuthAlert>{t("teamJoin.statusUnavailable")}</AuthAlert>}
-      {state === "rejected" && <TeamInviteForm redeem={async code => {const activeUser = await redeemInvite(code);setApproved(true);useAuthStore.getState().replaceUser(activeUser);}} />}
+      {(state === "pending" || state === "rejected") && <TeamInviteForm redeem={async code => {const activeUser = await redeemInvite(code);setApproved(true);useAuthStore.getState().replaceUser(activeUser);}} />}
     </div>
   </AuthPageFrame>;
 }

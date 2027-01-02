@@ -259,9 +259,40 @@ async fn solo_bridge_endpoints_rollback_on_create_failure_and_docker_export_stdi
         exported["file_name"],
         json!("crewden-im-migration-20261211.tar.gz")
     );
+    assert!(exported.get("security_notice").is_none());
 
-    let export_trace: Value =
-        serde_json::from_str(fs::read_to_string(&export_log).unwrap().trim()).unwrap();
+    let exported_non_ntfs: Value = super::desktop_http::SOLO_DOCKER_EXPORT
+        .request(
+            &client,
+            &host_origin,
+            &json!({
+                "admin_username": "admin_non_ntfs",
+                "admin_password": "SuperSecretPassword!99",
+                "public_url": "http://localhost:8011"
+            }),
+        )
+        .header("Origin", &host_origin)
+        .header("Cookie", &cap_cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(super::desktop_http::valid_solo_docker_export_reply(&exported_non_ntfs));
+    assert!(exported_non_ntfs["security_notice"]
+        .as_str()
+        .unwrap()
+        .contains("NTFS"));
+
+    let export_trace: Value = serde_json::from_str(
+        fs::read_to_string(&export_log)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
     let argv_joined = serde_json::to_string(&export_trace["args"]).unwrap();
     assert!(
         !argv_joined.contains("SuperSecretPassword!99"),

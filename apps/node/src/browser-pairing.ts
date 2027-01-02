@@ -44,6 +44,7 @@ export interface BrowserPairingDeps {
   chromeExecutable?: string | null;
   userDataDir?: string | null;
   chromeRunning?: { running: boolean; versionOk: boolean };
+  skipChromeProcessProbe?: boolean;
   openChromeUrl?: (executable: string, profile: string, url: string) => void | Promise<void>;
   interactivePrompt?: () => Promise<string>;
   stderrWrite?: (chunk: string) => void;
@@ -385,9 +386,11 @@ export async function inspectDailyBrowserStatus(
 
   const runningProbe =
     deps?.chromeRunning ??
-    (executable && userDataDir
-      ? await probeRunningChrome(platform, executable, userDataDir)
-      : { running: false, versionOk: false });
+    (deps?.skipChromeProcessProbe
+      ? { running: false, versionOk: false }
+      : executable && userDataDir
+        ? await probeRunningChrome(platform, executable, userDataDir)
+        : { running: false, versionOk: false });
 
   return {
     supported: true,

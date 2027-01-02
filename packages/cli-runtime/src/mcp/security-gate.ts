@@ -1,3 +1,4 @@
+import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 export type TurnInputSource =
   | 'user'
   | 'schedule'
@@ -12,6 +13,8 @@ export type TurnApprovalRoute = 'interactive' | 'return_to_agent' | 'unattended'
 
 export interface ActiveTurnContext {
   turnId: string;
+  /** Incremented on source restrictions to discard in-flight history. */
+  handoffRevision?: number;
   sessionId: string;
   conversationId: string;
   inputSource: TurnInputSource;
@@ -49,22 +52,60 @@ export interface HostApprovalRequest {
   action?: string;
   summary: string;
   input: Record<string, unknown>;
+  actionKind?: string;
+  actionTitle?: string;
+  locations?: string[];
+  reasonCode?: string;
+  requestReason?: string;
+  worker?: {
+    workerId: string;
+    label: string;
+    runtime: string;
+    runtimeDisplayName?: string;
+  };
 }
 
-export type HostApprovalDecision = 'allowed-once' | 'rejected';
+export type HostApprovalOutcome = 'allowed-once' | 'rejected' | 'timed-out';
+
+export type HostApprovalDecision =
+  | HostApprovalOutcome
+  | { outcome: HostApprovalOutcome; reason?: string };
+
+/**
+ * Normalize either a legacy string decision or a structured decision object carrying an optional reason.
+ *
+ * Args:
+ *   decision: Raw decision returned by `requestHumanApproval`.
+ * Returns:
+ *   Normalized `{ outcome, reason }` pair.
+ */
+export function normalizeHostApprovalDecision(
+  decision: HostApprovalDecision,
+): { outcome: HostApprovalOutcome; reason?: string } {
+  if (typeof decision === 'string') {
+    return { outcome: decision };
+  }
+  const trimmed = typeof decision.reason === 'string' && decision.reason.trim() ? decision.reason.trim() : undefined;
+  return { outcome: decision.outcome, ...(trimmed ? { reason: trimmed } : {}) };
+}
 
 export type GateDecision =
   | { allow: true; requiresHumanApproval: false }
   | { allow: true; requiresHumanApproval: true; summary: string }
   | { allow: false; code: 'fail_closed' | 'missing_source_message' | 'tool_disabled'; reason: string };
 
+import { productCalls } from '@nano/product-contracts/runtime-rpc';
+import { isForegroundComputerCall } from '../computer/scope.js';
+
 const READ_ONLY_COMPUTER_ACTIONS = new Set([
   'describe',
   'status',
   'snapshot',
   'screenshot',
+  'list_apps',
   'list_tabs',
   'list_windows',
+  'move',
   'get_text',
   'read_dom',
 ]);
@@ -78,7 +119,7 @@ const READ_ONLY_COMPUTER_ACTIONS = new Set([
  * - `dynamic_mcp` (`mount` | `unmount` | `call`) and proxied `mcp__<alias>__*`
  * - `computer_use`
  * - `propose_event_source`
- * - `agent_creation` / `agent_management` / `node_management`
+ * - `crewden` / `agent_creation` / `agent_management` / `node_management`
  */
 export class HostToolSecurityGate {
   constructor(
@@ -97,6 +138,13 @@ export class HostToolSecurityGate {
         code: 'tool_disabled',
         reason: `Tool "${toolName}" is not enabled for this agent.`,
       };
+    }
+
+    if (toolName === 'read_handoff') {
+      if (!turn || !productCalls.read_handoff.input.safeParse(args).success) {
+        return { allow: false, code: 'fail_closed', reason: 'Use no arguments or exactly one of target, ref or cursor in an active turn.' };
+      }
+      return { allow: true, requiresHumanApproval: false };
     }
 
     const effectiveTurn: ActiveTurnContext = turn ?? {
@@ -244,7 +292,29 @@ export class HostToolSecurityGate {
         }
         return { allow: true, requiresHumanApproval: false };
       }
-      const isReadOnly = READ_ONLY_COMPUTER_ACTIONS.has(action);
+      const inputArgs =
+        args.input && typeof args.input === 'object' && !Array.isArray(args.input)
+          ? (args.input as Record<string, unknown>)
+          : undefined;
+      if (isForegroundComputerCall(action, inputArgs)) {
+        if (route === 'return_to_agent') {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `computer_use(${surface}:${action}) foreground takeover requires direct confirmation from the represented user in person.`,
+          };
+        }
+        if (route === 'unattended') {
+          // Independent fail-closed: ignores unattendedFallback: 'allow'!
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `computer_use(${surface}:${action}) foreground takeover is blocked during unattended turns.`,
+          };
+        }
+        return { allow: true, requiresHumanApproval: false };
+      }
+      const isReadOnly = READ_ONLY_COMPUTER_ACTIONS.has(action) || (action === 'scroll' && !isForegroundComputerCall(action, inputArgs));
       if (route === 'return_to_agent') {
         if (!isReadOnly) {
           return {
@@ -280,46 +350,16 @@ export class HostToolSecurityGate {
       return { allow: true, requiresHumanApproval: false };
     }
 
-    // 6. agent_creation, agent_management & node_management
-    if (toolName === 'agent_creation' || toolName === 'agent_management' || toolName === 'node_management') {
-      const action = String(args.action ?? '');
-      const isReadOnly = toolName === 'agent_creation'
-        ? (action === 'options' || action === 'status')
-        : toolName === 'agent_management'
-          ? (action === 'list' || action === 'get' || action === 'get_role')
-          : (action === 'list' || action === 'get');
-      if (effectiveTurn.isExternalEvent) {
-        return {
-          allow: false,
-          code: 'fail_closed',
-          reason: `${toolName} is unconditionally blocked during external_event turns.`,
-        };
+    if (['personal_sources', 'crewden', 'agent_creation', 'agent_management', 'node_management'].includes(toolName)) {
+      if (isPaAutonomousRead(toolName, args.action)) return { allow: true, requiresHumanApproval: false };
+      if (effectiveTurn.isExternalEvent || route !== 'interactive') {
+        return { allow: false, code: 'fail_closed', reason: `${toolName} writes require an interactive owner turn without external events.` };
       }
-      if ((toolName === 'agent_management' || toolName === 'node_management' || !isReadOnly) && route !== 'interactive') {
-        return {
-          allow: false,
-          code: 'fail_closed',
-          reason: `${toolName}(${action}) requires an interactive owner turn.`,
-        };
+      const source = typeof args.source_message_id === 'string' ? args.source_message_id.trim() : '';
+      const refs = effectiveTurn.ownerRequestRefs;
+      if (!source || !refs.has(source)) {
+        return { allow: false, code: 'missing_source_message', reason: `${toolName} requires source_message_id from a verified owner request in this turn.` };
       }
-      if (!isReadOnly) {
-        const sourceMessageId = typeof args.source_message_id === 'string' ? args.source_message_id.trim() : '';
-        if (!sourceMessageId) {
-          return {
-            allow: false,
-            code: 'missing_source_message',
-            reason: `${toolName}(${action}) requires a valid source_message_id from a direct owner request.`,
-          };
-        }
-        if (effectiveTurn.ownerRequestRefs.size > 0 && !effectiveTurn.ownerRequestRefs.has(sourceMessageId)) {
-          return {
-            allow: false,
-            code: 'missing_source_message',
-            reason: `source_message_id "${sourceMessageId}" does not match a verified owner request in this turn.`,
-          };
-        }
-      }
-      return { allow: true, requiresHumanApproval: false };
     }
 
     return { allow: true, requiresHumanApproval: false };
@@ -364,17 +404,26 @@ export class HostToolSecurityGate {
         `[host-security-gate:fail_closed] ${decision.summary} requires direct confirmation from the represented user in person.`,
       );
     }
-    const outcome = await this.options.requestHumanApproval(
+    const rawDecision = await this.options.requestHumanApproval(
       {
         toolName,
         action: typeof args.action === 'string' ? args.action : undefined,
         summary: decision.summary,
         input: args,
+        requestReason: decision.summary,
       },
       signal,
     );
+    const { outcome, reason } = normalizeHostApprovalDecision(rawDecision);
     if (outcome !== 'allowed-once') {
-      throw new Error(`Owner rejected approval for ${decision.summary}.`);
+      if (outcome === 'timed-out') {
+        throw new Error(`Owner approval timed out for ${decision.summary}; the action was not executed.`);
+      }
+      throw new Error(
+        reason
+          ? `Owner rejected approval for ${decision.summary}: ${reason}`
+          : `Owner rejected approval for ${decision.summary}.`,
+      );
     }
   }
 }

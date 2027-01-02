@@ -11,7 +11,7 @@ import { atomicPrivate } from './lifecycle.js';
 export async function bootstrapNode(origin: string, path?: string, lanImId?: string): Promise<NodeConfiguration> {
   const url = new URL(origin);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-    throw new Error('Use the HTTP(S) address of your Nano IM service');
+    throw new Error('Use the HTTP(S) address of your Crewden IM service');
   const configPath = resolve(path ?? connectionConfigPathForOrigin(url.origin));
   const directory = dirname(configPath);
   await protectConnectionDirectory(configPath, url.origin, true, lanImId);

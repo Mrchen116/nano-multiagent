@@ -25,9 +25,9 @@ it.each([false, true])("requires confirmation and sends a workspace witness only
   const client = createTestQueryClient();
   render(withQueryClient(client, <Surface />));
   const user = userEvent.setup();
-  const entry = await screen.findByRole("button", { name: "Permanently delete Agent" });
+  const entry = await screen.findByRole("button", { name: "Delete assistant" });
   await user.click(entry);
-  let dialog = screen.getByRole("dialog", { name: "Permanently delete Agent" });
+  let dialog = screen.getByRole("dialog", { name: "Permanently delete Atlas?" });
   expect(within(dialog).getByText("Atlas")).toBeVisible();
   expect(within(dialog).queryByText("/owner/atlas")).not.toBeInTheDocument();
   const workspaceOption = within(dialog).getByRole("checkbox");
@@ -37,7 +37,7 @@ it.each([false, true])("requires confirmation and sends a workspace witness only
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(writes).toHaveLength(0);
   await user.click(entry);
-  dialog = screen.getByRole("dialog", { name: "Permanently delete Agent" });
+  dialog = screen.getByRole("dialog", { name: "Permanently delete Atlas?" });
   const reopenedWorkspaceOption = within(dialog).getByRole("checkbox");
   expect(reopenedWorkspaceOption).not.toBeChecked();
   if (includeWorkspace) await user.click(reopenedWorkspaceOption);

@@ -46,7 +46,7 @@ SOURCES = (
 ACTION_PATTERNS = {
     "拖放": r"on(?:Drag|Drop)|drag_drop|drag_and_drop|dragDropEnabled|dataTransfer",
     "文件粘贴": r"onPaste|clipboardData|pasteComposer|CF_HDROP",
-    "文件选择": r"""type\s*=\s*["']file["']|showOpenFilePicker|pick_files?\b|webkitdirectory""",
+    "文件选择": r"""type\s*=\s*["']file["']|showOpenFilePicker|pick_files?\b|webkitdirectory|NSOpenPanel|IFileOpenDialog|FOS_PICKFOLDERS|pick_director""",
     "文件保存": r"\.download\s*=|showSaveFilePicker|attachment_?(?:save|cancel|action)|save_attachment|download_handler",
     "剪贴板": r"navigator\??\.clipboard|writeText\(|readText\(|copyToClipboard|NSPasteboard|OpenClipboard",
     "系统确认": r"window\.(?:confirm|prompt|alert)\(|\bconfirm\(|MessageBoxW|NSAlert",

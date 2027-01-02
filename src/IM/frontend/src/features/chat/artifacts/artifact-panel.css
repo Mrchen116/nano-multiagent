@@ -51,7 +51,7 @@
 
 .artifact-resize-handle:hover::after,
 .artifact-panel--dragging .artifact-resize-handle::after {
-  background: var(--im-accent);
+  background: var(--im-action);
 }
 
 /* Narrow / mobile overlay drawer */
@@ -61,7 +61,7 @@
   z-index: 95;
   display: flex;
   justify-content: flex-end;
-  background: rgb(24 19 36 / 0.36);
+  background: rgb(20 18 26 / 0.36);
   backdrop-filter: blur(3px);
 }
 
@@ -224,8 +224,8 @@
 }
 
 .artifact-tabstrip-btn.is-active {
-  background: var(--im-accent-soft);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
 }
 
 .artifact-tabstrip-files-btn {
@@ -360,9 +360,9 @@
 }
 
 .artifact-icon-btn.is-active {
-  background: var(--im-accent-soft);
-  border-color: var(--im-accent-border);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  border-color: var(--im-tint-border);
+  color: var(--im-action);
 }
 
 .artifact-icon-btn:disabled {
@@ -393,15 +393,15 @@
 }
 
 .artifact-action-btn--accent {
-  border-color: var(--im-accent-border);
-  background: var(--im-accent-soft);
-  color: var(--im-accent);
+  border-color: var(--im-tint-border);
+  background: var(--im-tint);
+  color: var(--im-action);
 }
 
 .artifact-action-btn--accent:hover {
-  background: var(--im-accent);
-  border-color: var(--im-accent);
-  color: var(--im-accent-fg);
+  background: var(--im-action);
+  border-color: var(--im-action);
+  color: var(--im-action-fg);
 }
 
 .artifact-zoom-group {
@@ -445,18 +445,18 @@
 }
 
 .artifact-banner--info {
-  background: var(--im-accent-soft);
-  border-bottom-color: var(--im-accent-border);
-  color: var(--im-accent-2);
+  background: var(--im-tint);
+  border-bottom-color: var(--im-tint-border);
+  color: var(--im-action-hover);
 }
 
 .artifact-banner-btn {
   margin-left: auto;
   padding: 3px 9px;
-  border: 1px solid var(--im-accent-border);
+  border: 1px solid var(--im-tint-border);
   border-radius: 6px;
   background: var(--im-surface);
-  color: var(--im-accent);
+  color: var(--im-action);
   font: inherit;
   font-size: 0.75rem;
   font-weight: 600;
@@ -464,8 +464,8 @@
 }
 
 .artifact-banner-btn:hover {
-  background: var(--im-accent);
-  color: var(--im-accent-fg);
+  background: var(--im-action);
+  color: var(--im-action-fg);
 }
 
 .artifact-subbar {
@@ -624,7 +624,7 @@
 }
 
 .artifact-tok-keyword {
-  color: #6b43d8;
+  color: var(--im-action);
   font-weight: 500;
 }
 
@@ -646,7 +646,7 @@
 }
 
 .artifact-tok-property {
-  color: #7c3aed;
+  color: var(--im-action);
 }
 
 .artifact-tok-tag {
@@ -673,7 +673,7 @@
 
 .artifact-diff-row--hunk td {
   background: #f2edfd;
-  color: #5732bf;
+  color: var(--im-action);
   font-weight: 500;
 }
 
@@ -737,7 +737,7 @@
 }
 
 .artifact-json-key {
-  color: #6b43d8;
+  color: var(--im-action);
 }
 
 .artifact-json-str {
@@ -775,8 +775,8 @@
 }
 
 .artifact-json-summary:hover {
-  border-color: var(--im-accent-border);
-  color: var(--im-accent);
+  border-color: var(--im-tint-border);
+  color: var(--im-action);
 }
 
 .artifact-json-invalid {
@@ -850,7 +850,7 @@
 }
 
 .artifact-inventory-search:focus-within {
-  border-color: var(--im-accent-border);
+  border-color: var(--im-tint-border);
   background: var(--im-surface);
 }
 
@@ -897,8 +897,8 @@
 }
 
 .artifact-inventory-item.is-active {
-  background: var(--im-accent-soft);
-  border-color: var(--im-accent-border);
+  background: var(--im-tint);
+  border-color: var(--im-tint-border);
 }
 
 .artifact-inventory-item-meta {
@@ -965,7 +965,7 @@
 .artifact-action-btn:focus-visible,
 .artifact-inventory-item:focus-visible,
 .artifact-banner-btn:focus-visible {
-  outline: 2px solid var(--im-accent);
+  outline: 2px solid var(--im-action);
   outline-offset: 2px;
 }
 
@@ -1016,12 +1016,12 @@
 .im-code-open:hover,
 .im-code-actions .im-code-copy:hover {
   background: var(--im-surface);
-  border-color: var(--im-accent-border);
-  color: var(--im-accent);
+  border-color: var(--im-tint-border);
+  color: var(--im-action);
 }
 
 .im-code-open:focus-visible {
-  outline: 2px solid var(--im-accent);
+  outline: 2px solid var(--im-action);
   outline-offset: 2px;
 }
 
@@ -1179,7 +1179,7 @@
 }
 
 .artifact-pdf-zoom-select:focus-visible {
-  outline: 2px solid var(--im-accent);
+  outline: 2px solid var(--im-action);
   outline-offset: 1px;
 }
 
@@ -1281,10 +1281,10 @@
   font-family: var(--im-font-mono);
   font-size: 0.72rem;
   font-weight: 600;
-  color: var(--im-accent);
+  color: var(--im-action);
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--im-accent-soft);
+  background: var(--im-tint);
   flex-shrink: 0;
 }
 
@@ -1440,7 +1440,7 @@
 }
 
 .artifact-excel-cell.is-selected {
-  outline: 2px solid var(--im-accent);
+  outline: 2px solid var(--im-action);
   outline-offset: -2px;
   background: #f3efff;
 }
@@ -1489,7 +1489,7 @@
 .artifact-excel-sheet-tab.is-active {
   background: #ffffff;
   border-color: var(--im-border);
-  color: var(--im-accent);
+  color: var(--im-action);
   font-weight: 600;
   box-shadow: 0 1px 2px rgb(34 25 56 / 0.06);
 }
@@ -1534,7 +1534,7 @@
   gap: 10px;
   padding: 5px 10px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--im-accent) 32%, var(--im-border));
+  border: 1px solid var(--im-tint-border);
   background: rgb(255 255 255 / 0.94);
   color: var(--im-text);
   font-size: 12px;
@@ -1553,17 +1553,17 @@
 }
 .artifact-html-overlay-dragbox {
   position: absolute;
-  border: 2px dashed var(--im-accent);
-  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
+  border: 2px dashed var(--im-action);
+  background: var(--im-tint);
   border-radius: 4px;
   pointer-events: none;
 }
 .artifact-html-overlay-highlight {
   position: absolute;
-  border: 2px solid var(--im-accent);
-  background: color-mix(in srgb, var(--im-accent) 16%, transparent);
+  border: 2px solid var(--im-action);
+  background: var(--im-tint);
   border-radius: 6px;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--im-accent) 18%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--im-action) 18%, transparent);
   pointer-events: none;
   animation: artifact-anchor-pulse 1.6s ease-out;
 }
@@ -1574,8 +1574,8 @@
   transition: background-color 110ms ease, color 110ms ease;
 }
 .artifact-anchor-gutter-clickable:hover {
-  background: color-mix(in srgb, var(--im-accent) 12%, transparent);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
 }
 .artifact-anchor-gutter--annotated::before,
 .artifact-anchor-gutter--draft::before {
@@ -1589,7 +1589,7 @@
   transform: translateY(-50%);
 }
 .artifact-anchor-gutter--annotated::before {
-  background: var(--im-accent);
+  background: var(--im-action);
 }
 .artifact-anchor-gutter--draft::before {
   background: #d97706;
@@ -1613,8 +1613,8 @@
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--im-accent) 16%, transparent);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
   font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -1628,7 +1628,7 @@
   padding: 0 10px;
   border: 0;
   border-radius: 999px;
-  background: var(--im-accent);
+  background: var(--im-action);
   color: #ffffff;
   font: inherit;
   font-size: 11.5px;
@@ -1666,8 +1666,8 @@
   cursor: pointer;
 }
 .artifact-media-annotate-pill:hover {
-  border-color: color-mix(in srgb, var(--im-accent) 45%, var(--im-border));
-  color: var(--im-accent);
+  border-color: var(--im-tint-border);
+  color: var(--im-action);
 }
 
 .artifact-anchor--flash {
@@ -1675,12 +1675,12 @@
 }
 @keyframes artifact-anchor-flash {
   0% {
-    background-color: color-mix(in srgb, var(--im-accent) 24%, transparent);
-    outline: 2px solid color-mix(in srgb, var(--im-accent) 60%, transparent);
+    background-color: color-mix(in srgb, var(--im-action) 24%, transparent);
+    outline: 2px solid color-mix(in srgb, var(--im-action) 60%, transparent);
   }
   70% {
-    background-color: color-mix(in srgb, var(--im-accent) 12%, transparent);
-    outline: 2px solid color-mix(in srgb, var(--im-accent) 24%, transparent);
+    background-color: var(--im-tint);
+    outline: 2px solid color-mix(in srgb, var(--im-action) 24%, transparent);
   }
   100% {
     background-color: transparent;
@@ -1722,11 +1722,13 @@
   border: 1px solid var(--im-border);
   border-radius: 6px;
   background: #ffffff;
-  color: var(--im-accent);
+  color: var(--im-action);
   font: inherit;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .artifact-annotations-thread-link:hover {
   background: var(--im-hover);
@@ -1740,7 +1742,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--im-accent) 26%, var(--im-border));
+  border: 1px solid var(--im-tint-border);
   border-radius: 12px;
   background: var(--im-surface, #ffffff);
   box-shadow: 0 14px 36px rgb(15 23 42 / 0.16), 0 2px 6px rgb(15 23 42 / 0.06);
@@ -1857,10 +1859,10 @@
   gap: 5px;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--im-accent) 30%, var(--im-border));
+  border: 1px solid var(--im-tint-border);
   border-radius: 999px;
   background: var(--im-surface, #ffffff);
-  color: var(--im-accent);
+  color: var(--im-action);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1869,7 +1871,7 @@
   animation: artifact-popover-in 100ms ease-out;
 }
 .artifact-selection-annotate-pill:hover {
-  background: color-mix(in srgb, var(--im-accent) 8%, #ffffff);
+  background: var(--im-tint);
 }
 
 .artifact-annotations-draft-anchor {
@@ -1924,8 +1926,8 @@
   resize: vertical;
 }
 .artifact-annotations-textarea:focus {
-  outline: 2px solid color-mix(in srgb, var(--im-accent) 35%, transparent);
-  border-color: var(--im-accent);
+  outline: 2px solid color-mix(in srgb, var(--im-action) 35%, transparent);
+  border-color: var(--im-focus);
 }
 .artifact-annotations-submit {
   display: inline-flex;
@@ -1935,7 +1937,7 @@
   padding: 0 11px;
   border: 0;
   border-radius: 8px;
-  background: var(--im-accent);
+  background: var(--im-action);
   color: #ffffff;
   font: inherit;
   font-size: 12px;
@@ -1986,8 +1988,8 @@
   transition: border-color 110ms ease, background-color 110ms ease;
 }
 .artifact-annotation-item:hover {
-  border-color: color-mix(in srgb, var(--im-accent) 45%, var(--im-border));
-  background: color-mix(in srgb, var(--im-accent) 4%, #ffffff);
+  border-color: var(--im-tint-border);
+  background: var(--im-tint);
 }
 .artifact-annotation-item-top {
   display: flex;
@@ -2007,8 +2009,8 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--im-accent) 12%, transparent);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -2024,7 +2026,7 @@
 .artifact-annotation-quote {
   font-size: 11.5px;
   color: var(--im-text-muted);
-  border-left: 2px solid color-mix(in srgb, var(--im-accent) 35%, var(--im-border));
+  border-left: 2px solid var(--im-tint-border);
   padding-left: 6px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -2041,7 +2043,7 @@
 
 /* ─── Persistent Document Highlights, Pins & In-Place Comment Cards ──────── */
 tr:has(.artifact-anchor-gutter--annotated) {
-  background-color: color-mix(in srgb, var(--im-accent) 4%, transparent);
+  background-color: var(--im-tint);
 }
 tr:has(.artifact-anchor-gutter--draft) {
   background-color: rgb(245 158 11 / 0.06);
@@ -2055,11 +2057,11 @@ tr:has(.artifact-anchor-gutter--draft) {
   transition: background-color 110ms ease, box-shadow 110ms ease;
 }
 .artifact-doc-highlight--posted {
-  background: color-mix(in srgb, var(--im-accent) 16%, transparent);
-  border-bottom: 1.5px solid color-mix(in srgb, var(--im-accent) 55%, transparent);
+  background: var(--im-tint);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--im-action) 55%, transparent);
 }
 .artifact-doc-highlight--posted:hover {
-  background: color-mix(in srgb, var(--im-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--im-action) 26%, transparent);
 }
 .artifact-doc-highlight--draft {
   background: rgb(245 158 11 / 0.18);
@@ -2079,12 +2081,12 @@ tr:has(.artifact-anchor-gutter--draft) {
   transition: opacity 120ms ease, background-color 120ms ease;
 }
 .artifact-region-pin-box--posted {
-  border: 1.5px dashed color-mix(in srgb, var(--im-accent) 55%, transparent);
-  background: color-mix(in srgb, var(--im-accent) 6%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--im-action) 55%, transparent);
+  background: var(--im-tint);
 }
 .artifact-region-pin-box--posted.is-hovered {
   border-style: solid;
-  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
+  background: var(--im-tint);
 }
 .artifact-region-pin-box--draft {
   border: 1.5px dashed rgb(217 119 6 / 0.72);
@@ -2120,7 +2122,7 @@ tr:has(.artifact-anchor-gutter--draft) {
   transform: translate(-50%, -50%) scale(1.12);
 }
 .artifact-region-pin--posted {
-  background: var(--im-accent);
+  background: var(--im-action);
 }
 .artifact-region-pin--draft {
   background: #d97706;
@@ -2163,9 +2165,9 @@ tr:has(.artifact-anchor-gutter--draft) {
   height: 28px;
   transform: translate(-50%, -50%);
   border-radius: 999px;
-  border: 2.5px solid var(--im-accent);
-  background: color-mix(in srgb, var(--im-accent) 22%, transparent);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--im-accent) 20%, transparent);
+  border: 2.5px solid var(--im-action);
+  background: color-mix(in srgb, var(--im-action) 22%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--im-action) 20%, transparent);
   pointer-events: none;
   animation: artifact-anchor-pulse 1.5s ease-out;
 }
@@ -2193,8 +2195,8 @@ tr:has(.artifact-anchor-gutter--draft) {
   white-space: nowrap;
 }
 .artifact-pdf-annotate-btn:hover {
-  border-color: color-mix(in srgb, var(--im-accent) 45%, var(--im-border));
-  color: var(--im-accent);
+  border-color: var(--im-tint-border);
+  color: var(--im-action);
 }
 .artifact-pdf-page-pin {
   position: absolute;
@@ -2217,7 +2219,7 @@ tr:has(.artifact-anchor-gutter--draft) {
   cursor: pointer;
 }
 .artifact-pdf-page-pin--posted {
-  background: var(--im-accent);
+  background: var(--im-action);
 }
 .artifact-pdf-page-pin--draft {
   background: #d97706;
@@ -2227,8 +2229,8 @@ tr:has(.artifact-anchor-gutter--draft) {
   pointer-events: auto;
 }
 .artifact-doc-highlight--active-draft {
-  background: color-mix(in srgb, var(--im-accent) 22%, transparent);
-  outline: 1.5px dashed color-mix(in srgb, var(--im-accent) 75%, transparent);
+  background: color-mix(in srgb, var(--im-action) 22%, transparent);
+  outline: 1.5px dashed color-mix(in srgb, var(--im-action) 75%, transparent);
   border-radius: 3px;
 }
 .artifact-annotation-orphaned-badge {
@@ -2251,10 +2253,10 @@ tr:has(.artifact-anchor-gutter--draft) {
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border: 1px solid color-mix(in srgb, var(--im-accent) 35%, var(--im-border));
+  border: 1px solid var(--im-tint-border);
   border-radius: 999px;
   background: var(--im-bg-elevated, #ffffff);
-  color: var(--im-accent);
+  color: var(--im-action);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -2263,7 +2265,7 @@ tr:has(.artifact-anchor-gutter--draft) {
   white-space: nowrap;
 }
 .artifact-draft-edge-pill:hover {
-  background: color-mix(in srgb, var(--im-accent) 10%, var(--im-bg-elevated, #ffffff));
+  background: var(--im-tint);
 }
 
 .artifact-media-pin-chip {
@@ -2280,12 +2282,12 @@ tr:has(.artifact-anchor-gutter--draft) {
   cursor: pointer;
 }
 .artifact-media-pin-chip--posted {
-  background: color-mix(in srgb, var(--im-accent) 12%, transparent);
-  color: var(--im-accent);
-  border-color: color-mix(in srgb, var(--im-accent) 26%, transparent);
+  background: var(--im-tint);
+  color: var(--im-action);
+  border-color: color-mix(in srgb, var(--im-action) 26%, transparent);
 }
 .artifact-media-pin-chip--posted:hover {
-  background: color-mix(in srgb, var(--im-accent) 20%, transparent);
+  background: color-mix(in srgb, var(--im-action) 20%, transparent);
 }
 .artifact-media-pin-chip--draft {
   background: rgb(245 158 11 / 0.14);
@@ -2429,7 +2431,7 @@ tr:has(.artifact-anchor-gutter--draft) {
 }
 
 .artifact-tab.is-drop-target {
-  box-shadow: inset 2px 0 0 var(--im-accent);
+  box-shadow: inset 2px 0 0 var(--im-action);
 }
 
 .artifact-tab-type-icon,
@@ -2472,7 +2474,7 @@ tr:has(.artifact-anchor-gutter--draft) {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--im-accent);
+  color: var(--im-action);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -2739,12 +2741,12 @@ tr:has(.artifact-anchor-gutter--draft) {
 }
 
 .sidebar-browser-icon-btn.is-active {
-  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
 }
 
 .sidebar-browser-icon-btn.is-audible {
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .sidebar-browser-icon-btn:disabled {
@@ -2766,8 +2768,8 @@ tr:has(.artifact-anchor-gutter--draft) {
 }
 
 .sidebar-browser-address-wrap.is-editing {
-  border-color: var(--im-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--im-accent) 16%, transparent);
+  border-color: var(--im-action);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--im-action) 16%, transparent);
 }
 
 .sidebar-browser-address-input {
@@ -2877,7 +2879,7 @@ tr:has(.artifact-anchor-gutter--draft) {
 }
 
 .sidebar-browser-banner.is-info {
-  background: color-mix(in srgb, var(--im-accent) 8%, var(--im-surface, #ffffff));
+  background: var(--im-tint);
   color: var(--im-text);
 }
 
@@ -2916,8 +2918,8 @@ tr:has(.artifact-anchor-gutter--draft) {
 }
 
 .sidebar-browser-banner-action:hover:not(:disabled) {
-  border-color: var(--im-accent);
-  color: var(--im-accent);
+  border-color: var(--im-action);
+  color: var(--im-action);
 }
 
 .sidebar-browser-banner-close {
@@ -2977,7 +2979,7 @@ tr:has(.artifact-anchor-gutter--draft) {
 }
 
 .sidebar-browser-recent-item:hover {
-  border-color: color-mix(in srgb, var(--im-accent) 40%, var(--im-border));
+  border-color: var(--im-tint-border);
   background: var(--im-surface-2, #f8f7f4);
 }
 
@@ -3141,7 +3143,7 @@ tr:has(.artifact-anchor-gutter--draft) {
 
 .sidebar-browser-primary-btn {
   border: 0;
-  background: var(--im-accent);
+  background: var(--im-action);
   color: #ffffff;
 }
 
@@ -3182,7 +3184,7 @@ tr:has(.artifact-anchor-gutter--draft) {
   align-items: center;
   justify-content: center;
   margin-left: 4px;
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .chat-sidebar-audio-badge.is-muted {

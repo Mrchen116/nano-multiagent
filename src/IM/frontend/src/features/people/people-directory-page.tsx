@@ -1,9 +1,14 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, MessageCircle, Pencil, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { ResizablePaneSplitter } from "../../components/resizable-pane-splitter";
 import { useIsMobile } from "../../hooks/use-is-mobile";
+import {
+  PEOPLE_SIDEBAR_WIDTH_STORAGE_KEY,
+  useResizablePaneWidth,
+} from "../../hooks/use-resizable-pane-width";
 import { useTranslation } from "../../i18n";
 import { isTeamAdmin, useAuthStore } from "../auth/auth-store";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
@@ -89,6 +94,12 @@ export function PeopleDirectoryPage() {
   const user = useAuthStore((s) => s.user);
   const { isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
   const active = user?.membership_status === "active";
+  const directoryRef = useRef<HTMLElement | null>(null);
+  const sidebar = useResizablePaneWidth({
+    storageKey: PEOPLE_SIDEBAR_WIDTH_STORAGE_KEY,
+    containerRef: directoryRef,
+    disabled: mobile || !active,
+  });
   const search = params.get("q") ?? "";
   const [term, setTerm] = useState(search.trim());
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -152,8 +163,13 @@ export function PeopleDirectoryPage() {
   const searchLabel = zh ? "搜索姓名、账号或助手" : "Search name, username or assistant";
   return <AvatarIdentities actors={actors} source="contacts">
     {actionError && <p role="alert">{t("chat.contacts.failed")}</p>}
-    <section className="im-people-directory">
-      <div className="im-people-sidebar" hidden={mobile && Boolean(userId)}>
+    <section ref={directoryRef} className="im-people-directory">
+      <div
+        className="im-people-sidebar"
+        data-testid="people-sidebar"
+        hidden={mobile && Boolean(userId)}
+        style={mobile ? undefined : { width: `${sidebar.width}px`, flexBasis: `${sidebar.width}px` }}
+      >
         <header>
           <h1>{t("people.title")}
             {directory.data && <small>{t(directory.hasNextPage ? "people.loadedCount" : "people.count", {count:people.length})}</small>}
@@ -216,6 +232,20 @@ export function PeopleDirectoryPage() {
           )}
         </div>
       </div>
+      {!mobile && (
+        <ResizablePaneSplitter
+          testId="people-sidebar-splitter"
+          ariaLabel={t("people.resizeList")}
+          width={sidebar.width}
+          minWidth={sidebar.minWidth}
+          maxWidth={sidebar.maxWidth}
+          isDragging={sidebar.isDragging}
+          onPointerDown={sidebar.startDrag}
+          onDoubleClick={sidebar.resetWidth}
+          onNudge={sidebar.nudgeWidth}
+          onReset={sidebar.resetWidth}
+        />
+      )}
       {selected && <div className="im-people-detail" key={selected}>
         {mobile && <header>
           <button aria-label={t("common.back")} onClick={() => location.key === "default"

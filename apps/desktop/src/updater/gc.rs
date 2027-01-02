@@ -2,12 +2,59 @@ use super::release::is_hex_len;
 use super::read_ui_active_file;
 use crate::config::DesktopPaths;
 use crate::host_server::HostSharedState;
-use crate::local_node::lock_versions;
+use crate::local_node::{
+    lock_versions, publication_expired, reclaim_expired_publication_lock, PublicationLock,
+    PUBLICATION_LEASE_STALE_SECS,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+const STALE_TEMP_GRACE: Duration = Duration::from_secs(PUBLICATION_LEASE_STALE_SECS);
+
+fn is_stale_entry(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|mtime| mtime.elapsed().ok())
+        .is_some_and(|age| age > STALE_TEMP_GRACE)
+}
+
+/// Inspect all `*.publish-lock` leases in `dir`.
+/// Returns `None` if any lease is live or ambiguous so the caller aborts the GC pass safely;
+/// otherwise returns all expired `(optional_64hex_sha, lock_path)` pairs.
+fn scan_publish_locks(dir: &Path) -> Option<Vec<(Option<String>, PathBuf)>> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Some(Vec::new());
+    };
+    let mut expired = Vec::new();
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(stem) = file.to_str().and_then(|n| n.strip_suffix(".publish-lock")) else {
+            continue;
+        };
+        let path = entry.path();
+        if !matches!(publication_expired(&path), Ok(true)) {
+            return None;
+        }
+        let sha = is_hex_len(stem, 64).then(|| stem.to_owned());
+        expired.push((sha, path));
+    }
+    Some(expired)
+}
+
+fn has_recent_unready_version_slot(versions_dir: &Path, sha: &str) -> bool {
+    let slot = versions_dir.join(sha);
+    fs::symlink_metadata(&slot).ok().is_some_and(|meta| {
+        meta.is_dir()
+            && !crate::file_io::is_symlink_or_junction(&meta)
+            && !slot.join(".ready").is_file()
+            && !is_stale_entry(&slot)
+    })
+}
 
 fn normalize_gc_name_for_os(name: &str, case_insensitive: bool) -> String {
     if case_insensitive {
@@ -127,21 +174,46 @@ fn prune_stale_update_cache_inner(
 ) {
     let Ok(_lock) = lock_versions(paths, true) else { return };
     let versions_dir = paths.desktop_home.join("versions");
+    let runtimes_dir = paths.desktop_home.join("runtimes");
+    let cache_dir = paths.desktop_home.join("cache");
     let mut keep_shas: HashSet<String> = extra_keep_shas
         .iter()
         .filter(|s| !s.is_empty())
         .cloned()
         .collect();
-    if let Ok(entries) = fs::read_dir(&versions_dir) {
-        for entry in entries.flatten() {
-            let file = entry.file_name();
-            let Some(sha) = file.to_str().and_then(|n| n.strip_suffix(".publish-lock"))
-                .filter(|s| is_hex_len(s, 64)) else { continue };
-            if matches!(crate::local_node::publication_expired(&entry.path()), Ok(false)) {
-                return;
+
+    // Abort the entire GC pass whenever any version, runtime, or preparation lease is live.
+    let Some(expired_version_locks) = scan_publish_locks(&versions_dir) else {
+        return;
+    };
+    let Some(expired_runtime_locks) = scan_publish_locks(&runtimes_dir) else {
+        return;
+    };
+    let Some(expired_cache_locks) = scan_publish_locks(&cache_dir) else {
+        return;
+    };
+
+    for (sha_opt, lock_path) in &expired_version_locks {
+        if let Some(sha) = sha_opt {
+            if !clean_stale_temps || has_recent_unready_version_slot(&versions_dir, sha) {
+                // Defer expired-lock cleanup to startup GC and keep recently crashed unready slots.
+                keep_shas.insert(sha.clone());
+                continue;
             }
-            // A crashed publisher may have left recoverable data here.
-            keep_shas.insert(sha.to_owned());
+        }
+        if clean_stale_temps {
+            let _ = reclaim_expired_publication_lock(lock_path);
+        }
+    }
+    if clean_stale_temps {
+        for (_, lock_path) in expired_runtime_locks.iter().chain(expired_cache_locks.iter()) {
+            let _ = reclaim_expired_publication_lock(lock_path);
+        }
+    } else {
+        for (sha_opt, _) in &expired_runtime_locks {
+            if let Some(sha) = sha_opt {
+                keep_shas.insert(sha.clone());
+            }
         }
     }
     let mut keep_version_roots: HashSet<PathBuf> = HashSet::new();
@@ -159,9 +231,6 @@ fn prune_stale_update_cache_inner(
             }
         }
     }
-
-    let runtimes_dir = paths.desktop_home.join("runtimes");
-    let cache_dir = paths.desktop_home.join("cache");
 
     if let Ok(offers) = fs::read_dir(paths.desktop_home.join("update-offers")) {
         for entry in offers.flatten() {
@@ -314,21 +383,27 @@ fn prune_stale_update_cache_inner(
             if keep_version_names.contains(&normalize_gc_name_for_os(name, cfg!(windows))) {
                 continue;
             }
-            if (name.starts_with(".seed-") || name.starts_with(".ota-")) && !clean_stale_temps {
+            if name.ends_with(".publish-lock") {
                 continue;
             }
-            if name.ends_with(".publish-lock") || name.starts_with(".version-stage-") || name.starts_with(".app-extract-") {
+            if name.starts_with(".version-stage-") || name.starts_with(".app-extract-") {
+                if !clean_stale_temps || !is_stale_entry(&path) {
+                    continue;
+                }
+            } else if (name.starts_with(".seed-") || name.starts_with(".ota-"))
+                && !clean_stale_temps
+            {
                 continue;
             }
             let _publication = if is_hex_len(name, 64) {
-                let Ok(lock) = crate::local_node::PublicationLock::acquire(&path) else { continue };
+                let Ok(lock) = PublicationLock::acquire(&path) else { continue };
                 Some(lock)
             } else { None };
             let _ = crate::file_io::remove_dir_all_with_retry(&path);
         }
     }
 
-    // Prune unreferenced `runtimes/` entries (`<old_sha>`, orphaned `seed-content-*`, `ota-rt-*`).
+    // Prune unreferenced `runtimes/` entries (`<old_sha>`, orphaned `seed-content-*`, `ota-rt-*`, `.runtime-stage-*`).
     if let Ok(entries) = fs::read_dir(&runtimes_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -338,11 +413,22 @@ fn prune_stale_update_cache_inner(
             if keep_runtime_names.contains(&normalize_gc_name_for_os(name, cfg!(windows))) {
                 continue;
             }
-            if (name.starts_with("seed-content-") || name.starts_with("ota-rt-"))
+            if name.ends_with(".publish-lock") {
+                continue;
+            }
+            if name.starts_with(".runtime-stage-") {
+                if !clean_stale_temps || !is_stale_entry(&path) {
+                    continue;
+                }
+            } else if (name.starts_with("seed-content-") || name.starts_with("ota-rt-"))
                 && !clean_stale_temps
             {
                 continue;
             }
+            let _publication = if is_hex_len(name, 64) {
+                let Ok(lock) = PublicationLock::acquire(&path) else { continue };
+                Some(lock)
+            } else { None };
             let _ = crate::file_io::remove_dir_all_with_retry(&path);
         }
     }
@@ -357,7 +443,7 @@ fn prune_stale_update_cache_inner(
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if sub == &cache_dir && name == "installers" {
+            if sub == &cache_dir && (name == "installers" || name.ends_with(".publish-lock")) {
                 continue;
             }
             if name.contains(".part-") || name.ends_with(".seed-part") {

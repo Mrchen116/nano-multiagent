@@ -1,7 +1,10 @@
+import { ChevronRight, RefreshCw } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CatalogProvider, DiscoveredModel, ModelProtocol, ModelService, ServiceModel } from '../../onboarding/onboarding-api';
 import { isImeComposing } from '../../chat/ime-guard';
-import { ModelIdCombobox, ModelSelect } from './model-select';
+import { ProviderBrandTile } from '../shared/brand-logo';
+import { CompactModelRow } from './compact-model-row';
+import { ModelSelect } from './model-select';
 
 type Text = (zh: string, en: string) => string;
 
@@ -10,7 +13,15 @@ export const GEMINI_REASONING_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high
 export type ReasoningEffortLevel = (typeof REASONING_EFFORT_LEVELS)[number];
 export type ReasoningEffortRow = { level: ReasoningEffortLevel; value: string };
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'name'> {
+let nextModelRowKeySeq = 0;
+export function allocateModelRowKey(): string {
+  nextModelRowKeySeq += 1;
+  return `mrow-${nextModelRowKeySeq}`;
+}
+
+export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning' | 'legacy_capabilities' | 'legacy_reasoning'> {
+  /** Stable local row identifier so expand/collapse state survives row insertions and deletions. */
+  row_key?: string;
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
   reasoning_rows?: ReasoningEffortRow[];
   /** Tracks whether the user explicitly toggled or edited reasoning on this row. */
@@ -20,6 +31,8 @@ export interface EditableServiceModel extends Omit<ServiceModel, 'name'> {
 export interface ServiceDraft {
   revision: string; provider?: string; source: string; display_name: string; protocol?: ModelProtocol;
   base_url: string; api_key: string; credential_stored: boolean; models: EditableServiceModel[];
+  /** Keep the saved capability tied to the model ID and out of editable request fields. */
+  savedModels?: ReadonlyMap<string, ServiceModel>;
 }
 
 export function protocolBaseUrlPlaceholder(protocol?: ModelProtocol): string {
@@ -114,8 +127,11 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
   return {
     revision, provider: service.provider, source: service.source, display_name: service.display_name,
     protocol: service.protocol, base_url: service.base_url ?? '', api_key: '', credential_stored: service.credential_stored,
-    models: service.models.map(({ name: _name, ...model }) => ({
+    savedModels: new Map(service.models.map(model => [model.id, model])),
+    models: service.models.map(({ name: _name, reasoning: _reasoning, legacy_capabilities: _legacy,
+      legacy_reasoning: _legacyReasoning, reply_limit: _savedLimit, ...model }) => ({
       ...model,
+      row_key: allocateModelRowKey(),
       reasoning_rows: rowsFromMap(model.reasoning_efforts),
       reasoning_touched: false,
     })),
@@ -127,6 +143,7 @@ const KNOWN_PROVIDER_BRAND_NAMES: Readonly<Record<string, string>> = {
   'openai-codex': 'ChatGPT',
   anthropic: 'Anthropic',
   deepseek: 'DeepSeek',
+  'deepseek-official': 'DeepSeek',
   google: 'Google Gemini',
   'google-vertex': 'Google Vertex AI',
   openrouter: 'OpenRouter',
@@ -197,7 +214,7 @@ export function newServiceDraft(revision: string, provider?: CatalogProvider): S
     source: provider?.provider ?? 'custom',
     display_name: provider ? formatCatalogProviderName(provider.provider, provider.display_name) : '',
     protocol: provider ? undefined : 'openai-completions', base_url: '', api_key: '', credential_stored: false,
-    models: [model ? catalogFields(model) : { id: '', input: ['text'] }],
+    models: [model ? { ...catalogFields(model), row_key: allocateModelRowKey() } : { id: '', input: ['text'], row_key: allocateModelRowKey() }],
   };
 }
 
@@ -220,6 +237,7 @@ export function mergeDiscoveredModels(
     } else {
       adopted.push({
         id: candidate.id,
+        row_key: allocateModelRowKey(),
         ...(candidate.name ? { display_name: candidate.name } : {}),
         ...(candidate.context_window ? { context_window: candidate.context_window } : {}),
         ...(candidate.max_tokens ? { max_tokens: candidate.max_tokens } : {}),
@@ -349,36 +367,15 @@ export function ModelDiscoveryModal({
   );
 }
 
-/** Keep native <details> toggle state intact while auto-opening when an inline validation error appears. */
-function ModelCapabilitiesDetails({
-  summary,
-  forceOpen,
-  children,
-}: {
-  summary: string;
-  forceOpen: boolean;
-  children: ReactNode;
-}) {
-  const detailsRef = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    if (forceOpen && detailsRef.current) detailsRef.current.open = true;
-  }, [forceOpen]);
-  return (
-    <details ref={detailsRef}>
-      <summary>{summary}</summary>
-      {children}
-    </details>
-  );
-}
-
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
-  draft, catalog, disabled, onChange, text, firstRun = false,
-  onDiscover, discovering = false, discoverError, proxyAction,
+  draft, catalog, disabled, onChange, text, firstRun = false, legacyHint, supportsReplyLimit = false,
+  onDiscover, discovering = false, discoverError, proxyAction, validationAttempt = 0,
 }: {
-  draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
+  legacyHint: string | null; draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
   onChange: (draft: ServiceDraft) => void; text: Text; firstRun?: boolean;
   onDiscover?: () => void; discovering?: boolean; discoverError?: ReactNode; proxyAction?: ReactNode;
+  validationAttempt?: number; supportsReplyLimit?: boolean;
 }) {
   const prefix = useId();
   const custom = draft.source === 'custom';
@@ -387,10 +384,96 @@ export function ModelServiceEditor({
   const provider = catalog.find(p => p.provider === draft.source);
   const change = (patch: Partial<ServiceDraft>) => onChange({ ...draft, ...patch });
   const typing = useRef<{ start: EditableServiceModel; latest: EditableServiceModel } | null>(null);
-  const replaceModel = (index: number, model: EditableServiceModel) =>
-    change({ models: draft.models.map((m, i) => i === index ? model : m) });
+  const fieldsetRef = useRef<HTMLFieldSetElement>(null);
+  const pendingFocusRowKey = useRef<string | null>(null);
+  const fallbackKeys = useRef(new WeakMap<EditableServiceModel, string>());
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const [openCaps, setOpenCaps] = useState<Record<string, boolean>>({});
+  const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(draft.base_url.trim()));
+
+  function resolveRowKey(model: EditableServiceModel): string {
+    if (model.row_key) return model.row_key;
+    let cached = fallbackKeys.current.get(model);
+    if (!cached) {
+      cached = allocateModelRowKey();
+      fallbackKeys.current.set(model, cached);
+    }
+    return cached;
+  }
+
+  const duplicateModelIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const model of draft.models) {
+      const id = model.id.trim();
+      if (!id) continue;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [id, count] of counts) {
+      if (count > 1) dups.add(id);
+    }
+    return dups;
+  }, [draft.models]);
+
+  // Latch any row that becomes blank or invalid open so typing into it never collapses mid-keystroke.
+  useEffect(() => {
+    let changed = false;
+    const next: Record<string, boolean> = { ...openRows };
+    for (const model of draft.models) {
+      const key = resolveRowKey(model);
+      const err = custom ? reasoningRowsError(model.reasoning_rows, draft.protocol, text) : null;
+      const isDup = duplicateModelIds.has(model.id.trim());
+      if ((!model.id.trim() || isDup || Boolean(err)) && !next[key]) {
+        next[key] = true;
+        changed = true;
+      }
+    }
+    if (changed) setOpenRows(next);
+  }, [draft.models, draft.protocol, custom, duplicateModelIds]);
+
+  // On save validation failure, expand all conflicting rows and focus the first invalid model row.
+  useEffect(() => {
+    if (validationAttempt <= 0) return;
+    let firstInvalidKey: string | null = null;
+    const nextOpen: Record<string, boolean> = { ...openRows };
+    let changed = false;
+    for (const model of draft.models) {
+      const key = resolveRowKey(model);
+      const trimmedId = model.id.trim();
+      const err = custom ? reasoningRowsError(model.reasoning_rows, draft.protocol, text) : null;
+      const isInvalid = !trimmedId || duplicateModelIds.has(trimmedId) || Boolean(err);
+      if (isInvalid) {
+        if (!firstInvalidKey) firstInvalidKey = key;
+        if (!nextOpen[key]) {
+          nextOpen[key] = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) setOpenRows(nextOpen);
+    if (firstInvalidKey) {
+      const targetKey = firstInvalidKey;
+      window.requestAnimationFrame(() => {
+        const rowEl = fieldsetRef.current?.querySelector<HTMLElement>(`[data-row-key="${targetKey}"]`);
+        if (!rowEl) return;
+        rowEl.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+        const idInput = rowEl.querySelector<HTMLInputElement>('.model-combobox-control input, input');
+        idInput?.focus();
+      });
+    }
+  }, [validationAttempt]);
+
+  const replaceModel = (index: number, model: EditableServiceModel) => {
+    const previous = draft.models[index]!;
+    const stamped = model.row_key ? model : { ...model, row_key: resolveRowKey(previous) };
+    // Typing reuses the original catalog fields. Only the current ID owns the pending limit.
+    if (draft.source === 'deepseek-official' && previous.id !== model.id) {
+      stamped.reply_limit = previous.id.trim() === model.id.trim() ? previous.reply_limit : undefined;
+    }
+    change({ models: draft.models.map((m, i) => i === index ? stamped : m) });
+  };
   const changeModel = (index: number, patch: Partial<EditableServiceModel>) =>
-    replaceModel(index, { ...draft.models[index], ...patch });
+    replaceModel(index, { ...draft.models[index]!, ...patch });
 
   function selectModel(index: number, id: string) {
     const selected = provider?.models.find(item => item.id === id);
@@ -398,17 +481,15 @@ export function ModelServiceEditor({
   }
 
   function typeModelId(index: number, id: string) {
-    const current = draft.models[index];
+    const current = draft.models[index]!;
     if (!provider) return changeModel(index, { id });
-    // A prefix can itself match a model. Keep the row from the start of this edit
-    // until a selection or another field edit replaces it.
     const start = typing.current?.latest === current ? typing.current.start : current;
     const selected = provider.models.find(item => item.id === id.trim());
     const previous = provider.models.find(item => item.id === start.id.trim());
-    let latest = { ...start, id };
+    let latest: EditableServiceModel = { ...start, id, row_key: resolveRowKey(current) };
     if (start.id.trim() !== id.trim()) {
-      if (selected) latest = { ...start, ...catalogFields(selected), id };
-      else if (previous) latest = { ...start, ...manualFields(id, start, previous) };
+      if (selected) latest = { ...start, ...catalogFields(selected), id, row_key: resolveRowKey(current) };
+      else if (previous) latest = { ...start, ...manualFields(id, start, previous), row_key: resolveRowKey(current) };
     }
     typing.current = { start, latest };
     replaceModel(index, latest);
@@ -420,7 +501,25 @@ export function ModelServiceEditor({
     changeModel(index, { reasoning_rows: rows, reasoning_touched: true });
   };
 
-  return <fieldset disabled={disabled} className="model-fields">
+  function handleAddModel() {
+    const newKey = allocateModelRowKey();
+    pendingFocusRowKey.current = newKey;
+    setOpenRows(prev => ({ ...prev, [newKey]: true }));
+    change({ models: [...draft.models, { id: '', input: ['text'], row_key: newKey }] });
+  }
+
+  useEffect(() => {
+    const targetKey = pendingFocusRowKey.current;
+    if (!targetKey) return;
+    const rowEl = fieldsetRef.current?.querySelector<HTMLElement>(`[data-row-key="${targetKey}"]`);
+    if (!rowEl) return;
+    pendingFocusRowKey.current = null;
+    rowEl.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    const idInput = rowEl.querySelector<HTMLInputElement>('.model-combobox-control input, input');
+    idInput?.focus();
+  }, [draft.models]);
+
+  const connectionFields = <>
     {firstRun && (
       <div className="model-field">
         <label htmlFor={`${prefix}-first-source`}>{text('服务商', 'Provider')}</label>
@@ -430,8 +529,19 @@ export function ModelServiceEditor({
           value={draft.source}
           disabled={disabled}
           options={[
-            ...catalog.map(p => ({ value: p.provider, label: formatCatalogProviderName(p.provider, p.display_name) })),
-            { value: 'custom', label: text('自定义 API', 'Custom API') },
+            ...catalog.map(p => {
+              const label = formatCatalogProviderName(p.provider, p.display_name);
+              return {
+                value: p.provider,
+                label,
+                icon: <ProviderBrandTile provider={p.provider} displayName={label} size="xs" />,
+              };
+            }),
+            {
+              value: 'custom',
+              label: text('自定义 API', 'Custom API'),
+              icon: <ProviderBrandTile provider="custom" displayName="API" size="xs" />,
+            },
           ]}
           onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
         />
@@ -450,12 +560,25 @@ export function ModelServiceEditor({
           value={draft.source}
           disabled={disabled || !!draft.provider}
           options={[
-            ...(!provider ? [{ value: draft.source, label: formatCatalogProviderName(draft.source) }] : []),
-            ...catalog.map(p => ({ value: p.provider, label: formatCatalogProviderName(p.provider, p.display_name) })),
+            ...(!provider
+              ? [{
+                  value: draft.source,
+                  label: formatCatalogProviderName(draft.source),
+                  icon: <ProviderBrandTile provider={draft.source} displayName={formatCatalogProviderName(draft.source)} size="xs" />,
+                }]
+              : []),
+            ...catalog.map(p => {
+              const label = formatCatalogProviderName(p.provider, p.display_name);
+              return {
+                value: p.provider,
+                label,
+                icon: <ProviderBrandTile provider={p.provider} displayName={label} size="xs" />,
+              };
+            }),
           ]}
           onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
         />
-        {!firstRun && <small>{draft.provider ? text('服务商创建后固定。其他地址或凭据可添加自定义服务。', 'The provider is fixed. Add a custom API for another endpoint or credential.') : text('使用服务商默认连接方式和模型目录。多套凭据请添加自定义服务。', 'Uses provider defaults and its model catalog. Use a custom API for additional credentials.')}</small>}
+        <small>{draft.provider ? text('服务商创建后固定。其他地址或凭据可添加自定义服务。', 'The provider is fixed. Add a custom API for another endpoint or credential.') : text('使用服务商默认连接方式和模型目录。多套凭据请添加自定义服务。', 'Uses provider defaults and its model catalog. Use a custom API for additional credentials.')}</small>
       </div>
     )}
     {!firstRun && <label>{text('服务名称', 'Service name')}<input value={draft.display_name} required maxLength={100} onChange={e => change({ display_name: e.target.value })} placeholder={text('例如：团队模型服务', 'For example: Team models')} /></label>}
@@ -513,172 +636,148 @@ export function ModelServiceEditor({
       <small>
         {draft.credential_stored
           ? text('已保存 · 留空保留，输入新密钥则替换。', 'Key saved · leave blank to keep it, or enter a replacement.')
-          : firstRun
-            ? text('仅保存在当前节点；免密服务可留空。', 'Stored on this node only · leave blank for keyless services.')
-            : text('凭据只保存在所选节点，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected node and are never shown again. Leave blank for a keyless service.')}
+          : text('免密服务可留空。','Leave blank for keyless services.')}
+        {legacyHint && <> {legacyHint}</>}
       </small>
     </div>
-    {!firstRun && <>
-      <div className="model-subhead">
-        <h3>{text('模型', 'Models')}</h3>
-        <div className="model-subhead-actions">
-          {custom && onDiscover && (
-            <button type="button" className="model-link" disabled={disabled || discovering} onClick={onDiscover}>
-              {discovering ? text('正在获取…', 'Fetching…') : text('获取可用模型', 'Fetch available models')}
-            </button>
-          )}
-          <button type="button" className="model-link" onClick={() => change({ models: [...draft.models, { id: '', input: ['text'] }] })}>
-            {text('＋ 添加模型', '+ Add model')}
-          </button>
+    {!firstRun && !custom && draft.source !== 'deepseek-official' && (
+      <div className="model-advanced-disclosure">
+        <button
+          type="button"
+          className="model-disclosure-btn"
+          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen(v => !v)}
+        >
+          <ChevronRight size={14} className={advancedOpen ? 'is-open' : ''} aria-hidden="true" />
+          <span>{text('高级设置', 'Advanced settings')}</span>
+        </button>
+        <div className="model-advanced-body" hidden={!advancedOpen}>
+          <label>
+            {text('API 地址覆盖（可选）', 'API URL override (optional)')}
+            <input
+              type="url"
+              value={draft.base_url}
+              onChange={e => change({ base_url: e.target.value })}
+              placeholder={text('留空使用服务商默认地址', 'Leave blank for the provider default')}
+            />
+          </label>
         </div>
       </div>
-      <p className="model-hint">{text('填写服务提供的模型 ID；显示名称只影响界面。', 'Use the upstream model ID. Display names only change its label.')}</p>
-      {discoverError && <div className="model-notice model-error" role="alert">{discoverError}</div>}
-    </>}
-    {draft.models.map((model, index) => {
-      const reasoningRows = model.reasoning_rows;
-      const usedLevels = new Set((reasoningRows ?? []).map(row => row.level));
-      const reasoningErr = custom ? reasoningRowsError(reasoningRows, draft.protocol, text) : null;
-      return <div className="model-entry" key={index}>
-        <div className={`model-entry-fields${firstRun ? ' model-entry-fields-simple' : ''}`}>
-          {firstRun && !custom && provider?.models.length ? (
-            <div className="model-field">
-              <label htmlFor={`${prefix}-first-model-${index}`}>{text('模型', 'Model')}</label>
-              <ModelSelect
-                id={`${prefix}-first-model-${index}`}
-                ariaLabel={text('模型', 'Model')}
-                value={model.id}
-                disabled={disabled}
-                options={provider.models.map(item => ({ value: item.id, label: item.name || item.id }))}
-                onValueChange={id => selectModel(index, id)}
-              />
-            </div>
-          ) : (
-            <div className="model-field">
-              <label htmlFor={`${prefix}-model-id-${index}`}>{text('模型 ID', 'Model ID')}</label>
-              <ModelIdCombobox
-                id={`${prefix}-model-id-${index}`}
-                required
-                disabled={disabled}
-                value={model.id}
-                options={!custom && provider ? provider.models : []}
-                emptyText={text('没有匹配的内置模型，可直接输入模型 ID。', 'No matching catalog model. Type any model ID directly.')}
-                toggleAriaLabel={text('展开内置模型列表', 'Toggle catalog models')}
-                onChange={id => typeModelId(index, id)}
-                onSelectOption={id => selectModel(index, id)}
-              />
-            </div>
-          )}
-          {!firstRun && <><label>{text('模型显示名称', 'Model display name')}<input value={model.display_name ?? ''} onChange={e => changeModel(index, { display_name: e.target.value })} placeholder={text('可选', 'Optional')} /></label>
-          <button type="button" className="model-remove" aria-label={`${text('移除模型', 'Remove model')} ${index + 1}`} onClick={() => change({ models: draft.models.filter((_, i) => i !== index) })}>×</button></>}
+    )}
+  </>;
+
+  const modelRows = draft.models.map((model, index) => {
+    const rowKey = resolveRowKey(model);
+    const trimmedId = model.id.trim();
+    const idError = duplicateModelIds.has(trimmedId)
+      ? text('模型 ID 重复，同一服务内不能重复。', 'Duplicate model ID within this service.')
+      : validationAttempt > 0 && !trimmedId
+        ? text('请填写模型 ID。', 'Enter a model ID.')
+        : null;
+    const reasoningErr = custom ? reasoningRowsError(model.reasoning_rows, draft.protocol, text) : null;
+    const autoExpanded = firstRun || draft.models.length === 1 || !trimmedId || Boolean(idError) || Boolean(reasoningErr);
+    const isExpanded = autoExpanded || Boolean(openRows[rowKey]);
+    const canCollapse = !firstRun && draft.models.length > 1 && Boolean(trimmedId) && !idError && !reasoningErr;
+    const takenModelIds = draft.models
+      .filter((_, i) => i !== index)
+      .map(item => item.id.trim())
+      .filter(Boolean);
+
+    return (
+      <CompactModelRow
+        key={rowKey}
+        rowKey={rowKey}
+        model={model}
+        index={index}
+        totalCount={draft.models.length}
+        isExpanded={isExpanded}
+        canCollapse={canCollapse}
+        capOpen={Boolean(openCaps[rowKey])}
+        onToggleExpand={() => {
+          const nextOpen = !isExpanded;
+          setOpenRows(prev => ({ ...prev, [rowKey]: nextOpen }));
+          if (nextOpen) {
+            setOpenCaps(prev => ({ ...prev, [rowKey]: true }));
+          }
+        }}
+        onToggleCap={() => setOpenCaps(prev => ({ ...prev, [rowKey]: !prev[rowKey] }))}
+        onRemove={() => change({ models: draft.models.filter((_, i) => i !== index) })}
+        firstRun={firstRun}
+        custom={custom}
+        isGemini={isGemini}
+        disabled={disabled}
+        prefix={prefix}
+        provider={provider}
+        official={draft.source === 'deepseek-official'}
+        supportsReplyLimit={supportsReplyLimit}
+        saved={draft.savedModels?.get(trimmedId)}
+        takenModelIds={takenModelIds}
+        offeredLevels={offeredLevels}
+        idError={idError}
+        reasoningErr={reasoningErr}
+        text={text}
+        onSelectModel={id => selectModel(index, id)}
+        onTypeModelId={id => typeModelId(index, id)}
+        onChangeModel={patch => changeModel(index, patch)}
+        onUpdateReasoningRows={rows => updateReasoningRows(index, rows)}
+        defaultReasoningRowsForProtocol={() => defaultReasoningRows(draft.protocol)}
+      />
+    );
+  });
+
+  if (firstRun) {
+    return (
+      <fieldset ref={fieldsetRef} disabled={disabled} className="model-fields">
+        {connectionFields}
+        {modelRows}
+      </fieldset>
+    );
+  }
+
+  return (
+    <fieldset ref={fieldsetRef} disabled={disabled} className="model-fields model-fields-layered">
+      <div className="model-editor-section">
+        <div className="model-editor-section-head">
+          <h3>{text('连接与凭据', 'Connection & credentials')}</h3>
         </div>
-        {!firstRun && <ModelCapabilitiesDetails summary={text('模型能力', 'Model capabilities')} forceOpen={Boolean(reasoningErr)}>
-          <div className="model-grid">
-            <label>{text('上下文窗口', 'Context window')}<input type="number" min={1} step={1} value={model.context_window ?? ''} onChange={e => changeModel(index, { context_window: e.target.value ? Number(e.target.value) : undefined })} placeholder={text('使用默认值', 'Use default')} /></label>
-            <label>{text('最大输出 token', 'Maximum output tokens')}<input type="number" min={1} step={1} value={model.max_tokens ?? ''} onChange={e => changeModel(index, { max_tokens: e.target.value ? Number(e.target.value) : undefined })} placeholder={text('使用默认值', 'Use default')} /></label>
+        {connectionFields}
+      </div>
+
+      <div className="model-editor-section">
+        <div className="model-subhead">
+          <div className="model-subhead-copy">
+            <h3>
+              <span>{text('可用模型', 'Models')}</span>
+              <span className="model-count-pill">{draft.models.length}</span>
+            </h3>
+            <p className="model-hint">
+              {draft.models.length > 1
+                ? text('展开模型可修改显示名称、查看模型能力。', 'Expand a model to edit its display name or view its capabilities.')
+                : text('填写服务提供的模型 ID；显示名称只影响界面展示。', 'Use the upstream model ID. Display names only change its UI label.')}
+            </p>
           </div>
-          <label className="model-checkbox">
-            <input type="checkbox" checked={model.input?.includes('image') ?? false} onChange={e => changeModel(index, { input: e.target.checked ? ['text', 'image'] : ['text'] })} />
-            {text('支持图片输入', 'Supports image input')}
-          </label>
-          {custom && (
-            <div className="model-reasoning" role="group" aria-label={`${text('推理等级', 'Reasoning levels')} ${index + 1}`}>
-              <label className="model-checkbox model-reasoning-toggle">
-                <input
-                  type="checkbox"
-                  checked={reasoningRows !== undefined}
-                  onChange={e => updateReasoningRows(index, e.target.checked ? defaultReasoningRows(draft.protocol) : undefined)}
-                />
-                {text('推理等级', 'Reasoning levels')}
-              </label>
-              {reasoningRows !== undefined && (
-                <div className="model-reasoning-body">
-                  <p className="model-hint">
-                    {isGemini
-                      ? text('Gemini API 仅支持 minimal、low、medium、high 四个固定档位。', 'Gemini API supports minimal, low, medium, and high with fixed API values.')
-                      : text('API 参数值默认与档位名相同；off 表示关闭思考，无需填写参数值。', 'API value defaults to the level name; off disables reasoning and needs no value.')}
-                  </p>
-                  {reasoningRows.length > 0 && (
-                    <div className="model-reasoning-head" aria-hidden="true">
-                      <span>{text('档位', 'Level')}</span>
-                      <span>{text('API 参数值', 'API value')}</span>
-                      <span />
-                    </div>
-                  )}
-                  {reasoningRows.map((row, rowIndex) => {
-                    const choices: ReasoningEffortLevel[] = [
-                      ...(offeredLevels.includes(row.level) ? [] : [row.level]),
-                      ...offeredLevels.filter(choice => choice === row.level || !usedLevels.has(choice)),
-                    ];
-                    return (
-                      <div className="model-reasoning-row" key={rowIndex}>
-                        <ModelSelect
-                          ariaLabel={`${text('档位', 'Level')} ${rowIndex + 1}`}
-                          value={row.level}
-                          disabled={disabled}
-                          triggerClassName="model-reasoning-select"
-                          options={choices.map(choice => ({ value: choice, label: choice }))}
-                          onValueChange={val => {
-                            const nextLevel = val as ReasoningEffortLevel;
-                            const carried = !isGemini && row.value.trim() && row.value.trim() !== row.level && row.level !== 'off' && nextLevel !== 'off';
-                            const nextValue = nextLevel === 'off' ? '' : (carried ? row.value : nextLevel);
-                            updateReasoningRows(index, reasoningRows.map((r, ri) => ri === rowIndex ? { level: nextLevel, value: nextValue } : r));
-                          }}
-                        />
-                        <input
-                          type="text"
-                          aria-label={`${row.level} ${text('API 参数值', 'API value')}`}
-                          value={row.level === 'off' ? '' : row.value}
-                          placeholder={row.level === 'off' ? text('关闭思考', 'Turns reasoning off') : row.level}
-                          disabled={disabled || row.level === 'off' || isGemini}
-                          onChange={e => updateReasoningRows(index, reasoningRows.map((r, ri) => ri === rowIndex ? { ...r, value: e.target.value } : r))}
-                        />
-                        <button
-                          type="button"
-                          className="model-remove"
-                          aria-label={`${text('删除档位', 'Remove level')} ${row.level}`}
-                          onClick={() => updateReasoningRows(index, reasoningRows.filter((_, ri) => ri !== rowIndex))}
-                        >×</button>
-                      </div>
-                    );
-                  })}
-                  {reasoningErr && (
-                    <p className="model-field-error" role="alert">
-                      {reasoningErr}
-                      {isGemini && reasoningRows.some(r => (GEMINI_REASONING_EFFORT_LEVELS as readonly string[]).includes(r.level) && r.value.trim() !== r.level) && (
-                        <>
-                          {' '}
-                          <button
-                            type="button"
-                            className="model-link"
-                            disabled={disabled}
-                            onClick={() => updateReasoningRows(index, reasoningRows.map(r => (GEMINI_REASONING_EFFORT_LEVELS as readonly string[]).includes(r.level) ? { ...r, value: r.level } : r))}
-                          >
-                            {text('重置为 Gemini 固定值', 'Reset to Gemini fixed values')}
-                          </button>
-                        </>
-                      )}
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    className="model-link"
-                    disabled={disabled || offeredLevels.every(level => usedLevels.has(level))}
-                    onClick={() => {
-                      const nextLevel = offeredLevels.find(level => !usedLevels.has(level));
-                      if (!nextLevel) return;
-                      updateReasoningRows(index, [...reasoningRows, { level: nextLevel, value: nextLevel === 'off' ? '' : nextLevel }]);
-                    }}
-                  >
-                    {text('＋ 添加档位', '+ Add level')}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </ModelCapabilitiesDetails>}
-      </div>;
-    })}
-    {!custom && <details><summary>{text('高级设置', 'Advanced settings')}</summary><label>{text('API 地址覆盖（可选）', 'API URL override (optional)')}<input type="url" value={draft.base_url} onChange={e => change({ base_url: e.target.value })} placeholder={text('留空使用服务商默认地址', 'Leave blank for the provider default')} /></label></details>}
-  </fieldset>;
+          <div className="model-subhead-actions">
+            {custom && onDiscover && (
+              <button
+                type="button"
+                className="model-btn-sm model-btn-tint"
+                disabled={disabled || discovering}
+                onClick={onDiscover}
+              >
+                <RefreshCw size={13} className={discovering ? 'animate-spin' : ''} aria-hidden="true" />
+                <span>{discovering ? text('正在获取…', 'Fetching…') : text('获取可用模型', 'Fetch available models')}</span>
+              </button>
+            )}
+            <button type="button" className="model-btn-sm model-btn-outline" onClick={handleAddModel}>
+              {text('＋ 添加模型', '+ Add model')}
+            </button>
+          </div>
+        </div>
+        {discoverError && <div className="model-notice model-error" role="alert">{discoverError}</div>}
+        <div className={`model-compact-list${draft.models.length > 1 ? ' is-multi' : ''}`}>
+          {modelRows}
+        </div>
+      </div>
+    </fieldset>
+  );
 }

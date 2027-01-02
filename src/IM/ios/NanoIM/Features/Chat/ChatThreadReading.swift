@@ -96,7 +96,7 @@ struct ChatThreadReading {
                 await session.revokeConversation(conversationID, reason: .detailForbidden)
             } else {
                 threadCache.evictThreadCache(conversationID: conversationID, rootID: rootID)
-                if let repository = request.repository, let context = request.context {
+                if !inbox.isHiddenMemoryOnly(conversationID), let repository = request.repository, let context = request.context {
                     try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
                 }
             }
@@ -128,7 +128,7 @@ struct ChatThreadReading {
                 replies: sanitizedReplies,
                 replyCount: page.root.thread?.reply_count
             )
-            if let repository = request.repository, let context = request.context {
+            if !inbox.isHiddenMemoryOnly(conversationID), let repository = request.repository, let context = request.context {
                 do {
                     try await repository.saveThreadWindow(
                         conversationID,

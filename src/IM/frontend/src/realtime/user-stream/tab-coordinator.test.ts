@@ -48,6 +48,7 @@ describe("multi-tab shared user stream coordination", () => {
     const tab2 = createTab(bus, locks, { onMessageReceived: followerReceipt });
     await settle();
     expect(FakeSocket.instances).toHaveLength(1);
+    expect(tab2.admissions.at(-1)).toBe("user-a");
     expect(tab2.continuities.at(-1)).toBe("user-a");
     expect(tab2.statuses.at(-1)).toBeNull();
 
@@ -77,6 +78,7 @@ describe("multi-tab shared user stream coordination", () => {
     ws1.onclose?.({ code: 1013 });
     expect(tab1.statuses.at(-1)?.kind).toBe("cooldown");
     expect(tab2.statuses.at(-1)?.kind).toBe("cooldown");
+    expect(tab2.admissions.at(-1)).toBeNull();
     expect(tab2.continuities.at(-1)).toBeNull();
     tab2.runtime.retryNow();
     await settle();
@@ -87,6 +89,7 @@ describe("multi-tab shared user stream coordination", () => {
     expect(FakeSocket.instances).toHaveLength(2);
     const ws2 = FakeSocket.instances[1]!;
     ws2.admit();
+    expect(tab2.admissions.at(-1)).toBe("user-a");
     expect(tab2.statuses.at(-1)).toBeNull();
 
     ws2.onclose?.({ code: 4009 });

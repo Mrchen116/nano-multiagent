@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
+import { getDesktopCapability, isDesktopClient } from "../../../desktop/desktop-context";
+import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import {
   AuthApiError,
@@ -15,6 +17,7 @@ import {
 import { isValidEmail, oauthErrorToFeedbackCode, validateNewPassword } from "../../auth/auth-form-feedback";
 import { changeAccountPassword } from "../../auth/auth-session";
 import { useAuthCooldown } from "../../auth/use-auth-cooldown";
+import { useDesktopOAuthFlow } from "../../auth/use-desktop-oauth-flow";
 
 function providerLabel(provider: OAuthProviderName): string {
   return provider === "google" ? "Google" : "GitHub";
@@ -26,6 +29,8 @@ export function AccountSecurityCard() {
   const client = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const emailCooldown = useAuthCooldown();
+  const desktopOAuth = useDesktopOAuthFlow();
+  const desktopMode = isDesktopClient();
 
   const securityQuery = useQuery({
     queryKey: ["settings", "account", "security"],
@@ -47,6 +52,7 @@ export function AccountSecurityCard() {
     const linked = searchParams.get("oauth_linked");
     const oauthErr = searchParams.get("oauth_error");
     if (!linked && !oauthErr) return;
+    desktopOAuth.clearPending();
     if (linked === "google" || linked === "github") {
       setBanner({
         kind: "success",
@@ -64,7 +70,7 @@ export function AccountSecurityCard() {
     next.delete("oauth_error");
     next.delete("provider");
     setSearchParams(next, { replace: true });
-  }, [client, searchParams, setSearchParams, t]);
+  }, [client, desktopOAuth.clearPending, searchParams, setSearchParams, t]);
 
   const sendCodeMutation = useMutation({
     mutationFn: () => sendBindEmailCode({ email: newEmail.trim(), locale: getCurrentLanguage() }),
@@ -152,6 +158,13 @@ export function AccountSecurityCard() {
 
   async function handleStartLink(provider: OAuthProviderName) {
     setBanner(null);
+    if (desktopMode) {
+      if (!(securityQuery.data?.desktop_oauth_supported === true && getDesktopCapability("externalOAuth") === true)) {
+        return;
+      }
+      await desktopOAuth.startLink({ provider, returnTo: "/settings/account" });
+      return;
+    }
     try {
       const { authorize_url } = await startOAuthLink(provider, "/settings/account");
       window.location.assign(authorize_url);
@@ -190,8 +203,18 @@ export function AccountSecurityCard() {
   }
 
   const security = securityQuery.data;
+  const inlineSecurityFormDirty =
+    (showEmailForm && (newEmail.trim().length > 0 || emailCode.trim().length > 0 || emailSent)) ||
+    (showPasswordForm && (currentPassword.length > 0 || newPassword.length > 0)) ||
+    sendCodeMutation.isPending ||
+    confirmEmailMutation.isPending ||
+    passwordMutation.isPending;
+  useDesktopUnsavedForm(inlineSecurityFormDirty);
   const linkedMap = new Map((security?.oauth_providers ?? []).map((item) => [item.provider, item]));
   const totalMethods = (security?.has_password ? 1 : 0) + (security?.oauth_providers.length ?? 0);
+  const desktopLinkSupported =
+    !desktopMode ||
+    (security?.desktop_oauth_supported === true && getDesktopCapability("externalOAuth") === true);
 
   return (
     <section className="settings-card settings-section" data-testid="account-security-card">
@@ -404,6 +427,46 @@ export function AccountSecurityCard() {
             {security.available_oauth_providers.length > 0 && (
               <div className="grid gap-2 pt-2">
                 <h3 className="m-0 text-[14px] font-semibold">{t("settings.account.security.oauthLabel")}</h3>
+                {desktopMode && !desktopLinkSupported && (
+                  <p className="text-[12.5px] text-im-muted" role="note" data-testid="account-oauth-desktop-unsupported">
+                    {t("settings.account.security.oauthDesktopUnsupported")}
+                  </p>
+                )}
+                {desktopOAuth.pending && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-im-border bg-im-surface-subtle px-3 py-2 text-[12.5px]"
+                    role="status"
+                    data-testid="account-oauth-waiting"
+                  >
+                    <span>
+                      {t("auth.oauth.desktopWaiting", { provider: providerLabel(desktopOAuth.pending.provider) })}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="im-btn im-btn-muted"
+                        disabled={Boolean(desktopOAuth.startingProvider)}
+                        onClick={desktopOAuth.reopen}
+                      >
+                        {t("auth.oauth.desktopReopen")}
+                      </button>
+                      <button
+                        type="button"
+                        className="im-btn im-btn-muted"
+                        onClick={desktopOAuth.cancel}
+                      >
+                        {t("auth.oauth.desktopCancel")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {desktopOAuth.error && (
+                  <p role="alert" className="settings-error-text" data-testid="account-oauth-error">
+                    {desktopOAuth.error === "oauth_open_failed"
+                      ? t("auth.oauth.desktopOpenFailed")
+                      : desktopOAuth.error}
+                  </p>
+                )}
                 {security.available_oauth_providers.map((provider) => {
                   const linked = linkedMap.get(provider);
                   const isLastMethod = Boolean(linked) && totalMethods <= 1;
@@ -431,6 +494,8 @@ export function AccountSecurityCard() {
                         <button
                           type="button"
                           className="im-btn im-btn-muted"
+                          disabled={!desktopLinkSupported || Boolean(desktopOAuth.startingProvider)}
+                          title={!desktopLinkSupported ? t("settings.account.security.oauthDesktopUnsupported") : undefined}
                           onClick={() => void handleStartLink(provider)}
                         >
                           {t("settings.account.security.linkAction")}

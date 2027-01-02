@@ -48,6 +48,7 @@ export interface PersonalAssistantRuntimeOptions<
   clockNow?(): number;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
+  stageExternalFile?: AttachmentUploader;
   uploadAttachment?: AttachmentUploader;
   downloadAttachment?: AttachmentDownloader;
   onWork?(): void;
@@ -156,6 +157,7 @@ export function assemblePersonalAssistantRuntime(
     image: options.image,
     ...(options.uploadScreenshot ? { uploadScreenshot: options.uploadScreenshot } : {}),
     ...(options.stageExternalImage ? { stageExternalImage: options.stageExternalImage } : {}),
+    ...(options.stageExternalFile ? { stageExternalFile: options.stageExternalFile } : {}),
     ...(options.uploadAttachment ? { uploadAttachment: options.uploadAttachment } : {}),
     ...(options.downloadAttachment ? { downloadAttachment: options.downloadAttachment } : {}),
     onError: options.onError,

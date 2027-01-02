@@ -1,13 +1,13 @@
 # Nano trajectory UI
 
 `@nano/trajectory-ui` is the Nano-maintained source fork of
-`@deepseek-ai/dsh-client-ui-trajectory@0.2.2-rc.5`. It preserves the upstream
+`@deepseek-ai/dsh-client-ui-trajectory@0.4.0-rc.2`. It preserves the upstream
 trajectory table, timeline, inspector, styles and event projection code.
 
 The initial import copies all 39 source files without modification from upstream
 commit `5badb15009ae1756c3afe0ae0cef1faafc290ccc`.
-[upstream.json](upstream.json) records source provenance and baseline SHA-256
-values. The [MIT license](LICENSE), including the DeepSeek copyright notice,
+[upstream.json](upstream.json) records the current source commit and the
+SHA-256 values of all 41 published source files. The [MIT license](LICENSE), including the DeepSeek copyright notice,
 is retained and embedded in the generated client bundle.
 
 This package is a browser UI fork. Its Host entry has no behavior. Session,
@@ -70,8 +70,9 @@ bundle probe can mount either the official bundle or this local bundle:
 NANO_TRAJECTORY_FORK=1 pnpm exec vitest run --config packages/dsh-trajectory-viewer/probes/vitest.config.mjs
 ```
 
-This is a React/JSDOM registration and interaction probe, not browser acceptance.
-It checks image extension registration, tool focus and manual timeline selection.
+These React/JSDOM probes cover the built viewer boot, history loading,
+image extension registration, tool focus, nested calls and manual timeline
+selection. Browser acceptance additionally requires the sandboxed viewer.
 The original feasibility probe documents the public upstream slot limitations;
 Nano additions use this fork's explicit navigation face. Behavioral tests run with
 `pnpm exec vitest run packages/trajectory-ui/tests`.

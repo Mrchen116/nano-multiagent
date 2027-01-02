@@ -231,25 +231,25 @@ describe('buildCliMainSystemPrompt guardrail status alignment', () => {
   it('extracts non-personal Global inbox human messages without delivery field and queues warm-driver guardrail status notices', async () => {
     const { CliMainRuntime } = await import('../src/runtime/cli-main-runtime.js');
     const dir = mkdtempSync(join(tmpdir(), 'nano-cli-guardrail-ctx-'));
-    try {
-      const runtime = new CliMainRuntime({
-        nodeId: 'n1',
-        dataRoot: dir,
-        emit: () => {},
-        callHost: async () => ({}),
-      });
-      const internal = runtime as unknown as {
-        agents: Map<string, Record<string, unknown>>;
-        ledgerFor(agentId: string): {
-          ensureSession(s: { sessionId: string; agentId: string; conversationId?: string }): void;
-          appendEvent(sessionId: string, turn: number, kind: string, payload: Record<string, unknown>, ts: number): void;
-        };
-        collectGuardrailContext(agentId: string, sessionId: string): Promise<{
-          retainedInstructions: Array<{ source: string; text: string }>;
-        }>;
-        sessions: Map<string, { agentId: string; driver?: { ended: boolean }; guardrailNotice?: string }>;
-        handleRequest(method: string, params: Record<string, unknown>): Promise<unknown>;
+    const runtime = new CliMainRuntime({
+      nodeId: 'n1',
+      dataRoot: dir,
+      emit: () => {},
+      callHost: async () => ({}),
+    });
+    const internal = runtime as unknown as {
+      agents: Map<string, Record<string, unknown>>;
+      ledgerFor(agentId: string): {
+        ensureSession(s: { sessionId: string; agentId: string; conversationId?: string }): void;
+        appendEvent(sessionId: string, turn: number, kind: string, payload: Record<string, unknown>, ts: number): void;
       };
+      collectGuardrailContext(agentId: string, sessionId: string): Promise<{
+        retainedInstructions: Array<{ source: string; text: string }>;
+      }>;
+      sessions: Map<string, { agentId: string; driver?: { ended: boolean }; guardrailNotice?: string }>;
+      handleRequest(method: string, params: Record<string, unknown>): Promise<unknown>;
+    };
+    try {
       internal.agents.set('global-eng', {
         id: 'global-eng',
         displayName: 'Global Eng',
@@ -310,6 +310,8 @@ describe('buildCliMainSystemPrompt guardrail status alignment', () => {
       await runtime.request('runtime.guardrail.updated', { enabled: false });
       expect(fakeSlot.guardrailNotice).toContain('now OFF');
     } finally {
+      internal.sessions.clear();
+      await runtime.shutdown();
       rmSync(dir, { recursive: true, force: true });
     }
   });

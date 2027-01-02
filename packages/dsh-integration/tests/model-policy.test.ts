@@ -33,11 +33,14 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     }
     const submit=async(id:string)=>{await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:id,mode:'followup',content:[{type:'text',text:(id==='one'?'/skill:retained\n':'')+'Retain my authentication strategy. '.repeat(100)}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:id})as{terminal?:unknown}).terminal).toBeTruthy();};
     await submit('one');await submit('two');
+    expect(await client!.rpc.request('session.command',{sessionId:binding.sessionId,id:'low',action:'effort',argument:'low'})).toMatchObject({success:true});
     const command={sessionId:binding.sessionId,id:'compact-once',action:'compact',argument:'AUTH_FOCUS'};
     const result=await client!.rpc.request('session.command',command);expect(result,JSON.stringify(result)).toMatchObject({success:true});
     expect(await client!.rpc.request('session.command',command)).toEqual(result);
     const events=async()=>(await client!.rpc.request('session.observe',{sessionId:binding.sessionId})as{events:{type:string;data:Record<string,unknown>}[]}).events;
     expect((await events()).filter(e=>e.type==='compaction/summary')).toHaveLength(1);
+    await submit('after-compact');
+    expect(JSON.parse((await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').at(-1)!).effort).toBe('low');
     expect(await client!.rpc.request('session.command',{sessionId:binding.sessionId,id:'effort',action:'effort',argument:'high'})).toMatchObject({success:true});
     expect(await client!.rpc.request('session.command',{sessionId:binding.sessionId,id:'ultracode',action:'effort',argument:'ultracode'})).toMatchObject({success:true});
     phase('restart and resume');
@@ -47,7 +50,11 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     const requests=(await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     expect(requests.filter(r=>r.purpose==='compaction')).toHaveLength(contextWindows ? 0 : 2);
     expect(JSON.stringify(await events())).not.toContain('FAILED_PARTIAL_SUMMARY');
-    if (!contextWindows) expect(requests.filter(r=>r.purpose==='compaction').map(r=>r.sessionId)).toEqual([binding.sessionId,binding.sessionId]);
+    if (!contextWindows) {
+      const summaries = requests.filter(r=>r.purpose==='compaction');
+      expect(summaries.map(r=>r.sessionId)).toEqual([binding.sessionId,binding.sessionId]);
+      expect(summaries.map(r=>r.effort)).toEqual(['low','low']);
+    }
     if (contextWindows) expect(JSON.stringify(requests.at(-1).messages)).toContain('Context reset reason: manual');
     else expect(JSON.stringify(requests.find(r=>r.purpose==='compaction').messages)).toContain('For this summarization only');
     expect(requests.at(-1).effort).toBe('xhigh');
@@ -55,7 +62,11 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     expect(await client!.rpc.request('session.command',{sessionId:binding.sessionId,id:'normal-effort',action:'effort',argument:'high'})).toMatchObject({success:true});
     await submit('five');
     const last=JSON.parse((await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').at(-1)!);
-    expect(last.effort).toBe('high');expect(JSON.stringify(last.messages.filter((message:{role:string})=>message.role==='system'))).not.toContain('Ultracode is on: use Workflow');
+    expect(last.effort).toBe('high');
+    const updates = last.messages.filter((m:any) => m.source?.kind === 'system-prompt' &&
+      m.source.sections.some((s:any) => s.name === 'nano-workflow-activation'));
+    expect(JSON.stringify(updates.at(-1))).toContain('The earlier instructions from nano-workflow-activation no longer apply.');
+    expect(JSON.stringify(updates.at(-1))).not.toContain('Ultracode is on: use Workflow');
     if (contextWindows) {
       for (const request of requests.slice(2)) {
         expect(JSON.stringify(request)).not.toContain('nano-used-skills');
@@ -81,6 +92,10 @@ it('leaves automatic compaction to the preset engine and routes manual compactio
   const calls: unknown[][] = [];
   const engine = { compactNow: async (...args: unknown[]) => {calls.push(args); return null;} };
   ctx.provide('agentPresets', {serviceFor: (selected: unknown, service: string) => selected === agent && service === 'compaction' ? engine : undefined} as never);
+  const { default: SessionProjections } = await import('@deepseek-ai/dsh-session-projection');
+  const { default: SessionData } = await import('@deepseek-ai/dsh-session-data-persisted');
+  new SessionData(ctx);
+  new SessionProjections(ctx);
   const fallback = new NanoCompaction(ctx, {auto:false});
   // The preset owns its hooks; the host must not measure or summarize the same turn a second time.
   expect(await fallback.compactIfNeeded(agent, 'pressure', signal)).toBeNull();

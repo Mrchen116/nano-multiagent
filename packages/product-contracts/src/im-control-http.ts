@@ -62,6 +62,10 @@ export const controlHttp = {
   ),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable(),guardrail:guardrailStatusSchema.nullish()}),
     rpc['node.runtime_settings.update'].input),
+  sealedProbeAcpWorker:imJsonOperation(`${node}/acp-workers/probe/sealed`,'POST',
+    z.object({node_id:text,probe:customAcpWorkerProbeResultSchema}),rpc['node.acp_workers.probe.sealed'].input.strict()),
+  sealedUpsertAcpWorker:imJsonOperation(`${node}/acp-workers/:runtime_id/sealed`,'PUT',
+    refreshedWorkers.extend({catalog_item:workerRuntimeCatalogItemSchema}),rpc['node.acp_workers.upsert.sealed'].input.strict()),
   probeAcpWorker:imJsonOperation(`${node}/acp-workers/probe`,'POST',
     z.object({node_id:text,probe:customAcpWorkerProbeResultSchema}),
     customAcpWorkerProbeInputSchema),
@@ -103,3 +107,12 @@ export const controlHttp = {
 export type AgentPlugins = z.output<typeof pluginResult>;
 export type CronJobSummary = z.output<typeof cron>[number];
 export type SkillsUsageResponse = z.output<typeof usage>;
+
+/** One delegated creation, without owner identity, internal identifiers or client-provided approvals. */
+export const paCreateAgent = createProfile.omit({
+  owner_id:true, agent_id:true, approval_mode:true, runtime_verification:true, work_mode:true, heartbeat_json:true,
+  confirm_existing_workspace:true, confirm_scope_widen:true, confirm_runtime_switch:true,
+}).extend({
+  node_id:z.string().min(1).optional(), display_name:z.string().trim().min(1).max(80), initial_role:z.string().max(2000).optional(),
+  extra_tools:z.array(z.string().min(1)).optional(), extra_features:z.array(z.enum(['computer_use','plugin_management'])).optional(),
+}).strict();

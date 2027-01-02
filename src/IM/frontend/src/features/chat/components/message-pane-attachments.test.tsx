@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import type { Attachment, Conversation } from "../chat-types";
 import { AttachmentUploadError } from "../attachments/use-attachment-upload";
+import { readComposerSnapshot } from "./composer-test-helpers";
 import { pane } from "./message-pane-test-fixture";
 
 const conversation: Conversation = {
@@ -28,30 +29,38 @@ function paste(files: File[]) {
 
 it("shows every local preview before upload completes and retries a failure on the same card", async () => {
   setLanguage("en");
-  let reject!: (error: Error) => void;
-  const uploadAttachment = vi.fn((_file: File): Promise<Attachment> => new Promise((_resolve, failure) => { reject = failure; }));
+  const rejectByName: Record<string, (error: Error) => void> = {};
+  const uploadAttachment = vi.fn(
+    (item: File): Promise<Attachment> =>
+      new Promise((_resolve, failure) => {
+        rejectByName[item.name] = failure;
+      }),
+  );
   const onSend = vi.fn();
   render(pane(conversation, { onSend, uploadAttachment }));
   const composer = screen.getByRole("textbox");
   composer.focus();
-  paste([file("first.png"), file("second.png")]);
+  paste([file("first.png"), file("second.png"), file("third.png")]);
 
-  expect(screen.getAllByRole("img").map(image => image.getAttribute("alt"))).toEqual(["first.png", "second.png"]);
+  expect(screen.getAllByRole("img").map(image => image.getAttribute("alt"))).toEqual(["first.png", "second.png", "third.png"]);
   const originalImage = screen.getByRole("img", { name: "first.png" });
   const card = originalImage.closest(".chat-composer-attachment")!;
   const originalUrl = originalImage.getAttribute("src");
   expect(originalUrl).toMatch(/^blob:/);
   expect(screen.getByRole("status", { name: "Uploading: first.png" })).toBeInTheDocument();
-  expect(screen.getByRole("status", { name: "Waiting to upload: second.png" })).toBeInTheDocument();
+  expect(screen.getByRole("status", { name: "Uploading: second.png" })).toBeInTheDocument();
+  expect(screen.getByRole("status", { name: "Waiting to upload: third.png" })).toBeInTheDocument();
   expect(composer).toHaveFocus();
   await userEvent.type(composer, "Keep typing");
-  expect(composer).toHaveValue("Keep typing");
+  expect(readComposerSnapshot(composer).draft).toBe("Keep typing");
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   expect(onSend).not.toHaveBeenCalled();
 
-  await act(async () => { reject(new Error("offline")); });
+  await act(async () => { rejectByName["first.png"]!(new Error("offline")); });
   expect(screen.getByRole("img", { name: "first.png" })).toBe(originalImage);
   expect(within(card as HTMLElement).getByRole("button", { name: "Retry" })).toBeEnabled();
+  // Remove the other two in-flight uploads so retry runs immediately in a free slot.
+  await userEvent.click(screen.getByRole("button", { name: "Remove third.png" }));
   uploadAttachment.mockResolvedValue(attachment("first.png"));
   await userEvent.click(within(card as HTMLElement).getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(within(card as HTMLElement).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
@@ -65,20 +74,29 @@ it("shows every local preview before upload completes and retries a failure on t
 
 it("removes uploading and queued files without resurrecting a late result", async () => {
   setLanguage("en");
-  let complete!: (value: Attachment) => void;
-  const uploadAttachment = vi.fn(() => new Promise<Attachment>(resolve => { complete = resolve; }));
+  const completeByName: Record<string, (value: Attachment) => void> = {};
+  const uploadAttachment = vi.fn(
+    (item: File) =>
+      new Promise<Attachment>((resolve) => {
+        completeByName[item.name] = resolve;
+      }),
+  );
   const onSend = vi.fn().mockResolvedValue(undefined);
   const { unmount } = render(pane(conversation, { onSend, uploadAttachment }));
-  paste([file("uploading.png"), file("queued.png")]);
+  paste([file("uploading.png"), file("uploading-2.png"), file("queued.png")]);
   const url = screen.getByRole("img", { name: "uploading.png" }).getAttribute("src");
   await userEvent.click(screen.getByRole("button", { name: "Remove queued.png" }));
   await userEvent.click(screen.getByRole("button", { name: "Remove uploading.png" }));
+  await userEvent.click(screen.getByRole("button", { name: "Remove uploading-2.png" }));
   await userEvent.type(screen.getByRole("textbox"), "text without removed images");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(onSend).toHaveBeenCalledWith("text without removed images", [], undefined, expect.any(String)));
-  await act(async () => { complete(attachment("uploading.png")); });
+  await act(async () => {
+    completeByName["uploading.png"]!(attachment("uploading.png"));
+    completeByName["uploading-2.png"]!(attachment("uploading-2.png"));
+  });
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
-  expect(uploadAttachment).toHaveBeenCalledTimes(1);
+  expect(uploadAttachment).toHaveBeenCalledTimes(2);
   expect(URL.revokeObjectURL).toHaveBeenCalledWith(url);
   unmount();
 });

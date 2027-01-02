@@ -75,6 +75,15 @@ final class ChatTimelineReader {
                                              page: items, older: older, discarded: discarded)
     }
 
+    @discardableResult
+    func updateOperation(in chat: String, messageID: String, operation: ChatPAOperation) -> ChatMessage? {
+        guard let index = timelines[chat]?.firstIndex(where: { $0.message?.id == messageID }),
+              let current = timelines[chat]?[index].message?.pa_operation,
+              current.newer(operation).revision > current.revision else { return nil }
+        timelines[chat]?[index].message?.pa_operation = operation
+        return timelines[chat]?[index].message
+    }
+
     func updateThreadUnread(in chat: String, root readRoot: String, remaining: Int) {
         if var items = timelines[chat] {
             var patched = false
@@ -355,7 +364,7 @@ extension ChatStore {
                            request: ReadRequest, recordsHistory: Bool = true) async throws {
         let revision = page.execution_cleanup_revision ?? 0
         guard revision >= (history.executionCleanupRevisions[id] ?? 0) else { throw ChatRepositoryError.staleWrite }
-        if let repository = request.repository, let context = request.context {
+        if !inbox.isHiddenMemoryOnly(id), let repository = request.repository, let context = request.context {
             let result = try await repository.applyPage(id, items: page.items,
                                                         hasEarlierMessages: recordsHistory ? page.next_before_message_id != nil : nil,
                                                         executionCleanupRevision: revision,

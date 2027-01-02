@@ -1,9 +1,17 @@
 import { chatHttp, type ChatBody, type ChatSystemNotice } from '@nano/product-contracts/im-chat-http';
-import { chatAttachments, chatTaskCards, messageStickerSchema, type ChatAttachment, type MessageSticker, type TaskCardRef } from '@nano/product-contracts';
+import {
+  chatAttachments,
+  chatTaskCards,
+  MAX_MESSAGE_ATTACHMENTS,
+  messageStickerSchema,
+  type ChatAttachment,
+  type MessageSticker,
+  type TaskCardRef,
+} from '@nano/product-contracts';
 import { fail } from './context.js';
 import type { MessageMetadata } from './message-records.js';
 
-export const MAX_MESSAGE_ATTACHMENTS = 5;
+export { MAX_MESSAGE_ATTACHMENTS };
 
 export type SendPrincipal = {kind?:'user';id:string;username:string} | {kind:'gateway';node_id:string;owner_id:string;node_epoch:number};
 type WebMessage = ChatBody<'createMessage'>;

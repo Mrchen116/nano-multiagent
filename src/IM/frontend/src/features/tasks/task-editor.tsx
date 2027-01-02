@@ -3,8 +3,10 @@ import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
+import { useDesktopUnsavedForm } from "../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../i18n";
 import { getConversation, listConversations } from "../chat/chat-api";
+import { AnchoredPortal } from "../chat/components/anchored-portal";
 import {
   getTaskGraph,
   TaskGraphReadError,
@@ -66,6 +68,7 @@ export function TaskEditor({
   const [note, setNote] = useState("");
   const [hoveredAssigneeHelp, setHoveredAssigneeHelp] = useState(false);
   const [pinnedAssigneeHelp, setPinnedAssigneeHelp] = useState(false);
+  const assigneeHelpBtnRef = useRef<HTMLButtonElement | null>(null);
   const showAssigneeHelp = hoveredAssigneeHelp || pinnedAssigneeHelp;
   const [revision, setRevision] = useState(graph?.revision);
   const [requestKey, setRequestKey] = useState(() => randomUuid());
@@ -74,6 +77,29 @@ export function TaskEditor({
   const [conflict, setConflict] = useState(false);
   const [latest, setLatest] = useState<TaskNode | null>(null);
   const resultRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const initialTitle = node?.title ?? target.initialTitle ?? "";
+  const initialDescription = node?.description ?? "";
+  const initialResult = node?.result ?? "";
+  const initialStatus: TaskStatus = target.claim ? "doing" : node?.status ?? "todo";
+  const initialWaitReason = node?.wait?.reason ?? "";
+  const initialWaitCondition = node?.wait?.condition ?? "";
+  const initialMode: TaskMode = node?.mode ?? target.defaultMode ?? (parent ? "none" : "dag");
+  const initialAssignee = node?.assignee ? `${node.assignee.type}:${node.assignee.id}` : "";
+  const initialConversationId = graph?.conversation?.id ?? target.conversationId ?? "";
+  const isDirty =
+    title !== initialTitle ||
+    description !== initialDescription ||
+    result !== initialResult ||
+    status !== initialStatus ||
+    waitReason !== initialWaitReason ||
+    waitCondition !== initialWaitCondition ||
+    expiresDirty ||
+    mode !== initialMode ||
+    assignee !== initialAssignee ||
+    conversationId !== initialConversationId ||
+    note.trim().length > 0;
+  useDesktopUnsavedForm(isDirty || busy);
 
   const conversations = useQuery({
     queryKey: ["task-write-conversations"],
@@ -313,6 +339,7 @@ export function TaskEditor({
                       onMouseLeave={() => setHoveredAssigneeHelp(false)}
                     >
                       <button
+                        ref={assigneeHelpBtnRef}
                         type="button"
                         className="tasks-field-help-btn"
                         aria-label={t("tasks.assigneeHelpAria")}
@@ -330,9 +357,16 @@ export function TaskEditor({
                         ?
                       </button>
                       {showAssigneeHelp && (
-                        <span role="tooltip" className="tasks-field-help-tip">
+                        <AnchoredPortal
+                          anchorRef={assigneeHelpBtnRef}
+                          placement="below"
+                          gap={6}
+                          viewportPadding={8}
+                          role="tooltip"
+                          className="tasks-field-help-tip"
+                        >
                           {t("tasks.membersOnly")}
-                        </span>
+                        </AnchoredPortal>
                       )}
                     </span>
                   </div>

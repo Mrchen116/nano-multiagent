@@ -160,6 +160,7 @@ export class NodeWorkStore {
         observed_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS node_work_event_dedup_root ON node_work_event_dedup(root_agent_id);
+      CREATE INDEX IF NOT EXISTS node_work_event_dedup_ephemeral ON node_work_event_dedup(observed_at) WHERE durable=0;
     `);
     this.backfillFromJournalIfEmpty();
     // Older projections discarded links arriving before child registration.
@@ -609,7 +610,7 @@ export class NodeWorkStore {
    *   throughSeq: Highest journal sequence acknowledged by IM (upper bound for raw journal pruning).
    *   options: Optional overrides for clock (`nowMs`), `maxTurnsPerAgent`, `maxBytesPerAgent`,
    *     `minMainTurnsPerAgent` (default `20` clamped to `maxTurnsPerAgent`; `0` disables the floor),
-   *     and `journalRetainMs`.
+   *     `journalRetainMs`, and `maxJournalDeleteRows` (optional per-call batch cap for smooth periodic cleanup).
    *
    * Returns:
    *   Counts of pruned turns and raw journal rows along with the updated `journalFloor`.
@@ -622,6 +623,7 @@ export class NodeWorkStore {
       maxBytesPerAgent?: number;
       minMainTurnsPerAgent?: number;
       journalRetainMs?: number;
+      maxJournalDeleteRows?: number;
     } = {},
   ): NodeWorkPruneStats {
     const nowMs = options.nowMs ?? this.now();
@@ -766,14 +768,35 @@ export class NodeWorkStore {
     let journalFloor = prevFloor;
     if (throughSeq > 0) {
       const cutoffIso = new Date(nowMs - journalRetainMs).toISOString();
-      const candidates = this.db
-        .prepare("SELECT seq, json_extract(event,'$.observed_at') AS obs FROM journal WHERE seq<=? ORDER BY seq")
-        .all(throughSeq) as { seq: number; obs: string | null }[];
+      // O(1) fast path: if the oldest acked row is missing, un-timestamped (e.g. work_redacted), or still fresh,
+      // no contiguous prefix can be pruned so avoid scanning or parsing any further rows.
+      const firstRow = this.db
+        .prepare('SELECT seq, observed_at FROM journal WHERE seq<=? ORDER BY seq ASC LIMIT 1')
+        .get(throughSeq) as { seq: number; observed_at: string | null } | undefined;
       let maxPrunable = 0;
-      for (const row of candidates) {
+      if (firstRow && firstRow.observed_at && firstRow.observed_at <= cutoffIso) {
+        let scanUpperSeq = throughSeq;
+        if (options.maxJournalDeleteRows !== undefined && options.maxJournalDeleteRows > 0) {
+          const capped = this.db
+            .prepare('SELECT seq FROM journal WHERE seq<=? ORDER BY seq ASC LIMIT 1 OFFSET ?')
+            .get(throughSeq, options.maxJournalDeleteRows - 1) as { seq: number } | undefined;
+          if (capped && capped.seq < scanUpperSeq) {
+            scanUpperSeq = capped.seq;
+          }
+        }
         // Only prune a contiguous prefix whose timestamps are older than cutoff (never leave holes).
-        if (!row.obs || row.obs > cutoffIso) break;
-        maxPrunable = row.seq;
+        const barrier = this.db
+          .prepare(
+            "SELECT seq FROM journal WHERE seq<=? AND (observed_at IS NULL OR observed_at='' OR observed_at>?) ORDER BY seq ASC LIMIT 1",
+          )
+          .get(scanUpperSeq, cutoffIso) as { seq: number } | undefined;
+        maxPrunable = barrier
+          ? Number(
+              (this.db.prepare('SELECT coalesce(max(seq),0) AS s FROM journal WHERE seq<?').get(barrier.seq) as { s: number }).s,
+            )
+          : Number(
+              (this.db.prepare('SELECT coalesce(max(seq),0) AS s FROM journal WHERE seq<=?').get(scanUpperSeq) as { s: number }).s,
+            );
       }
       if (maxPrunable > 0) {
         // Ensure journal_seq watermark is durable before deleting any journal rows.

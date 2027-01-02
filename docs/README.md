@@ -64,6 +64,7 @@
 | 查 PM-Bench 前瞻性记忆基准拆解与不适用于 Nano PA 的裁决记录 | [PM-Bench 评估研究](research/studies/pmbench-proactive-eval-assessment-2026-12-08/README.md) |
 | 查看公共评测页面与 Intelligent UI case | [`../evals/ui/`](../evals/ui/README.md) → [`../evals/intelligent-ui/`](../evals/intelligent-ui/README.md) |
 | 查看 Open Intelligent UI 接入与公共评测页的交付记录 | [UI 接入与诊断](changes/archive/bugfix-699-openui-native-visuals/design.md) → [公共评测基础](changes/archive/feat-700-capability-evaluations/design.md) |
+| 评测主引擎切换后的委托接续 | [Context Handoff](../evals/context_handoff/README.md) |
 | 构建或运行 Agent 评测集 | [`../evals/`](../evals/README.md) |
 
 ## 当前权威分工

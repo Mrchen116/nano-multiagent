@@ -2,8 +2,10 @@ use super::activation::previous_ui_pointer;
 use super::gc::prune_stale_update_cache;
 use super::installer::manual_install_error;
 use super::online::{
-    begin_node_update, obtain_im_access_token, request_node_cancellation,
-    spawn_online_node_update_poller,
+    apply_terminal_operation_state, begin_node_update, is_terminal_update_state,
+    obtain_im_access_token, reconcile_abandoned_operation, reconcile_node_operation_after_conflict,
+    request_node_cancellation_detailed, spawn_online_node_update_poller, CancelRequestOutcome,
+    ReconcileCancelOutcome,
 };
 use super::installer_download;
 use super::solo::spawn_solo_task_drain_poller;
@@ -390,27 +392,82 @@ pub async fn cancel_desktop_update(
     state: Arc<HostSharedState>,
     bearer_override: Option<String>,
 ) -> Result<DesktopUpdaterSnapshot, String> {
-    let (storage_key, runtime_origin) = {
+    let (storage_key, runtime_origin, context_epoch) = {
         let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin())
+        (cfg.storage_key(), cfg.runtime_im_origin(), cfg.context_epoch)
     };
     cancel_origin_tasks(&state, &storage_key);
 
-    let (node_id_opt, op_id_opt) = {
+    let (node_id_opt, op_id_opt, target_sha_opt) = {
         let map = state.updater.by_origin.lock().unwrap();
         let rt = map.get(&storage_key);
         (
             rt.and_then(|r| r.node_id.clone()),
             rt.and_then(|r| r.node_operation_id.clone()),
+            rt.and_then(|r| r.target.as_ref().map(|t| t.sha256.clone())),
         )
     };
 
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &storage_key, &runtime_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        request_node_cancellation(&state.im_api_client(&storage_key), &runtime_origin, &node_id, &token, &op_id).await?;
-        // Keep tracking the operation until the node confirms cancellation or a competing switch.
-
+        match request_node_cancellation_detailed(
+            &state.im_api_client(&storage_key),
+            &runtime_origin,
+            &node_id,
+            &token,
+            &op_id,
+        )
+        .await?
+        {
+            CancelRequestOutcome::Updated(cancelled) => {
+                let op_state = cancelled.state.as_str();
+                if is_terminal_update_state(op_state) {
+                    apply_terminal_operation_state(
+                        &state,
+                        &storage_key,
+                        &op_id,
+                        op_state,
+                        target_sha_opt.as_deref(),
+                    );
+                    return Ok(build_updater_snapshot(&state));
+                }
+                // Keep tracking the operation until the node confirms cancellation or a competing switch.
+            }
+            CancelRequestOutcome::NotFound => {
+                reconcile_abandoned_operation(
+                    &state,
+                    &storage_key,
+                    context_epoch,
+                    &op_id,
+                    target_sha_opt.as_deref(),
+                    None,
+                    false,
+                );
+                return Ok(build_updater_snapshot(&state));
+            }
+            CancelRequestOutcome::Conflict(detail) => {
+                match reconcile_node_operation_after_conflict(
+                    &state,
+                    &storage_key,
+                    &runtime_origin,
+                    context_epoch,
+                    &node_id,
+                    &op_id,
+                    target_sha_opt.as_deref(),
+                    &token,
+                )
+                .await
+                {
+                    Some(ReconcileCancelOutcome::Reconciled) => {
+                        return Ok(build_updater_snapshot(&state));
+                    }
+                    Some(ReconcileCancelOutcome::StillSwitching) | None => {
+                        return Err(detail);
+                    }
+                }
+            }
+        }
     }
 
     notify_ui_updater_changed(&state, &storage_key);

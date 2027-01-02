@@ -1,6 +1,7 @@
 """Sample host CPU idle and swapouts over the last minute."""
 
 from collections import deque
+import ctypes
 import json
 from pathlib import Path
 import re
@@ -31,19 +32,35 @@ def snapshot(samples):
     )
 
 
+def cpu_ticks(lib, host):
+    """Read Mach CPU ticks directly so mounting a DMG cannot shorten iostat samples."""
+    counters = (ctypes.c_uint32 * 4)()
+    count = ctypes.c_uint32(4)
+    # HOST_CPU_LOAD_INFO, CPU_STATE_USER/SYSTEM/IDLE/NICE.
+    if lib.host_statistics(host, 3, counters, ctypes.byref(count)) or count.value != 4:
+        raise OSError("CPU tick sample failed")
+    return tuple(counters)
+
+
+def idle_percent(before, after):
+    delta = [(new - old) % 2**32 for old, new in zip(before, after)]
+    if not sum(delta):
+        raise ValueError("missing CPU ticks")
+    return round(100 * delta[2] / sum(delta))
+
+
 def main():
     """Run outside the build sandbox, under the trusted controller account."""
     root = Path(__file__).resolve().parent
     target = root / "budget.json"
     target.unlink(missing_ok=True)
     samples = deque(maxlen=13)
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    host = lib.mach_host_self()
     while True:
-        cpu = subprocess.check_output(
-            ["/usr/sbin/iostat", "-c", "2", "-w", "5", "-n", "0"], timeout=8, text=True
-        )
-        idle = int(cpu.strip().splitlines()[-1].split()[2])
-        if not 0 <= idle <= 100:
-            raise ValueError("invalid CPU idle")
+        before = cpu_ticks(lib, host)
+        time.sleep(5)
+        idle = idle_percent(before, cpu_ticks(lib, host))
         swap = swap_bytes(
             subprocess.check_output(["/usr/bin/vm_stat"], text=True, timeout=3)
         )

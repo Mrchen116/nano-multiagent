@@ -112,12 +112,25 @@ export function publishSystemMessage(gateway: MessageGateway, c: Connection, p: 
       ?.username.slice(6);
   const a = gateway.requireAgent(c, source);
   requireLifecycle(db, a.agent_id, p.lifecycle_revision);
+  const isInboundMediaRejected = p.system_notice?.kind === 'inbound_media_rejected';
   const personal = one(db, 'SELECT * FROM personal_agent_bindings WHERE agent_id=?', a.agent_id);
-  if (personal && !gateway.ctx.personal!.ownerConversation(personal, p.conversation_id))
-    fail(403, 'personal_reviewed_delivery_required');
-  s.access({ ...c, kind: 'gateway' }, p.conversation_id, a.agent_id, 'write');
+  if (isInboundMediaRejected) {
+    if (p.system_notice.source_agent_id !== a.agent_id) fail(403, 'system_notice_agent_mismatch');
+    if (personal) {
+      // Deterministic gateway pre-admission media notices contain no owner private data; allow mirroring into the PA's verified external shadow chat.
+      s.incomingExternalSource({ ...c, kind: 'gateway' }, p.conversation_id, a.agent_id);
+    } else {
+      const chat = one(db, 'SELECT external_source,config_agent_id FROM conversations WHERE id=?', p.conversation_id);
+      if (!chat?.external_source || chat.config_agent_id !== a.agent_id) fail(403, 'external_shadow_required');
+      s.access({ ...c, kind: 'gateway' }, p.conversation_id, a.agent_id, 'write');
+    }
+  } else {
+    if (personal && !gateway.ctx.personal!.ownerConversation(personal, p.conversation_id))
+      fail(403, 'personal_reviewed_delivery_required');
+    s.access({ ...c, kind: 'gateway' }, p.conversation_id, a.agent_id, 'write');
+  }
   if (!p.text?.trim()) fail(400, 'text required');
-  if (p.system_notice) {
+  if (p.system_notice && !isInboundMediaRejected) {
     if (
       p.system_notice.kind !== 'self_evolution_review' ||
       !Array.isArray(p.system_notice.updated_targets) ||

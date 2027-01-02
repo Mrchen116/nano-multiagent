@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { listConversations } from "./chat-api";
 import { evictUserAvatarBlobs, resetFailedAvatarBlobs } from "./components/avatar-blob-store";
-import { composerStoreFor, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
+import { composerStoreFor, clearComposerConversationDraft, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
 import { invalidateAuthConfig } from "../auth/use-auth-config";
 import { useAuthStore } from "../auth/auth-store";
 import { getMe } from "../auth/auth-api";
@@ -88,6 +88,14 @@ export function useMembershipCache() {
       if (applyRealtimeStatusEvent(client, event, { isDisposed: () => disposed })) {
         return;
       }
+      if (event.eventType === "agent.config.updated" && event.payload.status === "committed"
+          && Array.isArray(event.payload.changed_keys) && event.payload.changed_keys.includes("profile")) {
+        // A deferred rename can settle after the PA's reply. The open pane reads its own detail cache.
+        void client.invalidateQueries({ queryKey: ["chat", "conversation-detail"] });
+        void client.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        void client.invalidateQueries({ queryKey: ["personal-agent"] });
+        return;
+      }
       if (event.eventType === "conversation.preference_updated") {
         const {conversation_id, is_pinned, is_muted} = event.payload;
         if (typeof conversation_id !== "string" || typeof is_pinned !== "boolean" || typeof is_muted !== "boolean") return;
@@ -100,6 +108,10 @@ export function useMembershipCache() {
       }
       if (event.eventType === "contacts.changed" && event.contactDelta) {
         directory.apply(event.contactDelta);
+        if ((event.contactDelta.removed_user_ids?.length ?? 0) > 0) {
+          void client.invalidateQueries({ queryKey: ["personal-agent"] });
+          void client.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        }
         return;
       }
       if (event.eventType === "contacts.changed") {
@@ -108,6 +120,8 @@ export function useMembershipCache() {
         // if fetching the viewer's new directory or conversation list fails.
         client.setQueryData<Conversation[]>(["chat", "conversations"], chats =>
           chats?.map(chat => chat.last_message_preview?.includes("@") ? {...chat, last_message_preview: null} : chat));
+        void client.invalidateQueries({queryKey:["personal-agent"]});
+        void client.invalidateQueries({queryKey:["chat", "conversations"]});
         void client.invalidateQueries({queryKey:["chat", "conversation-detail"]});
         void refresh(true).catch(() => {});
         return;
@@ -146,6 +160,27 @@ export function useMembershipCache() {
         if (typeof id === "string" && typeof messageId === "string") {
           void client.invalidateQueries({ queryKey: ["chat", "message-process", id], predicate: query => query.queryKey[5] === messageId });
         }
+        return;
+      }
+      if (event.eventType === "conversation.hidden") {
+        const id = event.payload.conversation_id;
+        if (typeof id !== "string") return;
+        const activeUserId = useAuthStore.getState().user?.id;
+        client.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== id));
+        client.setQueryData<Conversation>(["chat", "conversation-detail", id, activeUserId], chat => chat && {
+          ...chat, is_hidden: true, is_pinned: false, unread_count: 0, main_unread_count: 0, unread_thread_count: 0,
+        });
+        if (activeUserId) void removeConversationFromCache(activeUserId, id);
+        clearComposerConversationDraft(composerStoreFor(activeUserId ?? null), id);
+        return;
+      }
+      if (event.eventType === "conversation.unhidden") {
+        const id = event.payload.conversation_id;
+        if (typeof id === "string") {
+          const activeUserId = useAuthStore.getState().user?.id;
+          client.setQueryData<Conversation>(["chat", "conversation-detail", id, activeUserId], chat => chat && { ...chat, is_hidden: false });
+        }
+        void refresh(true).catch(() => {});
         return;
       }
       if (event.eventType !== "conversation.membership_changed" && event.eventType !== "conversation.deleted") return;

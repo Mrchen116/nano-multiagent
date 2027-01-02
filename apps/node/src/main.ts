@@ -3,10 +3,9 @@ import { createChangeGate } from './change-gate.js';
 import { AgentSignatures } from './agent-signatures.js';
 import { ThreadTitleHandler } from './thread-titles.js';
 import { parseEnv } from 'node:util';
-import { createInterface } from 'node:readline';
 import { AgentDeletionLedger } from './agent-deletion.js';
 import { type NodeAgentLifecycle } from './agent-lifecycle.js';
-import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedImageBase64 } from './file-transfer.js';
+import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedAttachmentBytes, fetchAuthorizedImageBase64 } from './file-transfer.js';
 import { readFile, mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { RuntimePartitions } from './runtime-partitions.js';
@@ -54,6 +53,7 @@ import { prepareConfiguredAgents, createAgentConfiguration } from './agent-confi
 import { createAgentLifecycle } from './agent-lifecycle-host.js';
 import { createLocalNodeService } from './local-node-service.js';
 import { scheduleDesktopControlBootRecovery } from './desktop-control-recovery.js';
+import { createNodeShutdown, installNodeShutdownHooks } from './node-shutdown.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1])
@@ -236,7 +236,7 @@ const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   snapshot: () => workerModelCatalog.snapshot(),
   cachedSnapshot: () => workerModelCatalog.cachedSnapshot(),
   refresh: () => workers.refreshWorkerCatalogAndBroadcast('always'),
-});
+}, () => capabilityRequests.getModelReasoningCache());
 const verification = new RuntimeVerification(configuration, runtime, modelSetup);
 const signatures = new AgentSignatures(
   agents,
@@ -271,6 +271,8 @@ const connection: RelaySession = createRelaySession({
   get deletions() {
     return deletions;
   },
+  reconcileOrphanDeletions: (knownIds, pendingIntents) =>
+    lifecycleHost.reconcileOrphanDeletions(knownIds, pendingIntents),
   get managed() {
     return managed;
   },
@@ -325,6 +327,15 @@ const { external, managed, managedEventSources, wechatLogin } = createChannelHos
   store,
   eventInbox,
   deletionLedger,
+  fetchAttachmentBytes: (url, agentId) =>
+    fetchAuthorizedAttachmentBytes(
+      {
+        authorize: authorizeLan,
+        baseUrl: config.im_service.url,
+        token: () => relay.registration?.gateway_access_token ?? config.im_service.token,
+      },
+      { url, agentId },
+    ),
   admitted,
   reportError,
   get product() {
@@ -346,6 +357,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   image: downloadImage,
   uploadScreenshot: (input) => uploadScreenshot(im, input),
   stageExternalImage: (input) => external.stageOutboundImage(input),
+  stageExternalFile: (input) => external.stageOutboundFile(input),
   uploadAttachment: (input) => uploadAttachment(im, input),
   downloadAttachment: (input) =>
     downloadAttachment(
@@ -418,6 +430,7 @@ product = new SingleThread({
 });
 schedule.setTimeZoneProvider(() => paRuntime.proactive.effectiveTimeZone());
 const { scheduleDeletions, syncRuntimeTimeZone } = installProductBridge({
+  inbox,
   agents,
   config,
   configuration,
@@ -470,6 +483,9 @@ const { operations, recoverAssistant, isRecovering, restorePending } = createAge
   recovery,
   get heartbeat() {
     return heartbeat;
+  },
+  get agentLifecycle() {
+    return agentLifecycle;
   },
   reportError,
   pendingGraceMs: 2_500,
@@ -551,12 +567,14 @@ const updater = new NodeUpdater(configuration, {
 });
 const lifecycleHost = createAgentLifecycle({
   configuration,
+  home,
   agents,
   store,
   inbox,
   eventInbox,
   machineBoot,
   hosts,
+  recovery,
   tools,
   hostScheduler,
   connection,
@@ -682,38 +700,33 @@ signatureWatch.unref();
 const workStoragePruneWatch = setInterval(() => {
   if (stopping) return;
   try {
-    inbox.pruneWorkStorage();
+    // Cap per-tick raw journal deletes so post-offline catch-up drains smoothly across ticks.
+    inbox.pruneWorkStorage({ maxJournalDeleteRows: 5_000 });
   } catch (error) {
     reportError(error);
   }
 }, 10 * 60_000);
 workStoragePruneWatch.unref();
 process.stdout.write(`Node ${config.node.node_id} ready; DSH hosts=${runtime.partitions.size}\n`);
-async function stop() {
-  if (stopping) return;
-  stopping = true;
-  workerProbes.abort();
-  cancelDesktopControlRecovery();
-  connection.cancelRecovery();
-  recovery.cancelTimers();
-  clearInterval(signatureWatch);
-  clearInterval(cliDreamingWatch);
-  clearInterval(workStoragePruneWatch);
-  trajectory.closeAll();
-  const finish = async (close: () => unknown) => {
-    try {
-      await close();
-    } catch (error) {
-      reportError(error);
-      process.exitCode = 1;
-    }
-  };
-  // Reject new traffic and cancel execution before waiting on maintenance.
-  // Keep stores and host tools alive until the runtime finishes flushing.
-  const disconnect = finish(() => relay.stop());
-  const drain = finish(() => runtime.shutdown());
-  await finish(() => localBridge.close());
-  for (const close of [
+const stop = createNodeShutdown({
+  isStopping: () => stopping,
+  markStopping: () => {
+    stopping = true;
+  },
+  cancelStartupAndTimers: () => {
+    workerProbes.abort();
+    cancelDesktopControlRecovery();
+    connection.cancelRecovery();
+    recovery.cancelTimers();
+    clearInterval(signatureWatch);
+    clearInterval(cliDreamingWatch);
+    clearInterval(workStoragePruneWatch);
+    trajectory.closeAll();
+  },
+  stopRelay: () => relay.stop(),
+  shutdownRuntime: () => runtime.shutdown(),
+  closeLocalBridge: () => localBridge.close(),
+  closeSubsystems: [
     () => logicalClock?.close(),
     () => capabilityRequests.cancelAll(),
     () => deletions.close(),
@@ -731,21 +744,28 @@ async function stop() {
     () => Promise.resolve(hostScheduler.stop()),
     () => knowledge.stop(),
     () => workflows.stop(),
-    () => drain,
+  ],
+  closeHostTools: [
     () => hostComputer.close(),
     () => hostDynamicMcp.closeAll(),
     () => Promise.resolve(hostCredentialVault.close()),
     () => Promise.resolve(handoffStore.close()),
     () => workerApprovals.stop(),
-  ])
-    await finish(close);
-  for (const agent of agents) {
-    const child = supervisors.get(RuntimePartitions.key(agent))?.process;
-    if (!child?.pid || child.exitCode !== null || child.signalCode !== null)
-      await finish(() => agentLifecycle.recordStopped(agent.agentId));
-  }
-  for (const close of [
-    () => disconnect,
+  ],
+  recordStoppedAgents: async () => {
+    for (const agent of agents) {
+      const child = supervisors.get(RuntimePartitions.key(agent))?.process;
+      if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
+        try {
+          await agentLifecycle.recordStopped(agent.agentId);
+        } catch (error) {
+          reportError(error);
+          process.exitCode = 1;
+        }
+      }
+    }
+  },
+  closeStores: [
     () => product.stop(),
     () => globalProduct.stop(),
     () => recovery.settle(),
@@ -754,34 +774,12 @@ async function stop() {
     () => inbox.close(),
     () => eventInbox.close(),
     () => store.close(),
-  ])
-    await finish(close);
-  // A failed tree termination can leave an execution owner alive. Releasing the
-  // foreground lock before its exit would admit another Gateway for this home.
-  await Promise.all(
-    [...supervisors.values()].map((supervisor) => {
-      const child = supervisor.process;
-      if (child?.pid && child.exitCode === null && child.signalCode === null)
-        return new Promise<void>((resolve) => child.once('exit', () => resolve()));
-    }),
-  );
-  await finish(() => lifecycle.close());
-}
-process.once('SIGTERM', () => {
-  void stop();
+  ],
+  activeChildProcesses: () =>
+    [...supervisors.values()]
+      .map((supervisor) => supervisor.process)
+      .filter((child): child is NonNullable<typeof child> => Boolean(child)),
+  closeLifecycle: () => lifecycle.close(),
+  reportError,
 });
-process.once('SIGINT', () => {
-  void stop();
-});
-
-// Only the supervising host owns the write end of this inherited anonymous pipe.
-if (process.platform === 'win32' && process.env.CREWDEN_SUPERVISED_GATEWAY === '1') {
-  const control = createInterface({ input: process.stdin });
-  control.on('line', (line) => {
-    if (line === 'stop') {
-      control.close();
-      process.stdin.pause();
-      void stop();
-    }
-  });
-}
+installNodeShutdownHooks(stop);

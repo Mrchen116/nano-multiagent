@@ -9,7 +9,10 @@
 #[path = "sidebar_terminal_buffer.rs"]
 pub(crate) mod buffer;
 
-pub use buffer::{TerminalStreamEvent, TerminalSubscriptionSnapshot, MAX_REPLAY_BYTES};
+pub use buffer::{
+    TerminalFlowControl, TerminalStreamEvent, TerminalSubscriberGuard,
+    TerminalSubscriptionSnapshot, MAX_REPLAY_BYTES, PTY_PAUSE_WAIT_TIMEOUT,
+};
 use buffer::{drain_valid_utf8_prefix, TerminalRuntimeState};
 
 #[cfg(unix)]
@@ -20,8 +23,8 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 #[cfg(any(unix, test))]
 use std::time::Duration;
 #[cfg(unix)]
@@ -48,6 +51,12 @@ pub struct CreatedTerminalInfo {
     pub shell: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateSessionError {
+    SessionChanged,
+    SpawnFailed(String),
+}
+
 struct LiveTerminalSession {
     session_id: String,
     tab_id: String,
@@ -72,6 +81,7 @@ struct LiveTerminalSession {
     _job_handle: Mutex<Option<crate::win_job::WindowsJobObject>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     state: Arc<Mutex<TerminalRuntimeState>>,
+    flow: Arc<TerminalFlowControl>,
     closed: Arc<AtomicBool>,
     has_attached_once: AtomicBool,
     tx: broadcast::Sender<TerminalStreamEvent>,
@@ -152,10 +162,23 @@ impl LiveTerminalSession {
         }
     }
 
+    fn subscribe_with_flow(
+        &self,
+    ) -> (
+        TerminalSubscriptionSnapshot,
+        broadcast::Receiver<TerminalStreamEvent>,
+        TerminalSubscriberGuard,
+    ) {
+        let guard = self.flow.register_subscriber();
+        let (snapshot, rx) = self.subscribe_with_replay(false);
+        (snapshot, rx, guard)
+    }
+
     fn terminate_gracefully(&self) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.flow.mark_closed();
         #[cfg(unix)]
         if let Some(pid) = self.shell_pid {
             let pgid = self
@@ -211,15 +234,81 @@ impl LiveTerminalSession {
     }
 }
 
+type TabLockKey = (String, String, String, String);
+
 /// Process-wide manager for local interactive PTY sessions in Crewden Desktop.
 #[derive(Default)]
 pub struct SidebarTerminalManager {
     sessions: Mutex<HashMap<String, Arc<LiveTerminalSession>>>,
+    tab_locks: Mutex<HashMap<TabLockKey, Weak<tokio::sync::Mutex<()>>>>,
+    teardown_generation: AtomicU64,
 }
 
 impl SidebarTerminalManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Monotonic counter incremented on every conversation/workspace/global teardown so late
+    /// in-flight terminal creations cannot resurrect orphan PTYs across switches or revocations.
+    pub fn teardown_generation(&self) -> u64 {
+        self.teardown_generation.load(Ordering::SeqCst)
+    }
+
+    /// Return a per-tab async single-flight lock for `(storage_key, user_id, conversation_id, tab_id)`.
+    /// Entries are stored as `Weak` references and pruned automatically once idle.
+    pub fn tab_lock(
+        &self,
+        storage_key: &str,
+        user_id: &str,
+        conversation_id: &str,
+        tab_id: &str,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        let key: TabLockKey = (
+            storage_key.to_string(),
+            user_id.to_string(),
+            conversation_id.to_string(),
+            tab_id.to_string(),
+        );
+        let mut map = self.tab_locks.lock().unwrap();
+        map.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        map.insert(key, Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Close all existing sessions belonging to a specific tab (used for atomic `force_new` restart
+    /// while holding the per-tab single-flight lock).
+    pub fn close_sessions_for_tab(
+        &self,
+        storage_key: &str,
+        user_id: &str,
+        conversation_id: &str,
+        tab_id: &str,
+    ) -> usize {
+        if tab_id.trim().is_empty() {
+            return 0;
+        }
+        let victims: Vec<Arc<LiveTerminalSession>> = {
+            let mut map = self.sessions.lock().unwrap();
+            let ids: Vec<String> = map
+                .iter()
+                .filter(|(_, s)| {
+                    s.storage_key == storage_key
+                        && s.user_id == user_id
+                        && s.conversation_id == conversation_id
+                        && s.tab_id == tab_id
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+        };
+        let count = victims.len();
+        terminate_batch_async(victims);
+        count
     }
 
     /// Re-attach to an existing live running PTY for `(storage_key, user_id, conversation_id, tab_id)`
@@ -269,6 +358,48 @@ impl SidebarTerminalManager {
         cols: u16,
         rows: u16,
     ) -> Result<CreatedTerminalInfo, String> {
+        let gen = self.teardown_generation();
+        self.create_session_checked(
+            storage_key,
+            user_id,
+            conversation_id,
+            tab_id,
+            cwd,
+            cols,
+            rows,
+            gen,
+            || true,
+        )
+        .map_err(|err| match err {
+            CreateSessionError::SessionChanged => "桌面会话上下文已变更，请重试".into(),
+            CreateSessionError::SpawnFailed(msg) => msg,
+        })
+    }
+
+    /// Spawn a local login shell PTY while guarding against concurrent teardown or session context
+    /// switches both before spawning and atomically under the session-map lock before publishing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_checked<F>(
+        &self,
+        storage_key: &str,
+        user_id: &str,
+        conversation_id: &str,
+        tab_id: &str,
+        cwd: PathBuf,
+        cols: u16,
+        rows: u16,
+        expected_teardown_gen: u64,
+        still_valid: F,
+    ) -> Result<CreatedTerminalInfo, CreateSessionError>
+    where
+        F: Fn() -> bool,
+    {
+        if self.teardown_generation.load(Ordering::SeqCst) != expected_teardown_gen
+            || !still_valid()
+        {
+            return Err(CreateSessionError::SessionChanged);
+        }
+
         let effective_cwd = crate::local_node::normalize_windows_verbatim_path(if cwd.is_dir() {
             cwd
         } else {
@@ -283,6 +414,7 @@ impl SidebarTerminalManager {
         let session_id = format!("term-{}", Uuid::new_v4().simple());
         let (tx, _) = broadcast::channel(512);
         let state = Arc::new(Mutex::new(TerminalRuntimeState::new()));
+        let flow = Arc::new(TerminalFlowControl::new());
         let closed = Arc::new(AtomicBool::new(false));
 
         #[cfg(unix)]
@@ -295,7 +427,7 @@ impl SidebarTerminalManager {
                     pixel_width: 0,
                     pixel_height: 0,
                 })
-                .map_err(|e| format!("无法初始化本机终端 PTY: {e}"))?;
+                .map_err(|e| CreateSessionError::SpawnFailed(format!("无法初始化本机终端 PTY: {e}")))?;
 
             let mut cmd = CommandBuilder::new(&shell_program);
             for arg in &shell_args {
@@ -311,7 +443,9 @@ impl SidebarTerminalManager {
             let child = pair
                 .slave
                 .spawn_command(cmd)
-                .map_err(|e| format!("无法启动本机 Shell ({shell_program}): {e}"))?;
+                .map_err(|e| {
+                    CreateSessionError::SpawnFailed(format!("无法启动本机 Shell ({shell_program}): {e}"))
+                })?;
             let shell_pid = child.process_id();
             let killer = child.clone_killer();
             drop(pair.slave);
@@ -320,11 +454,11 @@ impl SidebarTerminalManager {
             let reader = pair
                 .master
                 .try_clone_reader()
-                .map_err(|e| format!("无法读取本机终端输出: {e}"))?;
+                .map_err(|e| CreateSessionError::SpawnFailed(format!("无法读取本机终端输出: {e}")))?;
             let writer = pair
                 .master
                 .take_writer()
-                .map_err(|e| format!("无法写入本机终端输入: {e}"))?;
+                .map_err(|e| CreateSessionError::SpawnFailed(format!("无法写入本机终端输入: {e}")))?;
 
             let session = Arc::new(LiveTerminalSession {
                 session_id: session_id.clone(),
@@ -341,6 +475,7 @@ impl SidebarTerminalManager {
                 killer: Mutex::new(killer),
                 writer: Mutex::new(Some(writer)),
                 state: state.clone(),
+                flow: flow.clone(),
                 closed: closed.clone(),
                 has_attached_once: AtomicBool::new(false),
                 tx: tx.clone(),
@@ -356,7 +491,8 @@ impl SidebarTerminalManager {
                 &effective_cwd,
                 clamped_cols,
                 clamped_rows,
-            )?;
+            )
+            .map_err(CreateSessionError::SpawnFailed)?;
             let job_handle = spawned
                 .shell_pid
                 .and_then(crate::win_job::attach_kill_on_close_job_for_pid);
@@ -377,6 +513,7 @@ impl SidebarTerminalManager {
                 _job_handle: Mutex::new(job_handle),
                 writer: Mutex::new(Some(spawned.writer)),
                 state: state.clone(),
+                flow: flow.clone(),
                 closed: closed.clone(),
                 has_attached_once: AtomicBool::new(false),
                 tx: tx.clone(),
@@ -384,20 +521,32 @@ impl SidebarTerminalManager {
             (spawned.reader, session, proc_handle, conpty)
         };
 
-        self.sessions
-            .lock()
-            .unwrap()
-            .insert(session_id.clone(), session);
+        // Atomically re-verify teardown generation and session context under the map lock so a
+        // concurrent teardown either sees this session in the map or invalidates its insertion.
+        {
+            let mut map = self.sessions.lock().unwrap();
+            if self.teardown_generation.load(Ordering::SeqCst) != expected_teardown_gen
+                || !still_valid()
+            {
+                drop(map);
+                std::thread::spawn(move || session.terminate_gracefully());
+                return Err(CreateSessionError::SessionChanged);
+            }
+            map.insert(session_id.clone(), session);
+        }
 
-        // Background PTY reader thread: decodes UTF-8 incrementally without splitting multi-byte chars.
+        // Background PTY reader thread: honours subscriber pause/resume backpressure and decodes
+        // UTF-8 incrementally without splitting multi-byte chars.
         let state_reader = state.clone();
         let tx_reader = tx.clone();
+        let flow_reader = flow.clone();
         std::thread::Builder::new()
             .name(format!("pty-read-{}", &session_id[..12.min(session_id.len())]))
             .spawn(move || {
                 let mut buf = [0u8; 4096];
                 let mut pending = Vec::<u8>::new();
                 loop {
+                    flow_reader.wait_while_paused(PTY_PAUSE_WAIT_TIMEOUT);
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
@@ -420,6 +569,7 @@ impl SidebarTerminalManager {
         // Background child waiter thread: records exit status and notifies attached WS clients.
         let state_wait = state;
         let tx_wait = tx;
+        let flow_wait = flow;
         std::thread::Builder::new()
             .name(format!("pty-wait-{}", &session_id[..12.min(session_id.len())]))
             .spawn(move || {
@@ -437,6 +587,7 @@ impl SidebarTerminalManager {
                     drop(con);
                     code
                 };
+                flow_wait.mark_closed();
                 state_wait.lock().unwrap().mark_exited(exit_code, &tx_wait);
             })
             .ok();
@@ -454,9 +605,13 @@ impl SidebarTerminalManager {
         session_id: &str,
         storage_key: &str,
         user_id: &str,
-    ) -> Option<(TerminalSubscriptionSnapshot, broadcast::Receiver<TerminalStreamEvent>)> {
+    ) -> Option<(
+        TerminalSubscriptionSnapshot,
+        broadcast::Receiver<TerminalStreamEvent>,
+        TerminalSubscriberGuard,
+    )> {
         let session = self.get_owned_session(session_id, storage_key, user_id)?;
-        Some(session.subscribe_with_replay(false))
+        Some(session.subscribe_with_flow())
     }
 
     pub fn resync_session(
@@ -529,6 +684,7 @@ impl SidebarTerminalManager {
     pub fn teardown_conversation(&self, conversation_id: &str) {
         let victims: Vec<Arc<LiveTerminalSession>> = {
             let mut map = self.sessions.lock().unwrap();
+            self.teardown_generation.fetch_add(1, Ordering::SeqCst);
             let ids: Vec<String> = map
                 .iter()
                 .filter(|(_, s)| s.conversation_id == conversation_id)
@@ -542,6 +698,7 @@ impl SidebarTerminalManager {
     pub fn teardown_storage_key(&self, storage_key: &str) {
         let victims: Vec<Arc<LiveTerminalSession>> = {
             let mut map = self.sessions.lock().unwrap();
+            self.teardown_generation.fetch_add(1, Ordering::SeqCst);
             let ids: Vec<String> = map
                 .iter()
                 .filter(|(_, s)| s.storage_key == storage_key)
@@ -555,6 +712,7 @@ impl SidebarTerminalManager {
     pub fn teardown_all_async(&self) {
         let victims: Vec<Arc<LiveTerminalSession>> = {
             let mut map = self.sessions.lock().unwrap();
+            self.teardown_generation.fetch_add(1, Ordering::SeqCst);
             map.drain().map(|(_, s)| s).collect()
         };
         terminate_batch_async(victims);
@@ -563,6 +721,7 @@ impl SidebarTerminalManager {
     pub fn teardown_all_sync(&self) {
         let victims: Vec<Arc<LiveTerminalSession>> = {
             let mut map = self.sessions.lock().unwrap();
+            self.teardown_generation.fetch_add(1, Ordering::SeqCst);
             map.drain().map(|(_, s)| s).collect()
         };
         if victims.is_empty() {
@@ -575,6 +734,37 @@ impl SidebarTerminalManager {
         for h in handles {
             let _ = h.join();
         }
+    }
+
+    #[cfg(test)]
+    pub fn session_count(&self) -> usize {
+        self.sessions.lock().unwrap().len()
+    }
+
+    #[cfg(test)]
+    pub fn flow_control_counts(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+    ) -> Option<(usize, usize)> {
+        let session = self.get_owned_session(session_id, storage_key, user_id)?;
+        Some(session.flow.counts())
+    }
+
+    #[cfg(test)]
+    pub fn inject_synthetic_output_for_test(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+        chunk: String,
+    ) -> bool {
+        let Some(session) = self.get_owned_session(session_id, storage_key, user_id) else {
+            return false;
+        };
+        session.state.lock().unwrap().push_output(chunk, &session.tx);
+        true
     }
 
     fn get_owned_session(
@@ -1198,7 +1388,7 @@ mod tests {
         mgr.resize(&created.session_id, "sk", "u1", 100, 30).unwrap();
 
         // First subscribe is initial attach; subsequent subscribe reports is_reattach = true.
-        let (first_snap, _rx1) = mgr.subscribe_session(&created.session_id, "sk", "u1").unwrap();
+        let (first_snap, _rx1, _guard1) = mgr.subscribe_session(&created.session_id, "sk", "u1").unwrap();
         assert!(!first_snap.is_reattach);
 
         // Spawn a short child process to verify active-child detection, then exit shell cleanly.
@@ -1213,7 +1403,7 @@ mod tests {
         let mut saw_marker = false;
         let mut last_replay = String::new();
         for _ in 0..max_polls {
-            let (snap, _) = mgr.subscribe_session(&created.session_id, "sk", "u1").unwrap();
+            let (snap, _, _) = mgr.subscribe_session(&created.session_id, "sk", "u1").unwrap();
             assert!(snap.is_reattach);
             if snap.replay.contains("CREWDEN_PTY_OK") {
                 saw_marker = true;

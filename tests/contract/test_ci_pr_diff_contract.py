@@ -306,7 +306,7 @@ def test_post_merge_commit_exemption_and_rename_protection(tmp_path: Path) -> No
         == 0
     )
     assert _run_mac(tmp_path, mp, tmp_path / "mac-rename") == [
-        "mac15=true",
+        "mac15=false",
         "mac26=true",
         "mini_safe=false",
     ]
@@ -350,7 +350,7 @@ def test_fail_closed_and_fail_safe_on_missing_or_corrupt_manifest(
     ):
         assert _run_py(script, *args, cwd=tmp_path).returncode == 1
     assert _run_mac(tmp_path, corrupt, tmp_path / "mac-corrupt") == [
-        "mac15=true",
+        "mac15=false",
         "mac26=true",
         "mini_safe=false",
     ]

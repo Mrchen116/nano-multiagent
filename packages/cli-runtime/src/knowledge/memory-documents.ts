@@ -1048,5 +1048,34 @@ export class MemoryDocuments {
       return commit;
     } finally { await rm(index, { force: true }); }
   }
-  async close() { this.watcher?.close(); this.watcher = undefined; await this.tail; }
+  async close() {
+    const watcher = this.watcher;
+    this.watcher = undefined;
+    if (watcher) {
+      await new Promise<void>(resolve => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, 250);
+        timer.unref();
+        watcher.once('close', done);
+        try {
+          watcher.close();
+        } catch {
+          done();
+        }
+      });
+      if (process.platform === 'win32') {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 25);
+          timer.unref();
+        });
+      }
+    }
+    await this.tail;
+  }
 }

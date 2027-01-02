@@ -49,12 +49,18 @@ export function historyAnchorAt(el: HTMLElement, epoch: number): HistoryScrollAn
   };
 }
 
+/** A collapsed approval group has one reading position but no synthetic per-message receipt targets. */
+export function collapsedApprovalAnchor(container: HTMLElement, id: string): HTMLElement | undefined {
+  return Array.from(container.querySelectorAll<HTMLElement>("[data-approval-members]"))
+    .find(row => JSON.parse(row.dataset.approvalMembers!).includes(id));
+}
+
 /** Keep the viewport stable if the original row no longer exists in this list. */
 export function restoredScrollTop(el: HTMLElement, anchor: HistoryScrollAnchor) {
   const directRow = anchor.messageId ? document.getElementById(`chat-message-${anchor.messageId}`) : null;
   const row = directRow && el.contains(directRow)
     ? directRow
-    : Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === anchor.messageId) ?? null;
+    : Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === anchor.messageId) ?? collapsedApprovalAnchor(el, anchor.messageId);
   return row
     ? row.offsetTop + anchor.offsetWithinAnchor
     : anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);

@@ -161,8 +161,8 @@ export function confirmResetLink(token: string, newPassword: string) {
   return sendSession(identityRequests.confirmResetLink(token, newPassword));
 }
 
-export function oauthExchange(code: string) {
-  return sendSession(identityRequests.oauthExchange(code));
+export function oauthExchange(code: string, client: "web" | "desktop" = "web") {
+  return sendSession(identityRequests.oauthExchange(code, client));
 }
 
 export function oauthStartUrl(

@@ -1,3 +1,4 @@
+import { PaOperations } from '../src/pa-operations.js';
 import { checkGatewayReply } from '@nano/product-contracts/im-chat-http';
 import { expect, it } from 'vitest';
 import { connectFixtureGateway } from './control-fixture.js';
@@ -134,8 +135,21 @@ it('handles agent_management(reconnect) verification, unsupported normalization,
   const uncertainUnsup = await f.call({ action: 'reconnect', target_agent_id: 'global-bot', source_message_id: f.ownerMsg.id });
   expect(uncertainUnsup).toMatchObject({ status: 'verification_uncertain', verification_code: 'unsupported', can_force: true });
   expect(uncertainUnsup.message).toContain('source_message_id');
-  expect(await f.call({ action: 'reconnect', target_agent_id: 'global-bot', source_message_id: f.ownerMsg.id, force_unverified: true }))
-    .toMatchObject({ status: 'reconnected', verification: 'forced_unverified' });
+  await expect(f.call({ action: 'reconnect', target_agent_id: 'global-bot', source_message_id: f.ownerMsg.id, force_unverified: true }))
+    .rejects.toMatchObject({ detail: { code: 'owner_approval_required' } });
+  expect(reconnectInputs).toHaveLength(1);
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run('["crewden","agent_management"]');
+  const request = (source: string) => f.service.handle(f.principal, 'pa.operation', {
+    ...f.args, action: 'request', operation: 'agent.reconnect', args: { agent_id: 'global-bot' }, source_message_id: source, request_key: 'force',
+  });
+  await expect(request(f.ownerMsg.id)).rejects.toMatchObject({ statusCode: 409 });
+  const newSource = f.ctx.messaging.insertMessage('chat', 'u1', 'user', 'Retry even without verification.', [], 'force', 'completed');
+  const card = await request(newSource.id);
+  expect(card.status).toBe('pending');
+  expect(reconnectInputs).toHaveLength(1);
+  const approved = await new PaOperations(f.service).decide(f.ctx.identity.user('u1')!, card.operation_ref, { revision: card.revision, decision: 'confirm' });
+  expect(approved.status).toBe('completed');
+  expect(reconnectInputs).toHaveLength(2);
   expect(reconnectInputs.at(-1).runtime_verification).toEqual({ ticket: 'unsup-ticket', allow_unverified: true });
 
   verifyReply = { status: 'timeout', code: 'timeout', ticket: 'timeout-ticket' };

@@ -6,6 +6,7 @@ import {
   COMPUTER_USE_BUILTIN_SKILLS,
   removeSkillDirectoryWithRetry,
   renameSkillDirectoryWithRetry,
+  renderNanoComputerUseSkill,
   ROOT_ONLY_BUILTIN_SKILLS,
   SINGLE_THREAD_ONLY_BUILTIN_SKILLS,
   syncBuiltinSkills,
@@ -28,6 +29,24 @@ it('syncs builtin skills into isolated root, shared, computer, single-thread, an
     await writeFile(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'), 'legacy-pa-eco');
 
     const first = await syncBuiltinSkills(dest);
+
+    const handbook = join(dest, 'root', 'nanoassistant-docs');
+    const entry = await readFile(join(handbook, 'SKILL.md'), 'utf8');
+    expect(entry).toMatch(/^description: .*Crewden/m);
+    const topics = [...entry.matchAll(/\]\(references\/([\w-]+\.md)\)/g)].map(match => match[1]);
+    expect(topics.sort()).toEqual((await readdir(join(handbook, 'references'))).filter(name => name.endsWith('.md')).sort());
+    expect(await readFile(join(handbook, 'references/overview.md'), 'utf8')).toContain('Crewden 是');
+    // Check the installed tree: it includes personal skills and generated platform guidance.
+    for (const file of await readdir(dest, { recursive: true })) {
+      if (file.endsWith('.md')) {
+        const content = await readFile(join(dest, file), 'utf8');
+        expect(content, file).not.toMatch(/\bNano\b/);
+        expect(content, file).not.toMatch(/~\/\.nanoassistant\/(?:agents|builtin-skills|tools)\//);
+      }
+    }
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      expect(renderNanoComputerUseSkill(platform)).toContain('Crewden');
+    }
 
     expect(first.root.sort()).toEqual([...ROOT_ONLY_BUILTIN_SKILLS].sort());
     expect(first.computer.sort()).toEqual([...COMPUTER_USE_BUILTIN_SKILLS].sort());
@@ -119,6 +138,40 @@ it('syncs builtin skills into isolated root, shared, computer, single-thread, an
     expect(await readdir(join(dest, 'root'))).toHaveLength(ROOT_ONLY_BUILTIN_SKILLS.size);
     expect(await readdir(join(dest, 'computer'))).toHaveLength(COMPUTER_USE_BUILTIN_SKILLS.size);
     expect(await readdir(join(dest, 'single-thread'))).toHaveLength(SINGLE_THREAD_ONLY_BUILTIN_SKILLS.size);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('renders platform-specific nano-computer-use frontmatter and body for darwin, win32, and linux', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-sync-cu-platforms-'));
+  try {
+    const macDest = join(dir, 'mac');
+    await syncBuiltinSkills(macDest, { platform: 'darwin' });
+    const macSkill = await readFile(join(macDest, 'computer', 'nano-computer-use', 'SKILL.md'), 'utf8');
+    expect(macSkill).toMatch(/description:.*macOS desktop app windows/);
+    expect(macSkill).toContain('Accessibility / Screen Recording');
+    expect(macSkill).toContain('list_apps');
+    expect(macSkill).toContain('run_steps');
+    expect(macSkill).not.toContain('Windows UIPI');
+
+    const winDest = join(dir, 'win');
+    await syncBuiltinSkills(winDest, { platform: 'win32' });
+    const winSkill = await readFile(join(winDest, 'computer', 'nano-computer-use', 'SKILL.md'), 'utf8');
+    expect(winSkill).toMatch(/description:.*Windows desktop app windows/);
+    expect(winSkill).toContain('Windows UIPI');
+    expect(winSkill).toContain('background_unavailable');
+    expect(winSkill).toContain('delivery_mode: "foreground"');
+    expect(winSkill).toContain('list_apps');
+    expect(winSkill).not.toContain('macOS System Settings');
+    expect(winSkill).not.toContain('bundle_id');
+
+    const linuxDest = join(dir, 'linux');
+    await syncBuiltinSkills(linuxDest, { platform: 'linux' });
+    const linuxSkill = await readFile(join(linuxDest, 'computer', 'nano-computer-use', 'SKILL.md'), 'utf8');
+    expect(linuxSkill).toContain('Native desktop window control is not supported');
+    expect(linuxSkill).not.toContain('macOS desktop app windows');
+    expect(linuxSkill).not.toContain('Windows desktop app windows');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -12,14 +12,17 @@ export function SettingsPageShell() {
   const { pathname } = useLocation();
   const isMobile = useIsMobile();
 
-  if (isMobile || !isSettingsCenterPath(pathname)) {
+  if (!isSettingsCenterPath(pathname)) {
     return <Outlet />;
   }
 
   return (
-    <div className="im-settings-center" data-testid="settings-center-shell">
-      <SettingsCenterNav />
-      <div className="im-settings-center-body">
+    <div
+      className={isMobile ? "im-settings-center is-mobile" : "im-settings-center"}
+      data-testid={isMobile ? "settings-center-mobile-shell" : "settings-center-shell"}
+    >
+      {!isMobile && <SettingsCenterNav key="settings-center-nav" />}
+      <div key="settings-center-body" className="im-settings-center-body">
         <Outlet />
       </div>
     </div>

@@ -75,3 +75,62 @@ it('requires coverage dates for new skill samples and retains historical statist
   expect(isCurrentSkillUsage(sample)).toBe(false);
   expect(isCurrentSkillUsage({...sample,skills:[{name:'example',statistics_since:null}]})).toBe(true);
 });
+
+it('prefers relative timeout_ms over skewed deadline_at and emits slow/failed RPC diagnostics', async () => {
+  const {handle, send, handlers} = fixture();
+  const diagnostics: Record<string, unknown>[] = [];
+  let observedDeadline: number | undefined;
+  handle.mockImplementation(async (_input: unknown, context: { deadlineAt?: number }) => {
+    observedDeadline = context.deadlineAt;
+    await new Promise(resolve => setTimeout(resolve, 15));
+    return { revision: 'r1' };
+  });
+
+  const before = Date.now();
+  await dispatchNodeCommand(
+    'node.setup.request',
+    { request_id: 'skew-1', action: 'status', deadline_at: before - 120_000, timeout_ms: 60_000 },
+    handlers,
+    'node-1',
+    send,
+    { slowThresholdMs: 5, onDiagnostic: event => diagnostics.push(event) },
+  );
+  expect(observedDeadline).toBeGreaterThanOrEqual(before + 59_000);
+  expect(diagnostics).toContainEqual(expect.objectContaining({
+    event: 'rpc_slow',
+    command: 'node.setup.request',
+    action: 'status',
+    request_id: 'skew-1',
+    replied: true,
+  }));
+
+  // Legacy IM without timeout_ms uses observed clockSkewMs to adjust deadline_at.
+  const legacyStart = Date.now();
+  await dispatchNodeCommand(
+    'node.setup.request',
+    { request_id: 'skew-legacy', action: 'status', deadline_at: legacyStart - 60_000 },
+    handlers,
+    'node-1',
+    send,
+    { clockSkewMs: 120_000, slowThresholdMs: 10_000 },
+  );
+  expect(observedDeadline).toBeGreaterThanOrEqual(legacyStart + 59_000);
+
+  // Failed handler emits rpc_failed diagnostic.
+  handle.mockRejectedValueOnce(new Error('boom'));
+  await expect(dispatchNodeCommand(
+    'node.setup.request',
+    { request_id: 'fail-1', action: 'status' },
+    handlers,
+    'node-1',
+    send,
+    { onDiagnostic: event => diagnostics.push(event) },
+  )).rejects.toThrow('boom');
+  expect(diagnostics).toContainEqual(expect.objectContaining({
+    event: 'rpc_failed',
+    command: 'node.setup.request',
+    action: 'status',
+    request_id: 'fail-1',
+    error: 'boom',
+  }));
+});

@@ -1,8 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer, isStaticAssetWithinDir } from '../src/server.js';
+import { resolveSafeFile } from '../src/static-range.js';
 
 describe('Windows static asset boundary and 5xx diagnostic logging', () => {
   it('validates static asset paths inside dist across Windows backslashes and POSIX slashes while blocking prefix escapes', () => {
@@ -96,6 +97,37 @@ describe('Windows static asset boundary and 5xx diagnostic logging', () => {
       spy.mockRestore();
       await app.close().catch(() => {});
       rmSync(tempDist, { recursive: true, force: true });
+    }
+  });
+
+  it('matches on-disk filename casing case-insensitively in resolveSafeFile on Windows while still rejecting symlinks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nano-static-range-'));
+    try {
+      const target = join(dir, 'HeroBanner.PNG');
+      writeFileSync(target, 'png-bytes');
+
+      const exact = await resolveSafeFile(dir, ['HeroBanner.PNG']);
+      expect(exact).toBeTruthy();
+
+      if (process.platform === 'win32') {
+        const lower = await resolveSafeFile(dir, ['herobanner.png']);
+        expect(lower).toBeTruthy();
+        expect(lower!.toLowerCase()).toBe(exact!.toLowerCase());
+      }
+
+      const alias = join(dir, 'alias.png');
+      let linked = false;
+      try {
+        symlinkSync(target, alias);
+        linked = true;
+      } catch {
+        // Symlink creation may require Developer Mode / elevation on restricted Windows hosts.
+      }
+      if (linked) {
+        expect(await resolveSafeFile(dir, ['alias.png'])).toBeNull();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

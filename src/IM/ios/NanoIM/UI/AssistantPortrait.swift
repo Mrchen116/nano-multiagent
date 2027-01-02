@@ -76,7 +76,7 @@ struct PortraitPicker: View {
                         .overlay(alignment: .bottomTrailing) {
                             if index == variant {
                                 Image(systemName: "checkmark.circle.fill").font(.caption.bold())
-                                    .foregroundStyle(.white, NanoTheme.accent).padding(2)
+                                    .foregroundStyle(NanoTheme.accentForeground, NanoTheme.accent).padding(2)
                             }
                         }
                         .contentShape(Rectangle())

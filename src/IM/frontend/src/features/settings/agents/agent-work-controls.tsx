@@ -1,3 +1,4 @@
+import { presentPermissionRequest } from "@nano/product-contracts/permission-presentation";
 import { workHttp, type WorkStopTarget } from "@nano/product-contracts/im-work-http";
 import { AlertCircle, CheckCircle2, Clock, LoaderCircle, ShieldAlert, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -5,6 +6,7 @@ import { createPortal } from "react-dom";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
+import { useAuthStore } from "../../auth/auth-store";
 import type { Conversation, PermissionRequest } from "../../chat/chat-types";
 import { workRequest, WorkRequestError } from "./agent-work-api";
 
@@ -18,10 +20,86 @@ export type WorkStopFeedbackState =
   | "forbidden";
 
 interface FrozenStopTargetSnapshot {
+  agentId: string;
   operationId: string;
   stopTarget?: WorkStopTarget;
   sessionId?: string;
   turnId?: string;
+}
+
+interface WorkStopReceiptEntry {
+  stopState: WorkStopFeedbackState;
+  pendingStopOp: FrozenStopTargetSnapshot | null;
+  latestSeq: number;
+  clearTimer: number | null;
+  observedTerminal: boolean;
+}
+
+type WorkStopListener = (settled: boolean) => void;
+
+const workStopReceipts = new Map<string, WorkStopReceiptEntry>();
+const workStopListeners = new Map<string, Set<WorkStopListener>>();
+let nextWorkStopSeq = 0;
+
+function isTerminalStopState(state: WorkStopFeedbackState): boolean {
+  return state === "stopped" || state === "ended" || state === "stale" || state === "forbidden";
+}
+
+function workStopScopeKey(userId: string | null | undefined, agentId: string): string {
+  return `${userId ?? ""}::${agentId}`;
+}
+
+function notifyWorkStopListeners(key: string, settled: boolean): void {
+  const listeners = workStopListeners.get(key);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    listener(settled);
+  }
+}
+
+function subscribeWorkStopScope(key: string, listener: WorkStopListener): () => void {
+  let listeners = workStopListeners.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    workStopListeners.set(key, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = workStopListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      workStopListeners.delete(key);
+    }
+  };
+}
+
+function deleteWorkStopEntry(key: string): void {
+  const existing = workStopReceipts.get(key);
+  if (existing?.clearTimer != null) {
+    window.clearTimeout(existing.clearTimer);
+  }
+  workStopReceipts.delete(key);
+}
+
+function scheduleTerminalClear(key: string, expectedSeq: number): number {
+  return window.setTimeout(() => {
+    const current = workStopReceipts.get(key);
+    if (!current || current.latestSeq !== expectedSeq) return;
+    workStopReceipts.delete(key);
+    notifyWorkStopListeners(key, false);
+  }, 6000);
+}
+
+/** Clear cached per-agent stop receipts (for test isolation or session reset). */
+export function resetWorkStopReceipts(): void {
+  nextWorkStopSeq += 1;
+  for (const key of [...workStopReceipts.keys()]) {
+    deleteWorkStopEntry(key);
+  }
+  for (const key of [...workStopListeners.keys()]) {
+    notifyWorkStopListeners(key, false);
+  }
 }
 
 function sameStopTarget(a?: WorkStopTarget, b?: WorkStopTarget): boolean {
@@ -114,10 +192,19 @@ export function useWorkStopAction({
   onRefresh,
 }: UseWorkStopActionOptions): WorkStopActionController {
   const zh = useTranslation().i18n.language.startsWith("zh");
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  const scopeKey = workStopScopeKey(userId, agentId);
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
-  const [stopState, setStopState] = useState<WorkStopFeedbackState>("idle");
+  const [stopState, setStopState] = useState<WorkStopFeedbackState>(
+    () => workStopReceipts.get(scopeKey)?.stopState ?? "idle",
+  );
   const frozenStopTargetRef = useRef<FrozenStopTargetSnapshot | null>(null);
-  const pendingStopOpRef = useRef<FrozenStopTargetSnapshot | null>(null);
+  const activeScopeKeyRef = useRef(scopeKey);
+  const onRefreshRef = useRef(onRefresh);
+
+  useEffect(() => {
+    onRefreshRef.current = onRefresh;
+  }, [onRefresh]);
 
   useEffect(() => {
     if (!stopDialogOpen) return;
@@ -133,32 +220,48 @@ export function useWorkStopAction({
   }, [stopDialogOpen]);
 
   useEffect(() => {
+    activeScopeKeyRef.current = scopeKey;
     setStopDialogOpen(false);
     frozenStopTargetRef.current = null;
-    pendingStopOpRef.current = null;
-    setStopState("idle");
-  }, [agentId]);
-
-  useEffect(() => {
-    if (stopState !== "stopped" && stopState !== "ended" && stopState !== "stale" && stopState !== "forbidden") {
-      return;
+    const existing = workStopReceipts.get(scopeKey);
+    if (existing && isTerminalStopState(existing.stopState)) {
+      existing.observedTerminal = true;
     }
-    const timer = window.setTimeout(() => {
-      setStopState("idle");
-      pendingStopOpRef.current = null;
-    }, 6000);
-    return () => window.clearTimeout(timer);
-  }, [stopState]);
+    setStopState(existing?.stopState ?? "idle");
+
+    const unsubscribe = subscribeWorkStopScope(scopeKey, (settled) => {
+      if (activeScopeKeyRef.current !== scopeKey) return;
+      const latest = workStopReceipts.get(scopeKey);
+      setStopState(latest?.stopState ?? "idle");
+      if (settled) {
+        onRefreshRef.current();
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      const leaving = workStopReceipts.get(scopeKey);
+      // Clear already-observed terminal banners on unmount/switch while keeping
+      // in-flight ("stopping") and unconfirmed ("pending") receipts for this agent.
+      if (leaving && isTerminalStopState(leaving.stopState) && leaving.observedTerminal) {
+        const remainingListeners = workStopListeners.get(scopeKey);
+        if (!remainingListeners || remainingListeners.size === 0) {
+          deleteWorkStopEntry(scopeKey);
+        }
+      }
+    };
+  }, [scopeKey]);
 
   const openStopConfirm = useCallback(() => {
     frozenStopTargetRef.current = {
+      agentId,
       operationId: randomUuid(),
       stopTarget,
       sessionId,
       turnId,
     };
     setStopDialogOpen(true);
-  }, [stopTarget, sessionId, turnId]);
+  }, [agentId, stopTarget, sessionId, turnId]);
 
   const closeStopConfirm = useCallback(() => {
     setStopDialogOpen(false);
@@ -166,25 +269,36 @@ export function useWorkStopAction({
 
   const dispatchFrozenStopRequest = useCallback(
     async (frozen: FrozenStopTargetSnapshot) => {
-      setStopState("stopping");
+      const requestScopeKey = workStopScopeKey(userId, frozen.agentId);
+      const authRevision = useAuthStore.getState().revision;
+      const reqSeq = ++nextWorkStopSeq;
+      const previous = workStopReceipts.get(requestScopeKey);
+      if (previous?.clearTimer != null) {
+        window.clearTimeout(previous.clearTimer);
+      }
+      workStopReceipts.set(requestScopeKey, {
+        stopState: "stopping",
+        pendingStopOp: frozen,
+        latestSeq: reqSeq,
+        clearTimer: null,
+        observedTerminal: false,
+      });
+      notifyWorkStopListeners(requestScopeKey, false);
+
+      let nextStatus: WorkStopFeedbackState;
       try {
         if (frozen.stopTarget) {
           const res = await workRequest(
             workHttp.stop.request({
-              params: { agent_id: agentId },
+              params: { agent_id: frozen.agentId },
               body: { operation_id: frozen.operationId, target: frozen.stopTarget },
             }),
           );
-          if (res.status === "pending") {
-            pendingStopOpRef.current = frozen;
-          } else {
-            pendingStopOpRef.current = null;
-          }
-          setStopState(res.status);
+          nextStatus = res.status;
         } else {
           const res = await workRequest(
             workHttp.cancel.request({
-              params: { agent_id: agentId },
+              params: { agent_id: frozen.agentId },
               body: {
                 operation_id: frozen.operationId,
                 ...(frozen.sessionId ? { session_id: frozen.sessionId } : {}),
@@ -192,36 +306,47 @@ export function useWorkStopAction({
               },
             }),
           );
-          const nextStatus = res.status === "idle" ? "ended" : res.status;
-          if (nextStatus === "pending") {
-            pendingStopOpRef.current = frozen;
-          } else {
-            pendingStopOpRef.current = null;
-          }
-          setStopState(nextStatus);
+          nextStatus = res.status === "idle" ? "ended" : res.status;
         }
       } catch (err) {
         if (err instanceof WorkRequestError && (err.status === 403 || err.status === 404)) {
-          pendingStopOpRef.current = null;
-          setStopState("forbidden");
+          nextStatus = "forbidden";
         } else if (err instanceof WorkRequestError && err.status === 409) {
-          pendingStopOpRef.current = null;
-          setStopState("stale");
+          nextStatus = "stale";
         } else {
-          pendingStopOpRef.current = frozen;
-          setStopState("pending");
+          nextStatus = "pending";
         }
       }
-      onRefresh();
+
+      const current = workStopReceipts.get(requestScopeKey);
+      if (!current || current.latestSeq !== reqSeq) {
+        return;
+      }
+      const authState = useAuthStore.getState();
+      if ((authState.user?.id ?? null) !== userId || authState.revision !== authRevision) {
+        deleteWorkStopEntry(requestScopeKey);
+        return;
+      }
+
+      const hasListeners = (workStopListeners.get(requestScopeKey)?.size ?? 0) > 0;
+      const terminal = isTerminalStopState(nextStatus);
+      workStopReceipts.set(requestScopeKey, {
+        stopState: nextStatus,
+        pendingStopOp: nextStatus === "pending" ? frozen : null,
+        latestSeq: reqSeq,
+        clearTimer: terminal ? scheduleTerminalClear(requestScopeKey, reqSeq) : null,
+        observedTerminal: terminal && hasListeners,
+      });
+      notifyWorkStopListeners(requestScopeKey, true);
     },
-    [agentId, onRefresh],
+    [userId],
   );
 
   const confirmStopFromDialog = useCallback(async () => {
     const frozen = frozenStopTargetRef.current;
     frozenStopTargetRef.current = null;
     setStopDialogOpen(false);
-    if (!frozen) return;
+    if (!frozen || frozen.agentId !== agentId) return;
 
     const stillMatches = (() => {
       if (!isWorking) return false;
@@ -243,19 +368,33 @@ export function useWorkStopAction({
     })();
 
     if (!stillMatches) {
-      setStopState("ended");
+      const requestScopeKey = workStopScopeKey(userId, frozen.agentId);
+      const reqSeq = ++nextWorkStopSeq;
+      const previous = workStopReceipts.get(requestScopeKey);
+      if (previous?.clearTimer != null) {
+        window.clearTimeout(previous.clearTimer);
+      }
+      const hasListeners = (workStopListeners.get(requestScopeKey)?.size ?? 0) > 0;
+      workStopReceipts.set(requestScopeKey, {
+        stopState: "ended",
+        pendingStopOp: null,
+        latestSeq: reqSeq,
+        clearTimer: scheduleTerminalClear(requestScopeKey, reqSeq),
+        observedTerminal: hasListeners,
+      });
+      notifyWorkStopListeners(requestScopeKey, false);
       return;
     }
 
-    pendingStopOpRef.current = frozen;
     await dispatchFrozenStopRequest(frozen);
-  }, [dispatchFrozenStopRequest, isWorking, sessionId, stopTarget, turnId]);
+  }, [agentId, dispatchFrozenStopRequest, isWorking, sessionId, stopTarget, turnId, userId]);
 
   const checkPendingStopResult = useCallback(async () => {
-    const pending = pendingStopOpRef.current;
-    if (!pending) return;
+    const current = workStopReceipts.get(scopeKey);
+    const pending = current?.pendingStopOp;
+    if (!pending || pending.agentId !== agentId || current?.stopState === "stopping") return;
     await dispatchFrozenStopRequest(pending);
-  }, [dispatchFrozenStopRequest]);
+  }, [agentId, dispatchFrozenStopRequest, scopeKey]);
 
   const stopBannerText =
     stopState === "stopping"
@@ -426,23 +565,6 @@ export function WorkOwnerStopControl({
   );
 }
 
-function summarizePermissionAction(request: PermissionRequest): string {
-  const question = typeof request.question === "string" ? request.question.trim() : "";
-  const input =
-    request.tool_input && typeof request.tool_input === "object"
-      ? (request.tool_input as Record<string, unknown>)
-      : null;
-  if (input) {
-    const desc = typeof input.description === "string" ? input.description.trim() : "";
-    if (desc) return desc;
-    const cmd = typeof input.command === "string" ? input.command.trim() : "";
-    if (cmd) return cmd;
-    const path = typeof input.path === "string" ? input.path.trim() : "";
-    if (path) return path;
-  }
-  return question;
-}
-
 /** Compact read-only approval status bar for Full Work, replacing disabled PermissionCard controls. */
 export function WorkPermissionNotice({
   request,
@@ -462,9 +584,11 @@ export function WorkPermissionNotice({
   selfUserId?: string | null;
 }) {
   const zh = useTranslation().i18n.language.startsWith("zh");
+  const locale = zh ? "zh" : "en";
   const inRouter = useInRouterContext();
-  const toolName = request.tool_name?.trim() || (zh ? "工具授权" : "Tool approval");
-  const actionSummary = summarizePermissionAction(request);
+  const presentation = presentPermissionRequest(request, locale);
+  const actionTitle = presentation.title;
+  const actionSummary = presentation.target ?? presentation.contextReason ?? "";
   const status: string = request.status ?? "pending";
   const activePending = status === "pending" && isActiveWorkPermissionTurn(online, turnStatus);
   const historicalPending = status === "pending" && !activePending;
@@ -483,38 +607,9 @@ export function WorkPermissionNotice({
       }`
     : null;
 
-  const decision = typeof request.decision === "string" ? request.decision.trim().toLowerCase() : "";
-  const isExplicitAllow =
-    status === "resolved" &&
-    (decision === "allow" ||
-      decision === "allow_once" ||
-      decision === "allow_session" ||
-      decision === "allow_always" ||
-      decision === "allowed" ||
-      decision === "allowed-once");
-  const isExplicitDeny =
-    status === "resolved" && (decision === "deny" || decision === "denied" || decision === "rejected");
-
-  const settledStatusLabel = (() => {
-    if (status === "resolved") {
-      if (isExplicitAllow) return zh ? "已允许" : "Approved";
-      if (isExplicitDeny) return zh ? "已拒绝" : "Denied";
-      if (decision === "timed_out" || decision === "timeout" || decision === "expired") {
-        return zh ? "已过期" : "Expired";
-      }
-      if (decision === "cancelled" || decision === "canceled") {
-        return zh ? "已取消" : "Cancelled";
-      }
-      if (decision === "unavailable" || decision === "invalidated") {
-        return zh ? "审批不可用" : "Unavailable";
-      }
-      return zh ? "已处理" : "Handled";
-    }
-    if (status === "expired" || status === "timeout") return zh ? "已过期" : "Expired";
-    if (status === "cancelled" || status === "canceled") return zh ? "已取消" : "Cancelled";
-    if (status === "invalidated") return zh ? "已失效" : "Invalidated";
-    return zh ? "已处理" : "Handled";
-  })();
+  const isExplicitAllow = presentation.terminalOutcome === "allow_once";
+  const isExplicitDeny = presentation.terminalOutcome === "deny";
+  const settledStatusLabel = presentation.statusLabel;
 
   const variantClass = activePending
     ? "is-active-pending"
@@ -554,9 +649,14 @@ export function WorkPermissionNotice({
                   : settledStatusLabel}
             </span>
           </span>
-          <strong className="im-work-perm-tool">{toolName}</strong>
+          <strong className="im-work-perm-tool">{actionTitle}</strong>
         </div>
         {actionSummary && <p className="im-work-perm-detail">{actionSummary}</p>}
+        {presentation.decisionReason && (
+          <p className="im-work-perm-detail">
+            {zh ? `理由：${presentation.decisionReason}` : `Reason: ${presentation.decisionReason}`}
+          </p>
+        )}
       </div>
 
       <div className="im-work-perm-trailing">

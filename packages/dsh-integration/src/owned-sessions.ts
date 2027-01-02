@@ -207,11 +207,11 @@ export class OwnedSessions {
       : toAgentOptions(configuredRoute);
     this.bindings.set(sessionId, {...binding, sessionId});
     this.owners.set(sessionId, binding.agentId);
-    const task = this.ctx.agents.create({sessionId, seed, inheritedEventCount: SessionLogOffset(boundary + 1),
-      meta: {cwd: binding.cwd, isSeeded: true, agentPreset: preset},
+    const task = this.ctx.sessionData.create(sessionId, {cwd: binding.cwd, isSeeded: true, agentPreset: preset},
+      {seed, inheritedEventCount: SessionLogOffset(boundary + 1)}).then(data => this.ctx.agents.createFromData(data, {
       ...(agentOptions ? {agentOptions} : {}),
       setup: async ctx => { await this.ctx.agentPresets.mount(ctx, preset); this.assertEnabled(binding.agentId); return {commit: () => this.assertEnabled(binding.agentId)}; },
-    }).then(handle => { this.handles.set(sessionId, handle); return handle.agent; });
+    })).then(handle => { this.handles.set(sessionId, handle); return handle.agent; });
     this.pending.set(sessionId, task);
     try { await task; return {sessionId}; }
     finally {

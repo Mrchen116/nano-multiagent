@@ -68,6 +68,23 @@ final class ChatConversationSync {
         inspectedConversation = value
     }
 
+    func isHiddenMemoryOnly(_ id: String) -> Bool {
+        !conversations.contains(where: { $0.id == id })
+            && inspectedConversation?.id == id
+            && inspectedConversation?.is_hidden == true
+    }
+
+    func setInspectedHidden(_ hidden: Bool, for id: String) {
+        guard inspectedConversation?.id == id else { return }
+        inspectedConversation?.is_hidden = hidden
+        if hidden {
+            inspectedConversation?.is_pinned = false
+            inspectedConversation?.unread_count = 0
+            inspectedConversation?.main_unread_count = 0
+            inspectedConversation?.unread_thread_count = 0
+        }
+    }
+
     func remove(_ id: String) {
         conversations.removeAll { $0.id == id }
         if inspectedConversation?.id == id { inspectedConversation = nil }
@@ -111,7 +128,7 @@ final class ChatConversationSync {
 
 @MainActor
 protocol ChatConversationSession: ChatReadSession {
-    var selectedID: String? { get }
+    var selectedID: String? { get set }
     var banner: ChatBanner? { get set }
     func loadChat(_ id: String, older: Bool) async
     func loadLocalTimeline(_ id: String) async
@@ -249,6 +266,36 @@ struct ChatConversationUpdates {
         inbox.listPhase = values.isEmpty ? .empty : .loaded
     }
 
+    /// Hide a conversation from the user's personal list via `/hide` and converge local state immediately.
+    func hideConversation(_ id: String) async throws {
+        try await client.hideConversation(id)
+        await applyHidden(id)
+    }
+
+    /// Converge local list, drafts, caches, and active selection after `/hide` or `conversation.hidden`.
+    func applyHidden(_ id: String) async {
+        inbox.conversations.removeAll { $0.id == id }
+        if inbox.inspectedConversation?.id == id {
+            inbox.setInspectedHidden(true, for: id)
+        }
+        session.clearReadOnlyDrafts(for: id)
+        threadCache.evictThreadCache(conversationID: id)
+        if session.banner?.conversationID == id {
+            session.banner = nil
+        }
+        if session.selectedID == id {
+            session.selectedID = nil
+        }
+        if let request = try? await session.readRequest(),
+           let repository = request.repository,
+           let context = request.context {
+            try? await repository.hideConversation(id, write: context)
+        }
+        if inbox.conversations.isEmpty && outbox.pendingCount == 0 && inbox.listPhase == .loaded {
+            inbox.listPhase = .empty
+        }
+    }
+
     /// Applies an explicit user preference; reads do not consume a failed business operation.
     func updateConversationPreference(_ id: String, key: String, value: Bool) async {
         let operation = ChatConversationSync.PreferenceOperation(id: id, key: key, value: value)
@@ -328,6 +375,21 @@ struct ChatConversationUpdates {
         do {
             let loaded: Conversation = try await client.get("/im/v1/conversations/\(id.pathComponent)")
             guard await session.isCurrent(request) else { return false }
+            if loaded.is_hidden == true {
+                if let repository = request.repository, let context = request.context {
+                    try? await repository.clearRevocationTombstone(id, write: context)
+                }
+                guard await session.isCurrent(request) else { return false }
+                let value = inbox.normalizingDeletedActors([loaded])[0]
+                session.observeExecutionCleanup(value.id, revision: value.execution_cleanup_revision ?? 0)
+                inbox.inspectedConversation = value
+                access.allow(id)
+                if value.can_write == false || value.dissolved_at != nil {
+                    session.clearReadOnlyDrafts(for: value.id)
+                }
+                session.readSucceeded(.detail(id), request: request); session.readSucceeded(.access(id), request: request)
+                return true
+            }
             let value = try await persistConversation(loaded, request: request)
             guard await session.isCurrent(request) else { return false }
             inbox.inspectedConversation = value; access.allow(id)

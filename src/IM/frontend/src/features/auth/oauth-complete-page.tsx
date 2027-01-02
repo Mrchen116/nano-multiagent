@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { isDesktopClient } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
@@ -19,31 +19,37 @@ interface PendingExchange {
 
 // Survives <AccountAvatarDirectory key={user?.id}> remounting <RouterProvider> when setSession updates user.id.
 let pendingExchange: PendingExchange | null = null;
+const consumedCodes = new Set<string>();
 
 function beginExchangeOnce(code: string, returnTo: string): PendingExchange {
   if (pendingExchange && pendingExchange.code === code) {
     return pendingExchange;
   }
+  consumedCodes.add(code);
   const entry: PendingExchange = {
     code,
     returnTo,
     promise: completeOAuthExchange(code),
   };
+  // Prevent transient unhandledrejection if exchange rejects before the post-strip effect attaches.
+  void entry.promise.catch(() => {});
   pendingExchange = entry;
   return entry;
 }
 
 export function resetPendingOAuthExchangeForTest() {
   pendingExchange = null;
+  consumedCodes.clear();
 }
 
 export function OAuthCompletePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
     let active = true;
-    const hash = window.location.hash.replace(/^#/, "");
+    const hash = (location.hash || window.location.hash).replace(/^#/, "");
     const params = new URLSearchParams(hash);
     const error = params.get("error");
     const code = params.get("code");
@@ -64,9 +70,19 @@ export function OAuthCompletePage() {
 
     let current: PendingExchange | null = null;
     if (code) {
-      // Strip the one-time code from the URL immediately so remounts or reloads cannot replay it.
+      if (pendingExchange?.code === code) {
+        current = pendingExchange;
+      } else if (!consumedCodes.has(code)) {
+        current = beginExchangeOnce(code, returnTo);
+      }
+      // Clear both browser history and React Router location.hash so remounts never replay the one-time code.
       window.history.replaceState(null, "", window.location.pathname);
-      current = beginExchangeOnce(code, returnTo);
+      if (location.hash) {
+        navigate(location.pathname, { replace: true });
+        return () => {
+          active = false;
+        };
+      }
     } else if (pendingExchange) {
       current = pendingExchange;
     }
@@ -110,7 +126,7 @@ export function OAuthCompletePage() {
     return () => {
       active = false;
     };
-  }, [navigate]);
+  }, [location.hash, location.pathname, navigate]);
 
   return (
     <AuthPageFrame intent="login" title={t("auth.login.title")} subtitle={t("auth.login.subtitle")} footer={null}>

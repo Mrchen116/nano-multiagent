@@ -102,6 +102,9 @@ pub fn update_display_preferences(
         None => None,
     };
 
+    // Serialize persist + host_config commit + ui_bridge apply so concurrent HTTP
+    // and native menu updates cannot apply display zoom out of commit order.
+    let _prefs_guard = state.display_prefs_lock.lock().unwrap();
     let (next_zoom, persisted_locale, apply_zoom) = {
         let mut cfg = state.host_config.write().unwrap();
         let current = clamp_display_zoom(cfg.display_zoom_percent);
@@ -437,5 +440,135 @@ mod tests {
         assert_eq!(cfg.display_locale, None);
         assert_eq!(*ui.display_zoom_percent.lock().unwrap(), None);
         assert_eq!(*ui.locale.lock().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn concurrent_display_zoom_updates_serialize_config_and_ui_bridge_apply() {
+        use crate::config::{DesktopCliOptions, DesktopPaths};
+        use crate::host_server::start_host_server;
+        use crate::notifications::{DesktopUiBridge, WindowAttentionState};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::Duration;
+
+        struct RecordingZoomBridge {
+            applied: Mutex<Vec<u16>>,
+            host_state: Mutex<Option<Arc<HostSharedState>>>,
+            first_apply_entered: (Mutex<bool>, Condvar),
+            release_first_apply: (Mutex<bool>, Condvar),
+        }
+
+        impl RecordingZoomBridge {
+            fn new() -> Self {
+                Self {
+                    applied: Mutex::new(Vec::new()),
+                    host_state: Mutex::new(None),
+                    first_apply_entered: (Mutex::new(false), Condvar::new()),
+                    release_first_apply: (Mutex::new(false), Condvar::new()),
+                }
+            }
+        }
+
+        impl DesktopUiBridge for RecordingZoomBridge {
+            fn window_attention(&self) -> WindowAttentionState {
+                WindowAttentionState::default()
+            }
+
+            fn update_current_route(&self, _route: &str) -> Option<String> {
+                None
+            }
+
+            fn update_unread_badge(&self, _total_unread: u64) {}
+            fn activate_route(&self, _target_route: &str) {}
+            fn reload_webview(&self, _target_route: Option<&str>) {}
+
+            fn apply_display_zoom(&self, zoom_percent: u16) {
+                let is_first = {
+                    let mut entered = self.first_apply_entered.0.lock().unwrap();
+                    if !*entered {
+                        *entered = true;
+                        self.first_apply_entered.1.notify_all();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if is_first {
+                    let (lock, cvar) = &self.release_first_apply;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        let (next, _) = cvar
+                            .wait_timeout(released, Duration::from_secs(2))
+                            .unwrap();
+                        released = next;
+                        if !*released {
+                            break;
+                        }
+                    }
+                }
+                // Reading host_config while applying must not deadlock and must match
+                // the exact zoom value being applied.
+                if let Some(state) = self.host_state.lock().unwrap().as_ref() {
+                    let committed = state.host_config.read().unwrap().display_zoom_percent;
+                    assert_eq!(committed, zoom_percent);
+                }
+                self.applied.lock().unwrap().push(zoom_percent);
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let bridge = Arc::new(RecordingZoomBridge::new());
+        let host = start_host_server(
+            paths.clone(),
+            Some("https://im.example.com"),
+            None,
+            bridge.clone(),
+        )
+        .await
+        .unwrap();
+        *bridge.host_state.lock().unwrap() = Some(host.state.clone());
+
+        let state_a = host.state.clone();
+        let thread_a = std::thread::spawn(move || {
+            update_display_preferences(&state_a, Some(110), None, None).unwrap()
+        });
+
+        // Wait until request A has committed 110 and entered ui_bridge.apply_display_zoom.
+        {
+            let (lock, cvar) = &bridge.first_apply_entered;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cvar.wait(entered).unwrap();
+            }
+        }
+
+        // Launch request B (125%) while request A is still inside apply_display_zoom.
+        let state_b = host.state.clone();
+        let thread_b = std::thread::spawn(move || {
+            update_display_preferences(&state_b, Some(125), None, None).unwrap()
+        });
+
+        // Give thread B a brief window to contend on display_prefs_lock, then release A.
+        std::thread::sleep(Duration::from_millis(40));
+        {
+            let (lock, cvar) = &bridge.release_first_apply;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+
+        assert_eq!(thread_a.join().unwrap().0, 110);
+        assert_eq!(thread_b.join().unwrap().0, 125);
+
+        let applied = bridge.applied.lock().unwrap().clone();
+        assert_eq!(applied, vec![110, 125]);
+        assert_eq!(host.state.host_config.read().unwrap().display_zoom_percent, 125);
+        let persisted: PersistedHostConfig =
+            serde_json::from_str(&std::fs::read_to_string(paths.host_config_path()).unwrap())
+                .unwrap();
+        assert_eq!(persisted.display_zoom_percent, 125);
     }
 }

@@ -40,10 +40,16 @@ it('sends the Web settings and channel operations to the IM listener and rejects
     db.prepare('INSERT INTO agent_profiles(agent_id,node_id,owner_id,display_name,created_at,updated_at) VALUES(?,?,?,?,?,?)')
       .run(agent,node,owner.user.owner_id,'Operations agent','today','today');
     const origin = await app.listen({host:'127.0.0.1',port:0});
+    vi.stubGlobal('window',{location:{origin}});
     vi.stubGlobal('document',{getElementById:() => null});
     const realFetch = globalThis.fetch;
     vi.stubGlobal('fetch',async (url:string, init:RequestInit) => {
       const response = await realFetch(new URL(url,origin),init);
+      // Exercise a pre-upgrade IM response so the legacy listener remains covered.
+      if (url.endsWith('/im/v1/auth/config')) {
+        const {node_secret_policy: _policy,...legacy} = await response.json();
+        return Response.json(legacy);
+      }
       if (!corruptProfile || !response.ok || !url.includes('/config?')) return response;
       // Corrupt the reply after the provider's serializer so the independent Web decoder receives it.
       const profile = await response.json();
@@ -56,7 +62,7 @@ it('sends the Web settings and channel operations to the IM listener and rejects
     expect(await getAgentDetailState(agent,undefined,true)).toMatchObject({ready:false,liveCapabilities:false});
     expect(await getAgentSettingsSection(agent,'plugins')).toMatchObject({source:'unavailable',data:null});
     expect(await listAgentChannels(agent)).toEqual([]);
-    await expect(setupWeChatChannel(agent,{action:'start'})).rejects.toMatchObject({status:409,code:'agent_node_offline'});
+    await expect(setupWeChatChannel(agent,{action:'start'},{nodeId:node})).rejects.toMatchObject({status:409,code:'agent_node_offline'});
     expect(frames[0]).toMatchObject({url:'/im/v1/agents/sales%2Falpha/config?source=mirror',method:'GET',bytes:[]});
     expect(frames.at(-1)).toMatchObject({url:'/im/v1/agents/sales%2Falpha/channels/wechat/setup',method:'POST',media:'application/json'});
     expect(JSON.parse(Buffer.concat(frames.at(-1)!.bytes).toString('utf8'))).toEqual({action:'start'});

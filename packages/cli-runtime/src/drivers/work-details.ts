@@ -104,7 +104,7 @@ export class WorkerTurnDetails {
     name: string | undefined,
     output: unknown,
     failed: boolean,
-    options: { duration?: number; reason?: string; args?: unknown } = {},
+    options: { duration?: number; reason?: string; args?: unknown; synthetic?: boolean; exitCode?: number } = {},
   ) {
     name = this.openTools.get(id) ?? name;
     if (!name) return;
@@ -118,6 +118,8 @@ export class WorkerTurnDetails {
         tool_name: name,
         is_error: failed,
         reason_code: options.reason,
+        handoff_terminal: options.synthetic ? 'synthetic' : 'result',
+        ...(Number.isSafeInteger(options.exitCode) ? { exit_code: options.exitCode } : {}),
         duration_ms: options.duration,
         arguments: privateResult ? undefined : options.args,
         presentation: privateResult ? undefined : { ...(summary && { summary }), detail: { content: output } },
@@ -127,7 +129,7 @@ export class WorkerTurnDetails {
 
   end(state: string, total: number | WorkUsage | null, error?: string) {
     if (state !== 'completed') {
-      for (const [id, name] of this.openTools) this.toolEnd(id, name, error, true, { reason: state });
+      for (const [id, name] of this.openTools) this.toolEnd(id, name, error, true, { reason: state, synthetic: true });
     }
     let usage: WorkUsage | undefined;
     if (typeof total === 'number') {
@@ -200,8 +202,16 @@ function extractCodexReasoning(item: CodexItem): string {
 /** Read v2 item variants. A terminal snapshot may contain items already delivered live. */
 export function codexItem(details: WorkerTurnDetails, item: CodexItem, completed: boolean) {
   const { id, type } = item;
-  if (type === 'agentMessage' || type === 'plan') {
-    if (completed && item.text) details.message(id, 'assistant', item.text);
+  if (type === 'plan') {
+    // Plans are activities, not replies. Never let them suppress a subsequent final answer.
+    if (completed && item.text) {
+      details.toolStart(id, 'plan', {});
+      details.toolEnd(id, 'plan', item.text, false);
+    }
+    return;
+  }
+  if (type === 'agentMessage') {
+    if (completed && item.text) details.message(item.phase === 'commentary' ? 'commentary:' + id : id, 'assistant', item.text);
     return;
   }
   if (type === 'reasoning') {
@@ -261,6 +271,7 @@ export function codexItem(details: WorkerTurnDetails, item: CodexItem, completed
     (typeof item.exitCode === 'number' && item.exitCode !== 0);
   details.toolEnd(id, name, output, failed, {
     duration: item.durationMs ?? undefined,
+    exitCode: type === 'commandExecution' ? item.exitCode : undefined,
     reason: item.status === 'declined' ? 'denied' : undefined,
     // File changes and the selected search action can be filled in during execution.
     args: type === 'fileChange' || type === 'webSearch' ? input : undefined,

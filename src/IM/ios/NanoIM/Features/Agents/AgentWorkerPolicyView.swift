@@ -39,23 +39,16 @@ struct AgentWorkerPolicySection: View {
     var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
-    private var nodeEnabledRuntimes: [String] {
-        let raw = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
-        let base = raw.isEmpty ? ["dsh"] : raw
-        if draft.main_runtime == "dsh" { return base }
-        var external = base.filter { $0 != "dsh" }
-        if !external.contains(draft.main_runtime) { external.append(draft.main_runtime) }
-        return external
-    }
-
-    private var effectiveAllowed: [String] {
-        draft.worker_policy?.allowed_runtimes ?? nodeEnabledRuntimes
-    }
-
-    private var effectiveDefault: String {
-        if let explicit = draft.worker_policy?.default_runtime { return explicit }
-        if draft.main_runtime != "dsh" && nodeEnabledRuntimes.contains(draft.main_runtime) { return draft.main_runtime }
-        return WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+    private var summary: String {
+        let catalog = capabilities?.worker_runtimes
+        guard let policy = draft.effectiveWorkerPolicy(catalog: catalog) else {
+            return catalog == nil
+                ? L("节点尚未上报后台引擎", "Background engines not reported by node")
+                : L("没有兼容的后台引擎", "No compatible background engines")
+        }
+        let count = policy.allowed_runtimes.count
+        return L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(policy.default_runtime, catalog: catalog)
+            + " · " + L("已选择 \(count) 个引擎", "\(count) selected")
     }
 
     private var revokedRuntimes: [String] {
@@ -76,8 +69,6 @@ struct AgentWorkerPolicySection: View {
 
     @ViewBuilder
     private var rowContent: some View {
-        let subtitle = L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(effectiveDefault, catalog: capabilities?.worker_runtimes)
-            + " · " + L("已开放 \(effectiveAllowed.count) 个引擎", "\(effectiveAllowed.count) enabled")
         NavigationLink {
             AgentWorkerPolicyDetailView(
                 draft: $draft,
@@ -103,9 +94,9 @@ struct AgentWorkerPolicySection: View {
                 title: embeddedInCard
                     ? L("后台执行引擎与模型", "Background engines & models")
                     : (draft.worker_policy == nil ? L("跟随节点默认", "Inheriting node defaults") : L("已自定义", "Customized")),
-                subtitle: subtitle,
+                subtitle: summary,
                 detail: !revokedRuntimes.isEmpty
-                    ? L("\(revokedRuntimes.count) 项已停用", "\(revokedRuntimes.count) disabled")
+                    ? L("\(revokedRuntimes.count) 项已失效", "\(revokedRuntimes.count) unavailable")
                     : (draft.worker_policy == nil ? L("跟随节点", "Node default") : L("已自定义", "Custom")),
                 detailColor: !revokedRuntimes.isEmpty ? .orange : (draft.worker_policy == nil ? NanoTheme.muted : NanoTheme.accent),
                 symbol: "cpu",
@@ -158,41 +149,26 @@ struct AgentWorkerPolicyDetailView: View {
         localCatalog ?? capabilities?.worker_runtimes ?? []
     }
 
-    private var nodeEnabledRuntimes: [String] {
-        let raw = catalog.filter(\.enabled).map(\.runtime)
-        let base = raw.isEmpty ? ["dsh"] : raw
-        if draft.main_runtime == "dsh" { return base }
-        var external = base.filter { $0 != "dsh" }
-        if !external.contains(draft.main_runtime) { external.append(draft.main_runtime) }
-        return external
+    private var currentCapabilities: AgentCapabilities? {
+        var current = capabilities
+        if let localCatalog { current?.worker_runtimes = localCatalog }
+        return current
     }
 
     private var visibleRuntimes: [String] {
-        let allowed = draft.worker_policy?.allowed_runtimes ?? []
-        return WorkerRuntimeOrder.ordered((nodeEnabledRuntimes + allowed).filter { draft.main_runtime == "dsh" || $0 != "dsh" })
+        WorkerRuntimeOrder.ordered(draft.compatibleWorkers(catalog) + (draft.worker_policy?.allowed_runtimes ?? []))
     }
 
     private var revokedRuntimes: [String] {
-        guard let policy = draft.worker_policy else { return [] }
-        if !catalog.isEmpty {
-            var enabled = Set(catalog.filter(\.enabled).map(\.runtime))
-            if draft.main_runtime != "dsh" {
-                enabled.remove("dsh")
-                enabled.insert(draft.main_runtime)
-            }
-            return policy.allowed_runtimes.filter { !enabled.contains($0) }
-        }
-        return draft.revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevokedRuntimes)
+        draft.revokedWorkerRuntimes(capabilities: currentCapabilities, serverRevoked: serverRevokedRuntimes)
+    }
+
+    private var effectivePolicy: AgentWorkerPolicy? {
+        draft.effectiveWorkerPolicy(catalog: catalog)
     }
 
     private var effectiveAllowed: [String] {
-        draft.worker_policy?.allowed_runtimes ?? nodeEnabledRuntimes
-    }
-
-    private var effectiveDefault: String {
-        if let explicit = draft.worker_policy?.default_runtime { return explicit }
-        if draft.main_runtime != "dsh" && nodeEnabledRuntimes.contains(draft.main_runtime) { return draft.main_runtime }
-        return WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+        effectivePolicy?.allowed_runtimes ?? []
     }
 
     var body: some View {
@@ -201,7 +177,7 @@ struct AgentWorkerPolicyDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(
                         draft.worker_policy == nil
-                        ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this node; edit any item below to customize.")
+                        ? L("当前自动跟随节点开放的兼容引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits compatible engines enabled on this node; edit any item below to customize.")
                         : L("当前已锁定为下方勾选的引擎子集；可随时恢复跟随节点默认。", "Locked to the selected engines below; you can reset to node defaults anytime.")
                     )
                     .font(.caption)
@@ -224,15 +200,15 @@ struct AgentWorkerPolicyDetailView: View {
             if !revokedRuntimes.isEmpty {
                 CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L("节点已停用：\(revokedRuntimes.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: "、"))。移除后即可保存。", "Disabled on node: \(revokedRuntimes.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: ", ")). Remove before saving."))
+                        Text(L("已停用或不兼容：\(revokedRuntimes.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: "、"))。请保留至少一个兼容引擎，移除失效项或恢复跟随节点默认。", "Disabled or incompatible: \(revokedRuntimes.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: ", ")). Keep a compatible engine and remove invalid entries, or reset to node defaults."))
                             .font(.caption)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button(L("移除已停用引擎", "Remove disabled engines")) {
+                        Button(L("移除失效引擎", "Remove invalid engines")) {
                             removeRevoked()
                         }
                         .buttonStyle(.crewdenDestructive)
-                        .disabled(disabled)
+                        .disabled(disabled || revokedRuntimes.count == effectiveAllowed.count)
                     }
                 }
             }
@@ -243,7 +219,7 @@ struct AgentWorkerPolicyDetailView: View {
                     let entry = catalog.first(where: { $0.runtime == rt })
                     let isRevoked = revokedRuntimes.contains(rt)
                     let isChecked = effectiveAllowed.contains(rt)
-                    let isDefault = isChecked && effectiveDefault == rt
+                    let isDefault = isChecked && effectivePolicy?.default_runtime == rt
 
                     VStack(alignment: .leading, spacing: 6) {
                         CrewdenToggleRow(
@@ -256,7 +232,7 @@ struct AgentWorkerPolicyDetailView: View {
                                 set: { _ in toggleRuntime(rt) }
                             )
                         )
-                        .disabled(disabled)
+                        .disabled(disabled || (isChecked && effectiveAllowed.count <= 1))
 
                         if isChecked && !isRevoked {
                             HStack(spacing: 8) {
@@ -279,7 +255,7 @@ struct AgentWorkerPolicyDetailView: View {
                                         dshModels: capabilities?.models ?? [],
                                         platformDefaultModel: capabilities?.platform_default_model,
                                         draft: $draft,
-                                        nodeEnabledRuntimes: nodeEnabledRuntimes,
+                                        catalog: catalog,
                                         disabled: disabled,
                                         refreshing: refreshing,
                                         refreshError: refreshError,
@@ -316,7 +292,7 @@ struct AgentWorkerPolicyDetailView: View {
                 }
             }
 
-            if let error = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
+            if let error = draft.workerPolicyValidationError(capabilities: currentCapabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
                 CrewdenFeedbackBanner(error: error)
             }
             if let error {
@@ -381,7 +357,7 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private func statusLine(runtime: String, entry: WorkerRuntimeCatalogItem?, isRevoked: Bool) -> String {
-        if isRevoked { return L("节点已停用", "Disabled on node") }
+        if isRevoked { return L("已停用或与主引擎不兼容", "Disabled or incompatible with the main engine") }
         let isCustom = WorkerRuntimeOrder.isCustomAcp(runtime)
         let customDetail = isCustom ? (entry?.detail.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
         let available = runtime == "dsh" ? true : (entry?.available ?? false)
@@ -406,15 +382,6 @@ struct AgentWorkerPolicyDetailView: View {
         return L("暂无法列出模型（仍可使用引擎默认模型）", "Model list unavailable (engine default still works)") + effortSuffix
     }
 
-    private func ensureExplicit() -> AgentWorkerPolicy {
-        if let existing = draft.worker_policy { return existing }
-        return AgentWorkerPolicy(
-            allowed_runtimes: nodeEnabledRuntimes,
-            default_runtime: WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes),
-            runtime_models: nil
-        )
-    }
-
     private func applyNormalized(_ policy: AgentWorkerPolicy) {
         let ordered = WorkerRuntimeOrder.ordered(policy.allowed_runtimes)
         var cleanedModels: [String: WorkerRuntimeModelPolicy] = [:]
@@ -433,7 +400,7 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private func toggleRuntime(_ runtime: String) {
-        var base = ensureExplicit()
+        guard var base = effectivePolicy else { return }
         if base.allowed_runtimes.contains(runtime) {
             base.allowed_runtimes.removeAll { $0 == runtime }
         } else {
@@ -446,7 +413,7 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private func setDefaultRuntime(_ runtime: String) {
-        var base = ensureExplicit()
+        guard var base = effectivePolicy else { return }
         guard base.allowed_runtimes.contains(runtime) else { return }
         base.default_runtime = runtime
         applyNormalized(base)
@@ -456,10 +423,7 @@ struct AgentWorkerPolicyDetailView: View {
         guard var policy = draft.worker_policy else { return }
         let revokedSet = Set(revokedRuntimes)
         policy.allowed_runtimes.removeAll { revokedSet.contains($0) }
-        if policy.allowed_runtimes.isEmpty {
-            draft.worker_policy = nil
-            return
-        }
+        guard !policy.allowed_runtimes.isEmpty else { return }
         if !policy.allowed_runtimes.contains(policy.default_runtime) {
             policy.default_runtime = WorkerRuntimeOrder.defaultRuntime(for: policy.allowed_runtimes)
         }
@@ -485,7 +449,7 @@ struct AgentWorkerRuntimeModelsView: View {
     let dshModels: [AgentModelOption]
     let platformDefaultModel: String?
     @Binding var draft: AgentDraft
-    let nodeEnabledRuntimes: [String]
+    let catalog: [WorkerRuntimeCatalogItem]
     var disabled = false
     var refreshing = false
     var refreshError: String? = nil
@@ -846,11 +810,7 @@ struct AgentWorkerRuntimeModelsView: View {
     }
 
     private func updateModelPolicy(defaultModel: String?, allowedModels: [String]?, reasoningEffort: String? = nil, explicitEffort: Bool = false) {
-        var base = draft.worker_policy ?? AgentWorkerPolicy(
-            allowed_runtimes: nodeEnabledRuntimes,
-            default_runtime: WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes),
-            runtime_models: nil
-        )
+        guard var base = draft.effectiveWorkerPolicy(catalog: catalog) else { return }
         var map = base.runtime_models ?? [:]
         let trimmedDefault = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalDefault = (trimmedDefault?.isEmpty == false) ? trimmedDefault : nil

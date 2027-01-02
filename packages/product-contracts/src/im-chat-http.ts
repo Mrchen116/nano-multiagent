@@ -1,3 +1,4 @@
+import {paOperationCard} from './pa-operation.js';
 import {agentWait} from './work-progress.js';
 import { readHistoryText } from './read-history.js';
 import {contactKind, contact, humanContact, agentContact} from './im-contacts.js';
@@ -52,7 +53,7 @@ const conversation = z.object({
   main_unread_count:z.int().nonnegative().optional(),unread_thread_count:z.int().nonnegative().optional(),
   last_message_preview:string.nullable(),last_message_at:string.nullable(),last_message_sender_name:text,
   last_message_card:z.object({title:string.nullable()}).nullish(),last_message_sticker:messageStickerSchema.nullish(),last_message_system_notice:notice.nullish(),
-  visibility:visibility.optional(),is_member:bool.optional(),is_observer:bool.optional(),can_write:bool.optional(),
+  visibility:visibility.optional(),is_member:bool.optional(),is_observer:bool.optional(),is_hidden:bool.optional(),can_write:bool.optional(),
   can_join:bool.optional(),can_change_visibility:bool.optional(),write_blocked_reason:text,dissolved_at:text,
   execution_cleanup_revision:number.optional(),run_state:z.enum(['idle','running']).optional(),
   source_agent_id:text,source_node_id:text,external_source:text,external_chat_id:text,
@@ -60,6 +61,7 @@ const conversation = z.object({
 
 const reconciledHistory = z.object({
   access: z.enum(['member','visitor','observer']), dissolved_at: string.nullable(), execution_cleanup_revision: z.int(),
+  is_hidden: bool.optional(),
   items: z.array(z.object({id: string, message: readHistoryText.nullable()})),
 });
 
@@ -86,13 +88,25 @@ const tool = z.object({
   output:string.optional(),reason:string.optional(),emoji:string.optional(),approval:string.optional(),seq:number.optional(),
   detail:z.object({truncated:bool.optional(),error:z.union([string,z.object({message:string.optional()})]).nullish()}).optional(),
 });
+const permissionWorker = z.object({
+  workerId:string,
+  label:string,
+  runtime:string,
+  runtime_display_name:text,
+  runtimeDisplayName:text,
+  isMainAgent:bool.optional(),
+});
 const fullPermission = z.object({
-  request_id:string,tool_name:string.optional(),tool_input:record.optional(),question:string.optional(),
+  request_id:string,call_id:string.optional(),tool_name:string.optional(),tool_input:record.optional(),question:string.optional(),
+  action_kind:string.optional(),action_title:string.optional(),locations:z.array(string).optional(),
+  reason_code:string.optional(),request_reason:text,decision_reason:text,expires_at:number.optional(),
+  worker:permissionWorker.optional(),
   options:z.array(z.object({id:string,label:string.optional(),description:string.optional()})).optional(),
   status:z.enum(['pending','submitted','resolved','invalidated']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
   reason:text,
 });
-// The terminal summary deliberately omits the resolved card's question, options and tool input.
+// Single-thread summary history may omit resolved question/options/tool_input, while standalone
+// worker/CLI permission cards preserve full structured fields so settled audit cards render cleanly.
 const resolvedPermission = fullPermission.partial().extend({
   request_id:string,status:z.literal('resolved'),decision:text,decided_by:text,
 });
@@ -208,7 +222,7 @@ const message = z.object({
   id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
   sticker:messageStickerSchema.nullish(),
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
-  event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,quoted_text:string.optional(),attachments:z.array(attachment),sticker:messageStickerSchema.nullish()}).optional(),
+  pa_operation:paOperationCard.optional(),event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,quoted_text:string.optional(),attachments:z.array(attachment),sticker:messageStickerSchema.nullish()}).optional(),
   attachment_annotation:attachmentAnnotationRef.optional(),
   attachment_annotations:z.array(attachmentAnnotationBatchItemRef).min(1).max(50).optional(),
   thread_root_message_id:string.optional(),thread:z.object({
@@ -351,6 +365,7 @@ export const chatHttp = {
   }),none),
   updateConversation:endpoint(details,'PATCH',conversation,z.object({visibility:visibility.optional(),title:string.optional(),is_pinned:bool.optional(),is_muted:bool.optional()}),none),
   deleteConversation:endpoint(details,'DELETE',none,none,none),
+  hideConversation:{...endpoint('/im/v1/conversations/:conversation_id/hide','POST',none,empty,none), emptySuccess:true},
   joinConversation:endpoint('/im/v1/conversations/:conversation_id/join','POST',conversation,empty,none),
   addParticipants:endpoint('/im/v1/conversations/:conversation_id/participants','POST',conversation,z.object({participants:z.array(actor),confirm_project_context_share:bool.optional()}),none),
   removeParticipant:endpoint('/im/v1/conversations/:conversation_id/participants/:user_id','DELETE',none,none,none),

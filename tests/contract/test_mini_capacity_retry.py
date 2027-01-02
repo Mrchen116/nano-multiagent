@@ -113,6 +113,7 @@ def case(tmp_path, monkeypatch):
 
 
 def test_capacity_only_once_with_backoff_and_restart(case):
+    case.job.update(name="Desktop wire contracts (macos-26)", labels=["macos-26"])
     case.now -= 1
     case.poll()
     assert not case.posts
@@ -183,7 +184,9 @@ def test_refuse_stale_incomplete_or_manually_cancelled(case):
     case.poll()
     case.jobs[1]["status"] = "completed"
     case.head = "b" * 40
+    case.job.update(name="iOS test", labels=["macos-26"])
     case.poll()
+    case.job.update(name=c.DAILY, labels=["macos-15"])
     case.head = case.run["head_sha"]
     case.graphs["ci.yml"] = "unreviewed"
     case.poll()
@@ -238,3 +241,46 @@ def test_poll_lock_excludes_second_submitter(case):
         with pytest.raises(BlockingIOError):
             c.main()
     assert not case.posts
+
+
+def test_nightly_requeues_past_three_attempts_on_original_sha(case):
+    case.head = "f" * 40
+    case.jobs.append(dict(case.job, id=999, name="Windows", conclusion="cancelled"))
+    for attempt, delay in enumerate([120, 300, 900, 900, 900, 900], 1):
+        case.job["run_attempt"] = case.run["run_attempt"] = attempt
+        case.now = 1767225600 + delay - 1
+        case.poll()
+        assert len(case.posts) == attempt - 1
+        case.now += 1
+        case.poll()
+        case.poll()
+        assert len(case.posts) == attempt
+    case.run["run_attempt"] = case.job["run_attempt"] = 7
+    case.job.update(conclusion="failure", steps=[dict(name="Run Mac wire contracts")])
+    case.poll()
+    assert len(case.posts) == 6
+
+
+def test_reviewed_workflow_hashes():
+    for name, expected in c.WORKFLOWS.items():
+        assert (
+            subprocess.check_output(
+                ["git", "hash-object", ".github/workflows/" + name], text=True
+            ).strip()
+            == expected
+        )
+
+
+def test_develop_push_retries_capacity_only_at_current_head(case):
+    case.run.update(event="push")
+    case.job.update(name="Desktop wire contracts (macos-26)", labels=["macos-26"])
+    case.head = "b" * 40
+    case.poll()
+    assert not case.posts
+    case.head = case.run["head_sha"]
+    case.job["steps"] = [dict(conclusion="failure")]
+    case.poll()
+    assert not case.posts
+    case.job["steps"] = []
+    case.poll()
+    assert len(case.posts) == 1

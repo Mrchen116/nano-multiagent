@@ -1,3 +1,4 @@
+import {crewdenInput} from './pa-operation.js';
 import {nodeProgress, workStopTarget} from './work-progress.js';
 import {z} from 'zod';
 import {workerRuntimeSchema} from './worker-runtimes.js';
@@ -23,6 +24,7 @@ const deletion=agent.extend({operation_id:id});
 const personal=agent.extend({binding_id:id.optional(),epoch:number.optional()});
 
 export const personalGatewayInputs = {
+  'pa.operation': personal.extend(crewdenInput.shape),
   'pa.state':personal,
   'pa.authorization':personal,
   'pa.incidents.pending':personal,
@@ -63,14 +65,16 @@ export const personalGatewayInputs = {
   'pa.incident.receipt':personal.extend({incident_ref:id,message_id:id}),
   'pa.action.status':personal.extend({...requestKey,...conversation}),
   'pa.action.prepare':z.union([
+    personal.extend({...proposal,decision_ref:id}),
     personal.extend({...requestKey,task:z.object({action:z.enum(['create','apply','delete']),arguments:record})}),
-    personal.extend({...requestKey,...conversation,content:text}),
+    personal.extend({...requestKey,...conversation,content:text,owner_card_source:id.optional()}),
   ]),
-  'pa.action.review-result':personal.extend({...proposal,payload_digest:id,evidence_digest:id,
+  'pa.action.review-result':personal.extend({...proposal,decision_ref:id.optional(),payload_digest:id,evidence_digest:id,
     verdict:z.object({decision:z.enum(['allow','deny','needs_owner','unavailable']),reason:text.optional()})}),
-  'pa.action.commit':personal.extend({...proposal,verdict_ref:id,resolved_managed_schedules:z.record(id,id).optional(),force_wait_inspect_node_ids:z.array(id).optional()}),
+  'pa.action.commit':personal.extend({...proposal,verdict_ref:id,decision_ref:id.optional(),resolved_managed_schedules:z.record(id,id).optional(),force_wait_inspect_node_ids:z.array(id).optional()}),
   'pa.action.complete':z.discriminatedUnion('state',[personal.extend({...proposal,state:z.literal('confirmed'),provider_message_id:id}),
-    personal.extend({...proposal,state:z.literal('unknown')})]),
+    personal.extend({...proposal,state:z.literal('unknown')}),
+    personal.extend({...proposal,state:z.literal('not_sent')})]),
 };
 
 const graph=z.object({graph_id:id});
@@ -92,8 +96,10 @@ export const gatewayInputs = {
   'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
-  'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.object({
-    kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}).nullish()}),
+  'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.discriminatedUnion('kind',[
+    z.object({kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}),
+    z.object({kind:z.literal('inbound_media_rejected'),source_agent_id:id}),
+  ]).nullish()}),
   'agent.lifecycle.report':agent.extend({revision:number,observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),process_instance_id:id.nullable(),
     confirmed_at:text.nullish(),error_code:text.nullish(),error_detail:text.nullish()}),
   'agent.health.report':agent.extend({
@@ -105,7 +111,8 @@ export const gatewayInputs = {
     occurred_at:text.nullish(),
   }),
   'agent.deletion.work':deletion.extend({manifest:z.object({journal_id:id,entries:z.array(z.object({seq:number.positive(),event_id:id}))})}),
-  'agent.deletion.report':deletion.extend({state:z.enum(['deleting','failed','deleted']),error_detail:text.optional()}),
+  'agent.deletion.report':deletion.extend({state:z.enum(['deleting','failed','deleted']),purged:z.boolean().optional(),failure_stage:z.enum(['stop','plan','cleanup']).optional(),error_detail:text.optional()}),
+  'agent.deletion.orphan_incomplete':deletion.extend({revision:number,workspace:z.object({path:text,witness:text}).optional(),error_detail:text.optional()}),
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
   'task.context.sync':agent.extend({after:number.optional(),through:number.nullish(),limit:number.optional(),pending:z.array(id).optional()}),
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),

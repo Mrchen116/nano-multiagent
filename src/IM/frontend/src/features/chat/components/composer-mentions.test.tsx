@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import React, { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,15 +6,25 @@ import "../../../i18n";
 import type { MentionCandidate } from "../chat-types";
 import { ChatComposer } from "./chat-composer";
 import {
-  applyMentionSelection,
+  buildHydratedPastedContent,
+  hydrateSnapshotToDoc,
+  parseCrewdenClipboardHtml,
+  serializeDocToSnapshot,
+} from "./composer-doc";
+import type { ChatComposerHandle } from "./composer-focus-registry";
+import {
   filterMentionCandidates,
-  matchMentionTrigger,
-  reconcileDraftMentions,
   resolveMentionSpans,
   trimDraftWithMentions,
-  tryAtomicMentionBackspace,
   type DraftMention,
 } from "./composer-mentions";
+import {
+  insertComposerText,
+  readComposerSnapshot,
+  requireComposerEditor,
+  setComposerCaretOffset,
+  setComposerText,
+} from "./composer-test-helpers";
 import { reconstructWireContent } from "./mention-parser";
 
 const CANDIDATES: MentionCandidate[] = [
@@ -24,6 +34,7 @@ const CANDIDATES: MentionCandidate[] = [
   { user_id: "u-dup-1", display_name: "Planner", username: "planner_a", subtitle: "@planner_a", initials: "PL", status: "online" },
   { user_id: "u-dup-2", display_name: "Planner", username: "planner_b", subtitle: "@planner_b", initials: "PL", status: "online" },
   { user_id: "u-xm", display_name: "张小明", username: "xiaoming", subtitle: "@xiaoming", initials: "张小", status: "online" },
+  { user_id: "u-zen", agent_id: "nano-manager", display_name: "禅", subtitle: "由我管理", initials: "禅", status: "online" },
 ];
 
 function ComposerHarness({
@@ -43,7 +54,7 @@ function ComposerHarness({
   scopeKey?: string;
   onSubmitSpy?: (wire: string, draft: string, mentions: DraftMention[]) => void;
 }) {
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<ChatComposerHandle | null>(null);
   const [draft, setDraft] = useState(initialDraft);
   const [draftMentions, setDraftMentions] = useState<DraftMention[]>(initialMentions);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -82,68 +93,12 @@ function ComposerHarness({
   );
 }
 
-describe("composer-mentions pure logic (bugfix-987)", () => {
-  it("matches caret-relative half-width @ and full-width ＠ while blocking email prefixes", () => {
-    expect(matchMentionTrigger("@帮我看看", 1, 1)).toEqual({ start: 0, end: 1, query: "" });
-    expect(matchMentionTrigger("帮我@看看", 3, 3)).toEqual({ start: 2, end: 3, query: "" });
-    expect(matchMentionTrigger("麻烦看一下＠小", 7, 7)).toEqual({ start: 5, end: 7, query: "小" });
-    expect(matchMentionTrigger("辛苦，@", 4, 4)).toEqual({ start: 3, end: 4, query: "" });
-    expect(matchMentionTrigger("👋@", 3, 3)).toEqual({ start: 2, end: 3, query: "" });
-    expect(matchMentionTrigger("alice@", 6, 6)).toBeNull();
-    expect(matchMentionTrigger("first.last@e", 12, 12)).toBeNull();
-    expect(matchMentionTrigger("dev_1@", 6, 6)).toBeNull();
-    expect(matchMentionTrigger("@Al", 0, 3)).toBeNull();
-  });
-
-  it("does not re-trigger picker when caret sits inside or at the end of a bound mention (including names containing @)", () => {
-    const bound: DraftMention[] = [{ label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 }];
-    expect(matchMentionTrigger("@Alice ", 6, 6, bound)).toBeNull();
-    expect(matchMentionTrigger("@Alice ", 3, 3, bound)).toBeNull();
-
-    const withAtInName: DraftMention[] = [{ label: "@张@李", type: "user", target_id: "u-at", start: 0, end: 4 }];
-    expect(matchMentionTrigger("@张@李 ", 4, 4, withAtInName)).toBeNull();
-    expect(matchMentionTrigger("@张@李 ", 3, 3, withAtInName)).toBeNull();
-  });
-
-  it("preserves existing mention span when inserting '@' or pasting '@Bob ' directly before it (F1)", () => {
-    const al: DraftMention[] = [{ label: "@Al", type: "user", target_id: "u-al", start: 0, end: 3 }];
-    expect(reconcileDraftMentions("@Al ", "@@Al ", al, 1)).toEqual([
-      { label: "@Al", type: "user", target_id: "u-al", start: 1, end: 4 },
-    ]);
-
-    const midAl: DraftMention[] = [{ label: "@Al", type: "user", target_id: "u-al", start: 3, end: 6 }];
-    expect(reconcileDraftMentions("看看 @Al ", "看看 @@Al ", midAl, 4)).toEqual([
-      { label: "@Al", type: "user", target_id: "u-al", start: 4, end: 7 },
-    ]);
-
-    const alice: DraftMention[] = [{ label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 }];
-    expect(reconcileDraftMentions("@Alice ", "@Bob @Alice ", alice, 5)).toEqual([
-      { label: "@Alice", type: "user", target_id: "u-alice", start: 5, end: 11 },
-    ]);
-  });
-
-  it("preserves trailing text, avoids double spaces, and shifts later spans on mid-sentence insert", () => {
-    const existing: DraftMention[] = [{ label: "@Al", type: "user", target_id: "u-al", start: 5, end: 8 }];
-    const trigger = matchMentionTrigger("@ 看看 @Al", 1, 1, existing)!;
-    const next = applyMentionSelection("@ 看看 @Al", existing, trigger, CANDIDATES[1]!);
-    expect(next.draft).toBe("@Alice 看看 @Al");
-    expect(next.cursor).toBe(7);
-    expect(next.mentions).toEqual([
-      { label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 },
-      { label: "@Al", type: "user", target_id: "u-al", start: 10, end: 13 },
-    ]);
-    expect(reconstructWireContent(next.draft, next.mentions)).toBe(
-      '<mention type="user" target_id="u-alice"/> 看看 <mention type="user" target_id="u-al"/>',
-    );
-  });
-
-  it("prevents prefix-eating, out-of-order duplicate swap, and boundary corruption", () => {
-    // Legacy offset-less mention `@Al` must not consume `@Alice`
+describe("composer-mentions & composer-doc pure logic (refactor-1246)", () => {
+  it("prevents prefix-eating and out-of-order duplicate swap on wire reconstruction", () => {
     const legacy: DraftMention[] = [{ label: "@Al", type: "user", target_id: "u-al" }];
     expect(resolveMentionSpans("@Alice 你好", legacy)).toEqual([]);
     expect(reconstructWireContent("@Alice 你好", legacy)).toBe("@Alice 你好");
 
-    // Duplicate display names inserted out of order retain exact targets
     const outOfOrder: DraftMention[] = [
       { label: "@Planner", type: "user", target_id: "u-dup-1", start: 11, end: 19 },
       { label: "@Planner", type: "user", target_id: "u-dup-2", start: 0, end: 8 },
@@ -151,25 +106,12 @@ describe("composer-mentions pure logic (bugfix-987)", () => {
     expect(reconstructWireContent("@Planner 和 @Planner", outOfOrder)).toBe(
       '<mention type="user" target_id="u-dup-2"/> 和 <mention type="user" target_id="u-dup-1"/>',
     );
-
-    // Adjacent email prefix or ASCII suffix invalidates bound mention immediately
-    const bound: DraftMention[] = [{ label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 }];
-    expect(reconcileDraftMentions("@Alice", "foo@Alice", bound, 3)).toEqual([]);
-    expect(reconcileDraftMentions("@Alice", "@Alices", bound, 7)).toEqual([]);
-    expect(reconcileDraftMentions("@Alice", "你好@Alice", bound, 2)).toEqual([
-      { label: "@Alice", type: "user", target_id: "u-alice", start: 2, end: 8 },
-    ]);
-    expect(reconcileDraftMentions("@Alice", "@Alice，", bound, 7)).toEqual(bound);
   });
 
-  it("supports atomic backspace at span.end and leading-whitespace trim offset shift", () => {
+  it("trims leading/trailing whitespace while shifting mention offsets accurately", () => {
     const mentions: DraftMention[] = [
       { label: "@Personal Assistant", type: "user", target_id: "u-pa", start: 2, end: 21 },
     ];
-    expect(tryAtomicMentionBackspace("  @Personal Assistant hi", mentions, 22, 22)).toBeNull();
-    const removed = tryAtomicMentionBackspace("  @Personal Assistant hi", mentions, 21, 21);
-    expect(removed).toEqual({ draft: "   hi", mentions: [], cursor: 2 });
-
     const trimmed = trimDraftWithMentions("  @Personal Assistant hi  ", mentions);
     expect(trimmed.draft).toBe("@Personal Assistant hi");
     expect(trimmed.mentions).toEqual([
@@ -182,24 +124,106 @@ describe("composer-mentions pure logic (bugfix-987)", () => {
     expect(filterMentionCandidates(CANDIDATES, "xiaoming").map((c) => c.user_id)).toEqual(["u-xm"]);
     expect(filterMentionCandidates(CANDIDATES, "pa_main").map((c) => c.user_id)).toEqual(["u-pa"]);
   });
+
+  it("hydrates legacy offset-less mentions and multiline paragraphs cleanly", () => {
+    const doc = hydrateSnapshotToDoc({
+      draft: "第一行\n\n@禅 看下",
+      draftMentions: [{ label: "@禅", type: "user", target_id: "u-zen" }],
+    });
+    expect(doc.content).toHaveLength(3);
+    expect(doc.content?.[2]?.content?.[0]).toEqual({
+      type: "mention",
+      attrs: { targetId: "u-zen", label: "@禅", mentionType: "user" },
+    });
+  });
+
+  it("sanitizes external HTML paste while preserving Crewden internal entities and emoji code-span guards", () => {
+    expect(parseCrewdenClipboardHtml("<p><b>bold</b> text</p>")).toBeNull();
+    const internal = parseCrewdenClipboardHtml(
+      '<p><span data-crewden-mention="u-zen" data-crewden-mention-label="@禅">@禅</span> 定位下</p>',
+    );
+    expect(internal).toEqual([
+      {
+        type: "paragraph",
+        content: [
+          { type: "mention", attrs: { targetId: "u-zen", label: "@禅", mentionType: "user" } },
+          { type: "text", text: " 定位下" },
+        ],
+      },
+    ]);
+    const hydrated = buildHydratedPastedContent("太棒了 [微笑]\r\n代码 `[微笑]`");
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated[0]?.content?.[1]).toEqual({
+      type: "inlineEmoji",
+      attrs: { id: "smile", token: "[微笑]" },
+    });
+    expect(hydrated[1]?.content).toEqual([{ type: "text", text: "代码 `[微笑]`" }]);
+  });
 });
 
-describe("ChatComposer mention interactions (bugfix-987)", () => {
+describe("ChatComposer Tiptap mention & CJK IME interactions (refactor-1246)", () => {
+  it("preserves @禅 binding across macOS Pinyin IME multi-syllable composition (a -> a'g -> a'g'j -> 定位下)", async () => {
+    const onSubmitSpy = vi.fn();
+    render(<ComposerHarness onSubmitSpy={onSubmitSpy} />);
+    const textbox = screen.getByRole("textbox");
+    const editor = requireComposerEditor(textbox);
+
+    // 1. Trigger and pick @禅
+    setComposerText(textbox, "@禅");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("option", { name: /禅/ }));
+
+    expect(readComposerSnapshot(textbox).draft).toBe("@禅 ");
+    expect(document.querySelector(".chat-composer-mention-node")).toHaveTextContent("@禅");
+
+    // 2. Simulate macOS WKWebView Pinyin IME composition: "a" -> "a'g" -> "a'g'j" -> commit "定位下"
+    act(() => {
+      editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+      const startPos = editor.state.selection.from;
+      editor.view.dispatch(editor.state.tr.insertText("a", startPos, startPos));
+      editor.view.dispatch(editor.state.tr.insertText("a'g", startPos, startPos + 1));
+      editor.view.dispatch(editor.state.tr.insertText("a'g'j", startPos, startPos + 3));
+      // During active IME composition, Enter must not submit
+      fireEvent.keyDown(textbox, { key: "Enter", keyCode: 229 });
+      expect(onSubmitSpy).not.toHaveBeenCalled();
+      // Commit "定位下"
+      editor.view.dispatch(editor.state.tr.insertText("定位下", startPos, startPos + 5));
+      editor.view.dom.dispatchEvent(new CompositionEvent("compositionend", { data: "定位下" }));
+    });
+    // Wait for ProseMirror's post-compositionend flush (including Safari 200ms guard) to settle.
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+    });
+
+    // Mention node must remain blue/bound throughout and serialize to structured <mention/>
+    expect(document.querySelector(".chat-composer-mention-node")).toHaveTextContent("@禅");
+    const snap = serializeDocToSnapshot(editor.state.doc);
+    expect(snap.draft).toBe("@禅 定位下");
+    expect(snap.draftMentions).toEqual([
+      { label: "@禅", type: "user", target_id: "u-zen", start: 0, end: 2 },
+    ]);
+
+    fireEvent.keyDown(textbox, { key: "Enter" });
+    expect(onSubmitSpy).toHaveBeenCalledWith(
+      '<mention type="user" target_id="u-zen"/> 定位下',
+      "@禅 定位下",
+      [{ label: "@禅", type: "user", target_id: "u-zen", start: 0, end: 2 }],
+    );
+  });
+
   it("triggers mid-sentence and at start of existing text while preserving trailing text", () => {
     const onSubmitSpy = vi.fn();
     render(<ComposerHarness initialDraft="帮我看看 这个问题" onSubmitSpy={onSubmitSpy} />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox");
 
-    // Insert '@' at index 0 before existing text
-    textarea.focus();
-    fireEvent.change(textarea, { target: { value: "@帮我看看 这个问题", selectionStart: 1, selectionEnd: 1 } });
+    insertComposerText(textbox, "@", 1);
     expect(screen.getByRole("listbox")).toBeInTheDocument();
 
     fireEvent.mouseDown(screen.getByRole("option", { name: /Personal Assistant/ }));
-    expect(textarea.value).toBe("@Personal Assistant 帮我看看 这个问题");
+    expect(readComposerSnapshot(textbox).draft).toBe("@Personal Assistant 帮我看看 这个问题");
     expect(document.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Personal Assistant");
 
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(onSubmitSpy).toHaveBeenCalledWith(
       '<mention type="user" target_id="u-pa"/> 帮我看看 这个问题',
       "@Personal Assistant 帮我看看 这个问题",
@@ -216,18 +240,17 @@ describe("ChatComposer mention interactions (bugfix-987)", () => {
         onSubmitSpy={onSubmitSpy}
       />,
     );
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.focus();
-    fireEvent.change(textarea, { target: { value: "@@Al ", selectionStart: 1, selectionEnd: 1 } });
+    const textbox = screen.getByRole("textbox");
+    insertComposerText(textbox, "@", 1);
     expect(screen.getByRole("listbox")).toBeInTheDocument();
 
     fireEvent.mouseDown(screen.getByRole("option", { name: /Alice/ }));
-    expect(textarea.value).toBe("@Alice @Al ");
+    expect(readComposerSnapshot(textbox).draft).toBe("@Alice @Al ");
     expect(
       Array.from(document.querySelectorAll(".chat-composer-mention-highlight")).map((el) => el.textContent),
     ).toEqual(["@Alice", "@Al"]);
 
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(onSubmitSpy).toHaveBeenCalledWith(
       '<mention type="user" target_id="u-alice"/> <mention type="user" target_id="u-al"/>',
       "@Alice @Al",
@@ -240,156 +263,90 @@ describe("ChatComposer mention interactions (bugfix-987)", () => {
 
   it("triggers on CJK + full-width ＠ and does not trigger or highlight emails or direct chats", () => {
     const { rerender } = render(<ComposerHarness />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox");
 
-    fireEvent.change(textarea, { target: { value: "你好＠小", selectionStart: 4, selectionEnd: 4 } });
+    setComposerText(textbox, "你好＠小");
     expect(screen.getByRole("option", { name: /张小明/ })).toBeInTheDocument();
 
-    // Email does not trigger picker or highlight
-    fireEvent.change(textarea, { target: { value: "alice@example.com", selectionStart: 17, selectionEnd: 17 } });
+    setComposerText(textbox, "alice@example.com");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(document.querySelector(".chat-composer-mention-highlight")).toBeNull();
 
-    // Direct chat never triggers picker or highlights
     rerender(<ComposerHarness isGroup={false} />);
-    fireEvent.change(textarea, { target: { value: "@Alice", selectionStart: 6, selectionEnd: 6 } });
+    setComposerText(textbox, "@Alice");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(document.querySelector(".chat-composer-mention-highlight")).toBeNull();
   });
 
-  it("atomically deletes a bound mention on Backspace at span.end without resurrecting old bindings", () => {
+  it("atomically deletes a bound mention on Backspace without resurrecting old bindings", () => {
     const onSubmitSpy = vi.fn();
     render(<ComposerHarness onSubmitSpy={onSubmitSpy} />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox");
+    const editor = requireComposerEditor(textbox);
 
-    fireEvent.change(textarea, { target: { value: "@Alice", selectionStart: 6, selectionEnd: 6 } });
+    setComposerText(textbox, "@Alice");
     fireEvent.mouseDown(screen.getByRole("option", { name: /^AL\s*Alice|Alice/ }));
-    expect(textarea.value).toBe("@Alice ");
+    expect(readComposerSnapshot(textbox).draft).toBe("@Alice ");
     expect(document.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Alice");
 
-    // Delete trailing space normally, then press Backspace right at end of '@Alice'
-    fireEvent.change(textarea, { target: { value: "@Alice", selectionStart: 6, selectionEnd: 6 } });
-    textarea.setSelectionRange(6, 6);
-    fireEvent.keyDown(textarea, { key: "Backspace" });
-    expect(textarea.value).toBe("");
+    // Delete trailing space, then delete atomically with ProseMirror backspace
+    act(() => {
+      editor.commands.deleteRange({ from: editor.state.selection.from - 1, to: editor.state.selection.from });
+    });
+    expect(readComposerSnapshot(textbox).draft).toBe("@Alice");
+    act(() => {
+      editor.commands.keyboardShortcut("Backspace");
+    });
+    expect(readComposerSnapshot(textbox).draft).toBe("");
     expect(document.querySelector(".chat-composer-mention-highlight")).toBeNull();
 
     // Typing plain '@Alice' afterward must stay unbound plain text
-    fireEvent.change(textarea, { target: { value: "email @Alice plain", selectionStart: 18, selectionEnd: 18 } });
+    setComposerText(textbox, "email @Alice plain");
     expect(document.querySelector(".chat-composer-mention-highlight")).toBeNull();
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(onSubmitSpy).toHaveBeenCalledWith("email @Alice plain", "email @Alice plain", []);
   });
 
   it("resets Escape dismiss on re-edit and scope switch, and allows Enter submit in empty-candidates state", () => {
     const onSubmitSpy = vi.fn();
     const { rerender } = render(<ComposerHarness scopeKey="conv-a" onSubmitSpy={onSubmitSpy} />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox");
 
-    // Escape dismisses, deleting and re-typing '@' re-opens picker
-    fireEvent.change(textarea, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
+    setComposerText(textbox, "@");
     expect(screen.getByRole("listbox")).toBeInTheDocument();
-    fireEvent.keyDown(textarea, { key: "Escape" });
+    fireEvent.keyDown(textbox, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
 
-    fireEvent.change(textarea, { target: { value: "", selectionStart: 0, selectionEnd: 0 } });
-    fireEvent.change(textarea, { target: { value: "@", selectionStart: 1, selectionEnd: 1 } });
+    setComposerText(textbox, "");
+    setComposerText(textbox, "@");
     expect(screen.getByRole("listbox")).toBeInTheDocument();
 
-    // Dismiss in conv-a, switch to conv-b with identical '@' draft -> re-opens cleanly
-    fireEvent.keyDown(textarea, { key: "Escape" });
+    fireEvent.keyDown(textbox, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
     rerender(<ComposerHarness scopeKey="conv-b" initialDraft="@" onSubmitSpy={onSubmitSpy} />);
     expect(screen.getByRole("listbox")).toBeInTheDocument();
 
-    // Empty candidates group shows empty state but Enter still submits normally
-    rerender(<ComposerHarness scopeKey="conv-empty" candidates={[]} onSubmitSpy={onSubmitSpy} />);
-    fireEvent.change(textarea, { target: { value: "hello @", selectionStart: 7, selectionEnd: 7 } });
-    expect(document.querySelector(".chat-mention-picker")).not.toBeNull();
-    fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(onSubmitSpy).toHaveBeenCalledWith("hello @", "hello @", []);
+    // Empty candidate list still submits cleanly on Enter
+    rerender(<ComposerHarness key="conv-c" scopeKey="conv-c" candidates={[]} initialDraft="@nobody" onSubmitSpy={onSubmitSpy} />);
+    const emptyTextbox = screen.getByRole("textbox");
+    setComposerCaretOffset(emptyTextbox, 7);
+    fireEvent.keyDown(emptyTextbox, { key: "Enter" });
+    expect(onSubmitSpy).toHaveBeenCalledWith("@nobody", "@nobody", []);
   });
 
-  it("syncs picker visibility on caret movement and keeps mirror scrollTop aligned on scroll", () => {
-    render(<ComposerHarness initialDraft="前文 @Al 后文" />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    const mirror = document.querySelector(".chat-composer-highlight-mirror") as HTMLDivElement;
-
-    // Caret initially at end (after '后文') -> no picker
-    expect(screen.queryByRole("listbox")).toBeNull();
-
-    // Move caret right after '@Al' (index 6) -> picker opens
-    textarea.setSelectionRange(6, 6);
-    fireEvent.select(textarea);
-    expect(screen.getByRole("listbox")).toBeInTheDocument();
-
-    // ArrowDown moves highlight from 'Al' to 'Alice', then Tab selects Alice -> trailing ' 后文' preserved
-    fireEvent.keyDown(window, { key: "ArrowDown" });
-    fireEvent.keyDown(window, { key: "Tab" });
-    expect(textarea.value).toBe("前文 @Alice 后文");
-    expect(document.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Alice");
-
-    // Moving caret back to end of bound '@Alice' (index 9) does not reopen picker
-    textarea.setSelectionRange(9, 9);
-    fireEvent.select(textarea);
-    expect(screen.queryByRole("listbox")).toBeNull();
-
-    // Mirror scrollTop stays synced with textarea scrollTop
-    textarea.scrollTop = 48;
-    fireEvent.scroll(textarea);
-    expect(mirror.scrollTop).toBe(48);
-  });
-
-  it("writes exact [0, label.length) mention span when selecting group /effort slash command", () => {
+  it("supports Shift+Enter newline on desktop and Enter newline on mobile", () => {
     const onSubmitSpy = vi.fn();
-    function SlashEffortHarness() {
-      const inputRef = useRef<HTMLTextAreaElement | null>(null);
-      const [draft, setDraft] = useState("");
-      const [draftMentions, setDraftMentions] = useState<DraftMention[]>([]);
-      return (
-        <ChatComposer
-          draftScopeKey="conv-slash"
-          isGroup
-          isMobile={false}
-          visible
-          placeholder="Message…"
-          cancelReplyLabel="Cancel"
-          inputRef={inputRef}
-          draft={draft}
-          draftMentions={draftMentions}
-          pending={[]}
-          uploads={[]}
-          retryClock={0}
-          slashDismissed={false}
-          mentionCandidates={CANDIDATES}
-          slashCommands={[{ kind: "command", name: "effort", description: "Effort", targetAgentId: "pa_main", fromAgents: ["Personal Assistant"] }]}
-          renderReplyPreview={() => null}
-          onDraftPatch={(patch) => {
-            if (patch.draft !== undefined) setDraft(patch.draft);
-            if (patch.draftMentions !== undefined) setDraftMentions(patch.draftMentions);
-          }}
-          onAddFiles={() => {}}
-          onRemovePending={() => {}}
-          onRemoveUpload={() => {}}
-          onRetryUpload={() => {}}
-          onSubmit={() => {
-            const trimmed = trimDraftWithMentions(draft, draftMentions);
-            onSubmitSpy(reconstructWireContent(trimmed.draft, trimmed.mentions), trimmed.mentions);
-          }}
-        />
-      );
-    }
+    const { rerender } = render(<ComposerHarness key="desktop" initialDraft="第一行" onSubmitSpy={onSubmitSpy} />);
+    const textbox = screen.getByRole("textbox");
 
-    render(<SlashEffortHarness />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "/eff", selectionStart: 4, selectionEnd: 4 } });
-    fireEvent.mouseDown(screen.getByRole("option", { name: /\/effort/ }));
-    expect(textarea.value).toBe("@Personal Assistant /effort ");
-    expect(document.querySelector(".chat-composer-mention-highlight")).toHaveTextContent("@Personal Assistant");
-    fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(onSubmitSpy).toHaveBeenCalledWith(
-      '<mention type="user" target_id="u-pa"/> /effort',
-      [{ label: "@Personal Assistant", type: "user", target_id: "u-pa", start: 0, end: 19 }],
-    );
+    fireEvent.keyDown(textbox, { key: "Enter", shiftKey: true });
+    expect(onSubmitSpy).not.toHaveBeenCalled();
+    expect(readComposerSnapshot(textbox).draft).toBe("第一行\n");
+
+    rerender(<ComposerHarness key="mobile" isMobile initialDraft="手机行" onSubmitSpy={onSubmitSpy} />);
+    const mobileTextbox = screen.getByRole("textbox");
+    fireEvent.keyDown(mobileTextbox, { key: "Enter" });
+    expect(onSubmitSpy).not.toHaveBeenCalled();
+    expect(readComposerSnapshot(mobileTextbox).draft).toBe("手机行\n");
   });
 });

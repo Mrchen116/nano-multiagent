@@ -36,7 +36,7 @@ export function NodesPage() {
   });
 
   const nodes = query.data ?? [];
-  const local = useDesktopLocalNode(nodes);
+  const local = useDesktopLocalNode(nodes, { scope: "status" });
   const localNodeId = desktopMode && local.isManagedLocal ? local.inspect?.node_id : undefined;
   const localOwnership = local.inspect?.ownership;
   const remoteNodes = localNodeId ? nodes.filter((n) => n.node_id !== localNodeId) : nodes;
@@ -144,12 +144,12 @@ export function NodesPage() {
           </div>
           <div className="nodes-header-actions">
             {isSoloOwnerSession ? (
-              <Link className="nodes-btn primary" to="/settings/remote-access" data-testid="nodes-connect-multidevice">
+              <Link className="nodes-btn hero" to="/settings/remote-access" data-testid="nodes-connect-multidevice">
                 <NodeIcon name="plus" />
                 {zh ? "连接手机或其他节点" : "Connect phone or node"}
               </Link>
             ) : (
-              <button type="button" className="nodes-btn primary" onClick={() => openDialog("connect")}>
+              <button type="button" className="nodes-btn hero" onClick={() => openDialog("connect")}>
                 <NodeIcon name="plus" />
                 {t("computers.connect")}
               </button>

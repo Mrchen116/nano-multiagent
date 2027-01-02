@@ -8,6 +8,7 @@ import type { AgentLifecycleSnapshot } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import { agentAvailable, canAccessSpace, canCollaborateWithAgent } from './identity.js';
 import { syncMessageFts } from './lexical-search.js';
+import { advanceStoppingDeletion, clearNonBlockingFailedDeletion, failStoppingDeletion, hasBlockingAgentDeletion } from './agent-deletion.js';
 
 /** Read the persistent execution intent without consulting runtime availability.
  * Args:
@@ -81,7 +82,8 @@ export class AgentLifecycles {
     let withdrawals: ReturnType<typeof revokeLostTaskContextAccess> = [];
     const state=transaction(this.ctx.db,()=>{
       const current=lifecycle(this.ctx.db,agentId);
-      if (one(this.ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',agentId)) fail(409,'agent_deletion_requested');
+      if (hasBlockingAgentDeletion(this.ctx.db, agentId)) fail(409,'agent_deletion_requested');
+      clearNonBlockingFailedDeletion(this.ctx.db, agentId);
       const prior=one(this.ctx.db,'SELECT * FROM agent_lifecycle_requests WHERE agent_id=? AND request_id=?',agentId,input.request_id);
       if(prior) {
         if(prior.intent!==intent)fail(409,'request_id_reused');
@@ -124,6 +126,69 @@ export class AgentLifecycles {
     markContactsChanged(this.ctx.db);
     return state;
   }
+
+  /** Transition an Agent into stopping state inside a caller-owned deletion transaction.
+   * Args:
+   *   agentId: Target Agent identity being permanently deleted.
+   *   userId: Human owner authorizing the one-step stop-and-delete request.
+   *   requestId: Idempotency key from the deletion request.
+   * Returns:
+   *   Committed lifecycle snapshot plus post-commit notification payloads.
+   */
+  prepareDisableForDeletionInTransaction(agentId: string, userId: string, requestId: string): {
+    state: AgentLifecycleSnapshot;
+    interrupted: ReturnType<ImContext['messaging']['interruptRetries']>;
+    withdrawals: ReturnType<typeof revokeLostTaskContextAccess>;
+    transitioned: boolean;
+  } {
+    const current = lifecycle(this.ctx.db, agentId);
+    const confirmedStopped =
+      current.desired === 'disabled' &&
+      current.observed === 'disabled' &&
+      current.applied_revision === current.revision;
+    if (confirmedStopped) {
+      return { state: current, interrupted: [], withdrawals: [], transitioned: false };
+    }
+    let interrupted: ReturnType<ImContext['messaging']['interruptRetries']> = [];
+    let withdrawals: ReturnType<typeof revokeLostTaskContextAccess> = [];
+    if (current.desired !== 'disabled') {
+      const before = captureTaskContextAccess(this.ctx.db, { agentIds: [agentId] });
+      const revision = current.revision + 1;
+      this.ctx.db.prepare(
+        `UPDATE agent_lifecycle SET desired='disabled',revision=?,disabled_through_revision=?,request_id=?,actor_user_id=?,requested_at=?,observed='stopping',confirmed_at=NULL,error_code=NULL,error_detail=NULL WHERE agent_id=?`,
+      ).run(revision, revision, `delete:${requestId}`.slice(0, 200), userId, now(), agentId);
+      interrupted = this.ctx.messaging.interruptRetries(agentId);
+      this.ctx.db.prepare(
+        "UPDATE agent_event_deliveries SET status='dropped_disabled',delivered_at=? WHERE agent_id=? AND status='queued'",
+      ).run(now(), agentId);
+      withdrawals = revokeLostTaskContextAccess(this.ctx.db, before, userId, (m) =>
+        this.ctx.messaging.queueTaskNotice(m),
+      );
+    } else if (current.observed === 'stop_unconfirmed') {
+      this.ctx.db.prepare(
+        "UPDATE agent_lifecycle SET observed='stopping',error_code=NULL,error_detail=NULL WHERE agent_id=?",
+      ).run(agentId);
+    }
+    const saved = lifecycle(this.ctx.db, agentId);
+    return { state: saved, interrupted, withdrawals, transitioned: true };
+  }
+
+  /** Publish stop notifications and deliver `agent.lifecycle.apply` after a deletion transaction commits. */
+  dispatchDisableEffects(
+    state: AgentLifecycleSnapshot,
+    userId: string,
+    interrupted: ReturnType<ImContext['messaging']['interruptRetries']>,
+    withdrawals: ReturnType<typeof revokeLostTaskContextAccess>,
+  ): void {
+    this.deliver(state);
+    for (const frame of interrupted) this.ctx.messaging.publishCommitted(frame);
+    if (withdrawals.length) this.ctx.messaging.publishMessages(withdrawals, { deferDelivery: true });
+    this.interruptMessages(state.agent_id);
+    this.ctx.credentialRequests?.expireForAgent(state.agent_id);
+    this.ctx.gateway.tasks.freezeAgent(state.agent_id, userId, state.revision);
+    this.publish(state);
+    markContactsChanged(this.ctx.db);
+  }
   private interruptMessages(agentId:string):void {
     const messages=all(this.ctx.db,"SELECT m.* FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE u.username=? AND (m.delivery_status='running' OR m.awaiting_permission_at IS NOT NULL)",`agent:${agentId}`);
     for(const message of messages) {
@@ -154,7 +219,44 @@ export class AgentLifecycles {
     if(state.observed==='disabled'&&input.observed!=='disabled')return state;
     if(state.desired==='enabled'&&input.process_instance_id===null)fail(422,'process_instance_id_required');
     this.ctx.db.prepare('UPDATE agent_lifecycle SET observed=?,applied_revision=?,process_instance_id=?,confirmed_at=?,error_code=?,error_detail=? WHERE agent_id=?').run(input.observed,['enabled','disabled'].includes(input.observed)?state.revision:state.applied_revision,input.process_instance_id,['enabled','disabled'].includes(input.observed)?now():null,input.error_code??null,input.error_detail??null,agentId);
-    const saved=lifecycle(this.ctx.db,agentId);markContactsChanged(this.ctx.db);this.publish(saved);return saved;
+    const saved=lifecycle(this.ctx.db,agentId);markContactsChanged(this.ctx.db);this.publish(saved);
+    if (saved.desired === 'disabled' && saved.observed === 'disabled' && saved.applied_revision === saved.revision) {
+      advanceStoppingDeletion(this.ctx, agentId, saved.revision);
+    } else if (saved.desired === 'disabled' && saved.observed === 'stop_unconfirmed') {
+      failStoppingDeletion(this.ctx, agentId, saved.revision, saved.error_detail ?? 'Stop could not be confirmed');
+    }
+    return saved;
+  }
+
+  /**
+   * Recover agent lifecycle inside a caller-owned transaction after a pre-purge deletion failure.
+   *
+   * If one-step deletion automatically stopped a running agent (`autoStopped === true`), advances
+   * lifecycle back to `desired='enabled', observed='enabling'` so the node re-enables without restart.
+   * If the agent was already manually disabled (`autoStopped === false`), clears `stop_unconfirmed`
+   * so manual enable and edits are unblocked.
+   */
+  restoreAfterPrePurgeDeletionFailureInTransaction(agentId: string, autoStopped: boolean): AgentLifecycleSnapshot | null {
+    const current = one(this.ctx.db, 'SELECT * FROM agent_lifecycle WHERE agent_id=?', agentId) as AgentLifecycleSnapshot | undefined;
+    if (!current) return null;
+    if (autoStopped) {
+      const nextRevision = current.revision + 1;
+      this.ctx.db
+        .prepare(
+          "UPDATE agent_lifecycle SET desired='enabled',revision=?,observed='enabling',confirmed_at=NULL,error_code=NULL,error_detail=NULL WHERE agent_id=?",
+        )
+        .run(nextRevision, agentId);
+      return lifecycle(this.ctx.db, agentId);
+    }
+    if (current.desired === 'disabled' && current.observed === 'stop_unconfirmed') {
+      this.ctx.db
+        .prepare(
+          "UPDATE agent_lifecycle SET observed='disabled',applied_revision=revision,confirmed_at=COALESCE(confirmed_at,?),error_code=NULL,error_detail=NULL WHERE agent_id=?",
+        )
+        .run(now(), agentId);
+      return lifecycle(this.ctx.db, agentId);
+    }
+    return null;
   }
 }
 /** Register independent lifecycle resources using existing human identity and ACLs.

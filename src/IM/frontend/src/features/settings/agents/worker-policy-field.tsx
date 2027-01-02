@@ -1,5 +1,7 @@
 import {
   compareWorkerRuntimes,
+  compatibleWorkerRuntimes,
+  inheritedWorkerRuntime,
   defaultWorkerRuntimeFor,
   isCustomAcpWorkerRuntime,
   type AgentWorkerPolicy,
@@ -10,13 +12,16 @@ import {
 } from "@nano/product-contracts/worker-runtimes";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
+import { humanizeModelLabel } from "../models/humanize-model-label";
+import { RuntimeBrandTile } from "../shared/brand-logo";
+import { superWorkerRequirement } from "./execution-mode-field";
 import type { ModelOption } from "./im-agent-config-api";
 
 const RUNTIME_LABELS: Record<string, { zh: string; en: string }> = {
-  dsh: { zh: "内置默认引擎", en: "Built-in default engine" },
-  codex: { zh: "Codex CLI", en: "Codex CLI" },
+  dsh: { zh: "Crewden 内置引擎", en: "Crewden Built-in" },
+  codex: { zh: "Codex", en: "Codex" },
   claude: { zh: "Claude Code", en: "Claude Code" },
-  antigravity: { zh: "Antigravity CLI", en: "Antigravity CLI" },
+  antigravity: { zh: "Antigravity", en: "Antigravity" },
 };
 
 export function runtimeDisplayName(
@@ -31,23 +36,8 @@ export function runtimeDisplayName(
   return isCustomAcpWorkerRuntime(runtime) ? runtime.slice(4) : runtime;
 }
 
-function enabledCatalogItems(catalog: readonly WorkerRuntimeCatalogItem[]): WorkerRuntimeCatalogItem[] {
-  const enabled = catalog.filter((item) => item.enabled);
-  if (enabled.length > 0) return enabled;
-  // Backward compatibility when older Gateway omits worker_runtimes.
-  return [
-    {
-      runtime: "dsh",
-      enabled: true,
-      available: true,
-      resolved_path: null,
-      detail: "",
-      model_probe_status: "ready",
-      default_model: null,
-      models: [],
-      checked_at: null,
-    },
-  ];
+function enabledWorkers(catalog: readonly WorkerRuntimeCatalogItem[], main: WorkerRuntime) {
+  return compatibleWorkerRuntimes(catalog.filter(item => item.enabled).map(item => item.runtime), main);
 }
 
 function modelsForRuntime(
@@ -119,37 +109,31 @@ function preserveCompatibleEffort(
 /** Return configured runtimes that are no longer enabled on the node. */
 export function computeRevokedRuntimes(
   policy: AgentWorkerPolicy | null | undefined,
-  catalog: readonly WorkerRuntimeCatalogItem[],
+  catalog: readonly WorkerRuntimeCatalogItem[] | undefined,
   serverRevoked?: readonly WorkerRuntime[],
   mainRuntime: WorkerRuntime = "dsh",
 ): WorkerRuntime[] {
   if (!policy) return [];
-  if (catalog.length > 0) {
-    const enabledSet = new Set(catalog.filter((item) => item.enabled).map((item) => item.runtime));
-    if (mainRuntime !== "dsh") {
-      enabledSet.delete("dsh");
-      enabledSet.add(mainRuntime);
-    }
-    return policy.allowed_runtimes.filter((rt) => !enabledSet.has(rt));
-  }
-  if (serverRevoked && serverRevoked.length > 0) {
-    return policy.allowed_runtimes.filter((rt) => serverRevoked.includes(rt));
-  }
-  return [];
+  // Old nodes may omit the catalog. In that case only explicit revocations and incompatibilities are known.
+  const enabled = catalog ? enabledWorkers(catalog, mainRuntime)
+    : compatibleWorkerRuntimes(policy.allowed_runtimes.filter(rt => !serverRevoked?.includes(rt)), mainRuntime);
+  return policy.allowed_runtimes.filter(rt => !enabled.includes(rt));
 }
 
 /** Validate a draft AgentWorkerPolicy before allowing Save/Create. */
 export function validateWorkerPolicyDraft(
   policy: AgentWorkerPolicy | null | undefined,
-  catalog: readonly WorkerRuntimeCatalogItem[],
+  catalog: readonly WorkerRuntimeCatalogItem[] | undefined,
   workMode: "global" | "single_thread" | undefined,
   zh: boolean,
   serverRevoked?: readonly WorkerRuntime[],
   agentDshDefaultModel?: string | null,
   mainRuntime: WorkerRuntime = "dsh",
 ): string | null {
-  if (workMode === "single_thread" || !policy) return null;
+  if (workMode === "single_thread") return null;
   const text = (cn: string, en: string) => (zh ? cn : en);
+  if (catalog && !enabledWorkers(catalog, mainRuntime).length) return superWorkerRequirement(zh);
+  if (!policy) return null;
   if (!Array.isArray(policy.allowed_runtimes) || policy.allowed_runtimes.length === 0) {
     return text("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.");
   }
@@ -157,8 +141,8 @@ export function validateWorkerPolicyDraft(
   if (revoked.length > 0) {
     const names = revoked.map((rt) => runtimeDisplayName(rt, zh, catalog)).join(zh ? "、" : ", ");
     return text(
-      `以下引擎已被节点停用：${names}。请先移除已停用引擎后再保存。`,
-      `The following engines were disabled on this node: ${names}. Remove them before saving.`,
+      `以下引擎已停用或与主引擎不兼容：${names}。请先移除失效引擎后再保存。`,
+      `The following engines are disabled or incompatible: ${names}. Remove them before saving.`,
     );
   }
   if (!policy.allowed_runtimes.includes(policy.default_runtime)) {
@@ -167,7 +151,7 @@ export function validateWorkerPolicyDraft(
   for (const rt of policy.allowed_runtimes) {
     const mp = policy.runtime_models?.[rt];
     if (!mp) continue;
-    const catalogEntry = catalog.find((item) => item.runtime === rt);
+    const catalogEntry = catalog?.find((item) => item.runtime === rt);
     const runtimeDefault = rt === "dsh"
       ? (agentDshDefaultModel || catalogEntry?.default_model || null)
       : (catalogEntry?.default_model ?? null);
@@ -237,7 +221,7 @@ export interface WorkerPolicyFieldProps {
   workMode?: "global" | "single_thread";
   mainRuntime?: WorkerRuntime;
   value: AgentWorkerPolicy | null | undefined;
-  nodeCatalog: readonly WorkerRuntimeCatalogItem[];
+  nodeCatalog?: readonly WorkerRuntimeCatalogItem[];
   dshModelOptions: readonly ModelOption[];
   platformDefaultModel: string | null;
   agentDefaultModel?: string | null;
@@ -288,40 +272,19 @@ export function WorkerPolicyField({
 
   if (workMode === "single_thread") return null;
 
-  const rawEnabledItems = enabledCatalogItems(nodeCatalog);
-  const nodeEnabledItems = (() => {
-    if (mainRuntime === "dsh") return rawEnabledItems;
-    const external = rawEnabledItems.filter((item) => item.runtime !== "dsh");
-    if (external.some((item) => item.runtime === mainRuntime)) return external;
-    const catalogSelf = nodeCatalog.find((item) => item.runtime === mainRuntime);
-    const selfItem: WorkerRuntimeCatalogItem = catalogSelf
-      ? { ...catalogSelf, enabled: true }
-      : {
-          runtime: mainRuntime,
-          enabled: true,
-          available: true,
-          resolved_path: null,
-          detail: "",
-          model_probe_status: "unprobed",
-          default_model: null,
-          models: [],
-          checked_at: null,
-        };
-    return [...external, selfItem];
-  })();
-  const nodeEnabledRuntimes = nodeEnabledItems.map((item) => item.runtime);
-  const effectiveAllowed: WorkerRuntime[] = policy ? policy.allowed_runtimes : nodeEnabledRuntimes;
-  const effectiveDefault: WorkerRuntime = policy
-    ? policy.default_runtime
-    : (mainRuntime !== "dsh" && nodeEnabledRuntimes.includes(mainRuntime)
-        ? mainRuntime
-        : defaultWorkerRuntimeFor(nodeEnabledRuntimes));
+  const nodeEnabledRuntimes = enabledWorkers(nodeCatalog ?? [], mainRuntime);
+  const inheritedDefault = inheritedWorkerRuntime(nodeEnabledRuntimes, mainRuntime);
+  const effectiveAllowed = policy?.allowed_runtimes ?? nodeEnabledRuntimes;
+  const effectiveDefault = policy?.default_runtime ?? inheritedDefault;
+  const noCandidates = !!nodeCatalog && !inheritedDefault;
+  const noDefaultLabel = noCandidates
+    ? text("没有兼容的后台引擎", "No compatible background engines")
+    : text("节点尚未上报后台引擎", "Background engines not reported by node");
 
   // Show node-enabled runtimes plus any revoked runtimes currently referenced by the saved policy.
   const visibleRuntimes: WorkerRuntime[] = Array.from(
     new Set<WorkerRuntime>([...nodeEnabledRuntimes, ...(policy?.allowed_runtimes ?? [])]),
   )
-    .filter((rt) => mainRuntime === "dsh" || rt !== "dsh")
     .sort(compareWorkerRuntimes);
 
   const effectiveAgentDshDefault = agentDefaultModel || platformDefaultModel;
@@ -336,18 +299,11 @@ export function WorkerPolicyField({
   );
   const hasModelOverrides = Boolean(policy?.runtime_models && Object.keys(policy.runtime_models).length > 0);
 
-  function ensureExplicitPolicy(): AgentWorkerPolicy {
-    if (policy) {
-      return {
-        allowed_runtimes: [...policy.allowed_runtimes],
-        default_runtime: policy.default_runtime,
-        ...(policy.runtime_models ? { runtime_models: { ...policy.runtime_models } } : {}),
-      };
-    }
-    return {
-      allowed_runtimes: [...nodeEnabledRuntimes],
-      default_runtime: defaultWorkerRuntimeFor(nodeEnabledRuntimes),
-    };
+  function ensureExplicitPolicy(): AgentWorkerPolicy | undefined {
+    return policy ?? (inheritedDefault ? {
+      allowed_runtimes: nodeEnabledRuntimes,
+      default_runtime: inheritedDefault,
+    } : undefined);
   }
 
   function updatePolicy(next: AgentWorkerPolicy | null) {
@@ -366,6 +322,7 @@ export function WorkerPolicyField({
 
   function handleToggleRuntime(runtime: WorkerRuntime) {
     const base = ensureExplicitPolicy();
+    if (!base) return;
     const currentlyIncluded = base.allowed_runtimes.includes(runtime);
     const nextAllowed = currentlyIncluded
       ? base.allowed_runtimes.filter((item) => item !== runtime)
@@ -385,6 +342,7 @@ export function WorkerPolicyField({
 
   function handleSetDefaultRuntime(runtime: WorkerRuntime) {
     const base = ensureExplicitPolicy();
+    if (!base) return;
     if (!base.allowed_runtimes.includes(runtime)) return;
     updatePolicy({ ...base, default_runtime: runtime });
   }
@@ -393,10 +351,7 @@ export function WorkerPolicyField({
     if (!policy) return;
     const revokedSet = new Set(revokedRuntimes);
     const remaining = policy.allowed_runtimes.filter((rt) => !revokedSet.has(rt));
-    if (remaining.length === 0) {
-      onChange(null);
-      return;
-    }
+    if (!remaining.length) return;
     const nextDefault = remaining.includes(policy.default_runtime)
       ? policy.default_runtime
       : defaultWorkerRuntimeFor(remaining);
@@ -409,6 +364,7 @@ export function WorkerPolicyField({
 
   function updateRuntimeModelPolicy(runtime: WorkerRuntime, nextEntry: WorkerRuntimeModelPolicy | null) {
     const base = ensureExplicitPolicy();
+    if (!base) return;
     const nextModels = { ...(base.runtime_models ?? {}) };
     if (!nextEntry) {
       delete nextModels[runtime];
@@ -430,7 +386,9 @@ export function WorkerPolicyField({
         <button type="button" className="agent-worker-default" data-testid="worker-policy-field"
           aria-expanded={false} aria-describedby={helpId} onClick={() => setExpanded(true)}>
           <strong>{text("后台任务", "Background tasks")}</strong>
-          <span>{text("跟随节点默认", "Node defaults")} · {runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · {text(`${effectiveAllowed.length} 个引擎`, `${effectiveAllowed.length} enabled`)}</span>
+          <span>{text("跟随节点默认", "Node defaults")} · {effectiveDefault
+            ? runtimeDisplayName(effectiveDefault, zh, nodeCatalog) + " · " + text(effectiveAllowed.length + " 个引擎", effectiveAllowed.length + " enabled")
+            : noDefaultLabel}</span>
           <span>{text("自定义", "Customize")}</span>
         </button>
         {help}
@@ -455,7 +413,7 @@ export function WorkerPolicyField({
             </span>
             {revokedRuntimes.length > 0 && (
               <span className="im-worker-chip warn">
-                {text(`${revokedRuntimes.length} 项已被节点停用`, `${revokedRuntimes.length} disabled on node`)}
+                {text(`${revokedRuntimes.length} 项已失效`, `${revokedRuntimes.length} unavailable`)}
               </span>
             )}
             {hasModelOverrides && (
@@ -463,10 +421,10 @@ export function WorkerPolicyField({
             )}
           </div>
           <div className="im-worker-summary-meta">
-            {text(
+            {effectiveDefault ? text(
               `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 共 ${effectiveAllowed.length} 个引擎`,
               `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled`,
-            )}
+            ) : noDefaultLabel}
             {otherEngines && text(` · 其他：${otherEngines}`, ` · Others: ${otherEngines}`)}
           </div>
         </div>
@@ -500,7 +458,7 @@ export function WorkerPolicyField({
             <span className="im-worker-toolbar-note">
               {policy
                 ? text("当前已锁定为下方勾选的引擎子集（节点后续新增引擎不会自动加入）", "Locked to the selected subset below")
-                : text("当前自动跟随节点开放的全部引擎；勾选任意项或配置模型后将切换为自定义", "Following all node-enabled engines; edit any item to customize")}
+                : text("当前自动跟随节点开放的兼容引擎；勾选任意项或配置模型后将切换为自定义", "Following compatible node-enabled engines; edit any item to customize")}
             </span>
             <div className="im-worker-toolbar-actions">
               {policy && (
@@ -541,24 +499,24 @@ export function WorkerPolicyField({
             <div className="im-worker-alert warn" role="alert" style={{ margin: "10px 14px 0" }}>
               <span>
                 {text(
-                  `节点已停用 ${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join("、")}，移除后即可保存新配置。`,
-                  `${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(", ")} disabled on node. Remove before saving.`,
+                  `已停用或不兼容：${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join("、")}。请保留至少一个兼容引擎，移除失效项或恢复跟随节点默认。`,
+                  `${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(", ")} disabled on node or incompatible with the main engine. Keep a compatible engine and remove invalid entries, or reset to node defaults.`,
                 )}
               </span>
               <button
                 type="button"
                 className="im-worker-btn"
-                disabled={disabled}
+                disabled={disabled || revokedRuntimes.length === effectiveAllowed.length}
                 onClick={handleRemoveRevoked}
               >
-                {text("移除已停用引擎", "Remove disabled engines")}
+                {text("移除失效引擎", "Remove invalid engines")}
               </button>
             </div>
           )}
 
           <div className="im-worker-list">
             {visibleRuntimes.map((rt) => {
-              const catalogEntry = nodeCatalog.find((item) => item.runtime === rt);
+              const catalogEntry = nodeCatalog?.find((item) => item.runtime === rt);
               const isRevoked = revokedRuntimes.includes(rt);
               const isChecked = effectiveAllowed.includes(rt);
               const isDefault = isChecked && effectiveDefault === rt;
@@ -583,8 +541,11 @@ export function WorkerPolicyField({
 
               const isCustomAcp = isCustomAcpWorkerRuntime(rt);
               const customDetail = isCustomAcp ? catalogEntry?.detail?.trim() : "";
+              const shownCatalogDefault = catalogDefaultModel
+                ? humanizeModelLabel(catalogDefaultModel) || catalogDefaultModel
+                : null;
               const modelSummaryLine = isRevoked
-                ? text("该引擎已在节点停用，无法被新任务调度", "Disabled on node; cannot be scheduled")
+                ? text("该引擎已停用或与主引擎不兼容", "Disabled or incompatible with the main engine")
                 : isOfflineStale
                   ? text("节点离线，恢复在线后同步本机探测与可用模型", "Node offline; status syncs once reconnected")
                   : !isAvailable
@@ -595,8 +556,8 @@ export function WorkerPolicyField({
                           : text("未启用", "Disabled"))
                       : probeStatus === "ready" || probeStatus === "cached"
                         ? text(
-                            `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
-                            `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${savedEffort ? ` · effort ${savedEffort}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
+                            `已发现 ${models.length} 个可用模型${shownCatalogDefault ? ` · 引擎默认 ${shownCatalogDefault}` : ""}${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
+                            `${models.length} models available${shownCatalogDefault ? ` · default ${shownCatalogDefault}` : ""}${savedEffort ? ` · effort ${savedEffort}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
                           )
                         : customDetail
                           ? `${customDetail}${savedEffort ? text(` · 推理强度 ${savedEffort}`, ` · effort ${savedEffort}`) : ""}`
@@ -669,19 +630,23 @@ export function WorkerPolicyField({
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        disabled={disabled}
+                        disabled={disabled || (isChecked && effectiveAllowed.length <= 1)}
                         aria-label={runtimeDisplayName(rt, zh, nodeCatalog)}
                         onChange={() => handleToggleRuntime(rt)}
+                      />
+                      <RuntimeBrandTile
+                        runtime={rt}
+                        displayName={catalogEntry?.display_name}
+                        command={catalogEntry?.acp?.command}
+                        size="xs"
+                        muted={!isChecked || !isAvailable}
                       />
                       <div className="im-worker-row-meta">
                         <div className="im-worker-row-title-line">
                           <span className="im-worker-row-title">{runtimeDisplayName(rt, zh, nodeCatalog)}</span>
-                          {isCustomAcpWorkerRuntime(rt) && (
-                            <span className="im-worker-chip muted">{rt}</span>
-                          )}
                           <span className={`im-worker-chip ${isRevoked ? "err" : isOfflineStale ? "muted" : isAvailable ? "ok" : "warn"}`}>
                             {isRevoked
-                              ? text("节点已停用", "Disabled on node")
+                              ? text("已失效", "Unavailable")
                               : isOfflineStale
                                 ? text("节点离线", "Offline")
                                 : isAvailable
@@ -749,8 +714,8 @@ export function WorkerPolicyField({
                           >
                             {!whitelistExcludesRuntimeDefault && (
                               <option value="">
-                                {catalogDefaultModel
-                                  ? text(`跟随引擎默认（${catalogDefaultModel}）`, `Follow engine default (${catalogDefaultModel})`)
+                                {shownCatalogDefault
+                                  ? text(`跟随引擎默认（${shownCatalogDefault}）`, `Follow engine default (${shownCatalogDefault})`)
                                   : text("跟随引擎默认（不显式传参）", "Follow engine default (omit parameter)")}
                               </option>
                             )}
@@ -1039,7 +1004,7 @@ export function WorkerPolicyField({
         </div>
       )}
 
-      {validationError && !(expanded && revokedRuntimes.length > 0) && (
+      {validationError && (noCandidates || !expanded || !revokedRuntimes.length) && (
         <p className="im-agent-field-error" role="alert" style={{ marginTop: 8 }}>
           {validationError}
         </p>

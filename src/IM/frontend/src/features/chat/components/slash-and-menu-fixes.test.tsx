@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import "../../../i18n";
 import type { Conversation, MentionCandidate, Message } from "../chat-types";
 import { ChatComposer } from "./chat-composer";
+import type { ChatComposerHandle } from "./composer-focus-registry";
+import { setComposerCaretOffset } from "./composer-test-helpers";
 import { ConversationSidebar } from "./conversation-sidebar";
 import { MentionDirectory } from "./mention-directory";
 import { MessagePane } from "./message-pane";
@@ -17,7 +19,6 @@ import {
   matchSlashTrigger,
 } from "./slash-candidates";
 import { useOptimisticReedit } from "./optimistic-send-bubble";
-import { useComposerHeight } from "./composer-controls";
 import {
   EMPTY_COMPOSER_SNAPSHOT,
   type ComposerSnapshot,
@@ -115,7 +116,7 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
   it("preserves leading @张小明 when selecting an Agent-scoped command and replaces full mid-token slash", async () => {
     const user = userEvent.setup();
     const onDraftPatch = vi.fn();
-    const inputRef = createRef<HTMLTextAreaElement>();
+    const inputRef = createRef<ChatComposerHandle>();
     const commands = buildSlashCommands([
       {
         agentId: "agent_coder",
@@ -197,9 +198,8 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
         onSubmit={vi.fn()}
       />,
     );
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.setSelectionRange(3, 3);
-    fireEvent.select(textarea);
+    const textbox = screen.getByRole("textbox");
+    setComposerCaretOffset(textbox, 3);
     await user.click(screen.getByText("/effort"));
     expect(onDraftPatch).toHaveBeenCalledWith(
       expect.objectContaining({ draft: "/effort high" }),
@@ -208,7 +208,7 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
 
   it("submits @Agent /stop on a single Enter keypress", () => {
     const onSubmit = vi.fn();
-    const inputRef = createRef<HTMLTextAreaElement>();
+    const inputRef = createRef<ChatComposerHandle>();
     render(
       <ChatComposer
         draftScopeKey="c1"
@@ -273,54 +273,38 @@ describe("bugfix-992 slash, composer & re-edit fixes", () => {
     expect(writeSnapshot).not.toHaveBeenCalled();
   });
 
-  it("re-measures composer height when ResizeObserver reports a width change", () => {
-    const callbacks: ResizeObserverCallback[] = [];
-    const disconnect = vi.fn();
-    class FakeResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        callbacks.push(cb);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect = disconnect;
-    }
-    const prevRO = globalThis.ResizeObserver;
-    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
-
-    try {
-      const ref = createRef<HTMLTextAreaElement>();
-      function Harness() {
-        useComposerHeight(ref, "long draft text", true);
-        return <textarea ref={ref} defaultValue="long draft text" />;
-      }
-      const { unmount } = render(<Harness />);
-      const el = ref.current!;
-      const triggerObserver = () => {
-        for (const cb of callbacks) cb([], {} as ResizeObserver);
-      };
-      let width = 400;
-      let scrollHeight = 40;
-      Object.defineProperty(el, "clientWidth", { configurable: true, get: () => width });
-      Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => scrollHeight });
-      // Prime observer with initial 400px width (jsdom mounts with clientWidth=0 before override).
-      triggerObserver();
-
-      // Width unchanged -> does not overwrite style.height.
-      el.style.height = "99px";
-      triggerObserver();
-      expect(el.style.height).toBe("99px");
-
-      // Width changed (e.g. thread column opened) -> recomputes height.
-      width = 260;
-      scrollHeight = 76;
-      triggerObserver();
-      expect(el.style.height).toBe("78px");
-
-      unmount();
-      expect(disconnect).toHaveBeenCalled();
-    } finally {
-      globalThis.ResizeObserver = prevRO;
-    }
+  it("renders Tiptap paragraph+ composer with native auto-grow surface and ChatComposerHandle focus/contains", () => {
+    const inputRef = createRef<ChatComposerHandle>();
+    render(
+      <ChatComposer
+        draftScopeKey="c-height"
+        isGroup={false}
+        isMobile={false}
+        visible
+        placeholder="Message"
+        cancelReplyLabel="Cancel"
+        inputRef={inputRef}
+        draft={"第一行\n第二行\n第三行"}
+        draftMentions={[]}
+        pending={[]}
+        uploads={[]}
+        retryClock={0}
+        slashDismissed={false}
+        mentionCandidates={[]}
+        renderReplyPreview={() => null}
+        onDraftPatch={vi.fn()}
+        onAddFiles={vi.fn()}
+        onRemovePending={vi.fn()}
+        onRemoveUpload={vi.fn()}
+        onRetryUpload={vi.fn()}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const textbox = screen.getByRole("textbox");
+    expect(textbox.classList.contains("chat-composer-editor")).toBe(true);
+    expect(textbox.querySelectorAll("p")).toHaveLength(3);
+    expect(inputRef.current?.contains(textbox.querySelector("p"))).toBe(true);
+    expect(inputRef.current?.contains(document.body)).toBe(false);
   });
 
   it("keeps composer focus after rAF when choosing Reply or Open Thread from message context menu", () => {

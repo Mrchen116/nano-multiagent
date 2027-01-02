@@ -128,7 +128,7 @@
 
 .pa-guardrail-card.private .pa-guardrail-cta {
   border-color: var(--im-border-strong, #c5cfc6);
-  color: var(--im-accent, #2e6b4f);
+  color: var(--im-action);
 }
 
 .pa-guardrail-card.private .pa-guardrail-cta:hover {

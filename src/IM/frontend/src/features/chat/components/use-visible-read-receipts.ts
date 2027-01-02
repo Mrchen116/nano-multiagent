@@ -101,7 +101,7 @@ export function useVisibleReadReceipts({
         continue;
       }
       const id = el.dataset.messageId;
-      if (!id) continue;
+      if (!id || el.hasAttribute("data-approval-members")) continue;
       const message = messagesByIdRef.current.get(id);
       if (message) matched.push(message);
     }

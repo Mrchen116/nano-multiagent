@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { realpath as realpathCallback } from 'node:fs';
 import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 import type { ComputerBackend, ComputerContent, PreparedAction } from './backend.js';
 import { openMcp } from './mcp.js';
+import { isMcpClientClosed, isMcpTransportClosedError } from './mcp-lifecycle.js';
 import {
   chromeExecutable,
   dailyPrerequisites,
@@ -48,6 +51,62 @@ const reads = new Set<Action>([
   'network',
   'copy',
 ]);
+const realpathNative = promisify(realpathCallback.native);
+
+function stripWin32ExtendedPrefix(path: string): string {
+  return path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+}
+
+async function resolveCanonicalUploadPath(path: string, platform: NodeJS.Platform = process.platform): Promise<string> {
+  if (platform === 'win32') {
+    return stripWin32ExtendedPrefix(await realpathNative(path));
+  }
+  return realpath(path);
+}
+
+/**
+ * Resolve a browser upload path strictly inside `cwd` while excluding the node-private
+ * `NANO_BROWSER_PAIRING_FILE` directory (expanding Windows 8.3 short paths via `realpath.native`).
+ *
+ * Args:
+ *   cwd: Task workspace root directory.
+ *   raw: Requested file path relative to `cwd` or absolute.
+ *   options: Optional overrides for testing across platforms and canonicalization paths.
+ * Returns:
+ *   Canonical file path verified to reside inside `cwd` and outside the private pairing directory.
+ */
+export async function resolveBrowserUploadFile(
+  cwd: string,
+  raw: string,
+  options: {
+    privateFile?: string;
+    platform?: NodeJS.Platform;
+    canonicalize?: (target: string) => Promise<string>;
+  } = {},
+): Promise<string> {
+  const platform = options.platform ?? process.platform;
+  const canonicalize = options.canonicalize ?? (target => resolveCanonicalUploadPath(target, platform));
+  const root = await canonicalize(cwd);
+  const target = await canonicalize(resolve(root, raw));
+  const privateFile = 'privateFile' in options ? options.privateFile : process.env.NANO_BROWSER_PAIRING_FILE;
+  if (privateFile) {
+    const privateDir = await canonicalize(dirname(privateFile)).catch(() => dirname(privateFile));
+    const norm = (p: string) =>
+      platform === 'win32' ? stripWin32ExtendedPrefix(p).replaceAll('/', '\\').toLowerCase() : p;
+    const sepChar = platform === 'win32' ? '\\' : sep;
+    const normTarget = norm(target);
+    const normPrivate = norm(privateDir).replace(platform === 'win32' ? /\\+$/ : /\/+$/, '');
+    if (normTarget === normPrivate || normTarget.startsWith(normPrivate + sepChar)) {
+      throw new Error('Node-private browser data cannot be uploaded.');
+    }
+  }
+  const rel = relative(root, target);
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || !(await stat(target)).isFile()) {
+    throw new Error('Choose a file within the task workspace.');
+  }
+  return target;
+}
+
 const text = (value: string): ComputerContent[] => [{ type: 'text', text: value }];
 function body(content: ComputerContent[]) {
   return content
@@ -131,6 +190,18 @@ exports.default=async ({page})=>{
   }
 };`;
 
+async function removeSeatDir(dir: string | undefined) {
+  if (!dir) return;
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? '';
+    if (!(process.platform === 'win32' && ['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(code))) {
+      throw err;
+    }
+  }
+}
+
 /** One paired extension client or isolated browser for one host-owned task. */
 export class BrowserBackend implements ComputerBackend {
   private client?: Client;
@@ -138,6 +209,9 @@ export class BrowserBackend implements ComputerBackend {
   private mode?: Mode;
   private connection?: Pairing;
   private closed = false;
+  private seatEpoch = 0;
+  private releasePromise?: Promise<void>;
+  private seatDiedPendingAck = false;
   private readonly tabs = new Set<string>();
   private readonly pendingTabs = new Set<string>();
   private seen?: { tab: Tab; snapshot: string; refs: Map<string, string> };
@@ -145,9 +219,66 @@ export class BrowserBackend implements ComputerBackend {
 
   constructor(private readonly cwd: string) {}
 
+  private enqueueCleanup(work: () => Promise<void>): Promise<void> {
+    const prev = this.releasePromise ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(work);
+    const tracked = next.finally(() => {
+      if (this.releasePromise === tracked) this.releasePromise = undefined;
+    });
+    this.releasePromise = tracked;
+    return tracked;
+  }
+
+  private detachDeadSeat(epoch: number) {
+    if (this.seatEpoch !== epoch) return;
+    this.seatEpoch += 1;
+    const deadClient = this.client;
+    const deadDir = this.dir;
+    this.client = undefined;
+    this.mode = undefined;
+    this.dir = undefined;
+    this.connection = undefined;
+    this.clipboard = undefined;
+    this.seen = undefined;
+    this.tabs.clear();
+    this.pendingTabs.clear();
+    if (!this.closed) this.seatDiedPendingAck = true;
+    if (!deadClient && !deadDir) return;
+    void this.enqueueCleanup(async () => {
+      try {
+        await deadClient?.close().catch(() => {});
+      } finally {
+        await removeSeatDir(deadDir);
+      }
+    }).catch(() => {});
+  }
+
+  private syncTransportLiveness() {
+    if (this.client && isMcpClientClosed(this.client)) {
+      this.detachDeadSeat(this.seatEpoch);
+    }
+  }
+
+  private async callMcp(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ComputerContent[]> {
+    this.syncTransportLiveness();
+    const client = this.client;
+    const epoch = this.seatEpoch;
+    if (!client) throw new Error('Open a browser seat first.');
+    try {
+      return await client.call(name, input, signal);
+    } catch (error) {
+      if (isMcpTransportClosedError(error) || isMcpClientClosed(client)) {
+        this.detachDeadSeat(epoch);
+      }
+      throw error;
+    }
+  }
+
   private async start(mode: Mode, signal: AbortSignal, saved?: Pairing) {
     const exe = saved ? await dailyPrerequisites(saved.profile) : await chromeExecutable();
     signal.throwIfAborted();
+    const epoch = ++this.seatEpoch;
+    this.seatDiedPendingAck = false;
     this.dir = await seatDirectory();
     const init = join(this.dir, 'page.cjs');
     await writeFile(init, initCode, { mode: 0o600 });
@@ -181,21 +312,35 @@ export class BrowserBackend implements ComputerBackend {
       argv,
       saved ? { PLAYWRIGHT_MCP_EXTENSION_TOKEN: saved.token } : {},
       this.cwd,
+      { onClose: () => this.detachDeadSeat(epoch) },
     );
-    if (this.closed || signal.aborted) {
-      await client.close();
-      throw new Error('Browser task ended.');
+    if (this.closed || signal.aborted || this.seatEpoch !== epoch || isMcpClientClosed(client)) {
+      await client.close().catch(() => {});
+      throw new Error(this.closed ? 'Browser task ended.' : 'Browser seat failed to start.');
     }
     this.client = client;
     this.mode = mode;
     this.connection = saved;
   }
 
-  private async inventory(signal: AbortSignal): Promise<{ tabs: Tab[]; current: Tab }> {
-    const parts = await this.client!.call('browser_tabs', { action: 'list', _meta: { json: true } }, signal);
+  private async inventoryFor(
+    client: Client,
+    dir: string,
+    signal: AbortSignal,
+    epoch?: number,
+  ): Promise<{ tabs: Tab[]; current: Tab }> {
+    let parts: ComputerContent[];
+    try {
+      parts = await client.call('browser_tabs', { action: 'list', _meta: { json: true } }, signal);
+    } catch (error) {
+      if (epoch !== undefined && (isMcpTransportClosedError(error) || isMcpClientClosed(client))) {
+        this.detachDeadSeat(epoch);
+      }
+      throw error;
+    }
     const rows: string[] = JSON.parse(body(parts)).result.split('\n');
     const data: (Pick<Tab, 'id' | 'revision' | 'url'> | null)[] = JSON.parse(
-      await readFile(join(this.dir!, 'tabs.json'), 'utf8'),
+      await readFile(join(dir, 'tabs.json'), 'utf8'),
     );
     if (rows.length !== data.length) throw new Error('The browser tab list changed. Try the observation again.');
     let active: Tab | undefined;
@@ -215,11 +360,19 @@ export class BrowserBackend implements ComputerBackend {
     return { tabs, current: active };
   }
 
+  private async inventory(signal: AbortSignal): Promise<{ tabs: Tab[]; current: Tab }> {
+    this.syncTransportLiveness();
+    if (!this.client || !this.dir) throw new Error('Open a browser seat first.');
+    return this.inventoryFor(this.client, this.dir, signal, this.seatEpoch);
+  }
+
   private async current(signal: AbortSignal) {
-    if (this.closed || !this.client) throw new Error('Open a browser seat first.');
+    this.syncTransportLiveness();
+    if (this.closed) throw new Error('Browser task ended.');
+    if (!this.client) throw new Error('Open a browser seat first.');
     if (this.connection && (await pairing())?.id !== this.connection.id) {
-      await this.close();
-      throw new Error('Daily Chrome pairing changed. Open a new browser task.');
+      await this.release();
+      throw new Error('Daily Chrome pairing changed. Open a new browser seat.');
     }
     return (await this.inventory(signal)).current;
   }
@@ -230,7 +383,7 @@ export class BrowserBackend implements ComputerBackend {
     return this.tabs.has(t.id) && /^https?:\/\//i.test(t.url);
   }
   private async snapshot(signal: AbortSignal) {
-    const parts = await this.client!.call('browser_snapshot', { _meta: { json: true } }, signal);
+    const parts = await this.callMcp('browser_snapshot', { _meta: { json: true } }, signal);
     type Node = {
       role?: string;
       name?: string;
@@ -269,23 +422,12 @@ export class BrowserBackend implements ComputerBackend {
     return { snapshot: lines.join('\n'), refs };
   }
   private async uploadFile(raw: string) {
-    const root = await realpath(this.cwd);
-    const target = await realpath(resolve(root, raw));
-    const privateFile = process.env.NANO_BROWSER_PAIRING_FILE;
-    if (privateFile) {
-      const privateDir = await realpath(dirname(privateFile)).catch(() => dirname(privateFile));
-      const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
-      if (norm(target) === norm(privateDir) || norm(target).startsWith(norm(privateDir) + sep))
-        throw new Error('Node-private browser data cannot be uploaded.');
-    }
-    const rel = relative(root, target);
-    if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || !(await stat(target)).isFile())
-      throw new Error('Choose a file within the task workspace.');
-    return target;
+    return resolveBrowserUploadFile(this.cwd, raw);
   }
 
   async prepare(actionName: string, input: Record<string, unknown>, signal: AbortSignal): Promise<PreparedAction> {
     if (this.closed) throw new Error('Browser task ended.');
+    this.syncTransportLiveness();
     if (!Object.hasOwn(operations, actionName)) throw new Error('Unknown browser action. Use describe.');
     const action = actionName as Action;
     if (Object.keys(input).some((k) => !(operations[action] as readonly string[]).includes(k)))
@@ -300,6 +442,7 @@ export class BrowserBackend implements ComputerBackend {
               'First open with url and optional mode (daily or isolated). Use snapshot before ref-based actions; screenshot returns the image plus its saved local file path (for send_message local_images). tab is the ID returned by tabs. copy takes text seen on this page; paste uses only this task’s clipboard. Actions and fields: ' +
                 JSON.stringify(operations),
             );
+          this.syncTransportLiveness();
           const saved = await pairing();
           let daily =
             'not_paired: Ask the owner to connect Daily Chrome in [Settings -> Computers](/settings/nodes?pair_browser=1), or choose isolated mode.';
@@ -340,21 +483,28 @@ export class BrowserBackend implements ComputerBackend {
         access: 'review',
         evidence: `Open ${mode} browser at ${publicUrl(url!.href)}`,
         run: async (sig) => {
+          this.syncTransportLiveness();
+          if (this.releasePromise) {
+            await this.releasePromise;
+            sig.throwIfAborted();
+          }
           if (this.client || this.closed) throw new Error('Browser seat changed.');
+          let started = false;
           try {
             if (saved && (await pairing())?.id !== saved.id)
               throw new Error('Browser pairing changed. Request the action again.');
             await this.start(mode, sig, saved);
+            started = true;
             const initial = await this.current(sig);
             if (initial.url !== 'about:blank' && initial.url !== 'chrome://newtab/')
               throw new Error('The new browser seat did not start on a blank tab.');
             this.tabs.add(initial.id);
             if (this.connection) await recordCheck(this.connection.id, 'verified');
-            await this.client!.call('browser_navigate', { url: url!.href }, sig);
+            await this.callMcp('browser_navigate', { url: url!.href }, sig);
             const landed = await this.current(sig);
             return text(`Browser seat opened at ${publicUrl(landed.url)}. Use snapshot to observe the page.`);
           } catch (error) {
-            if (this.connection && !this.tabs.size) await recordCheck(this.connection.id, 'reconnect');
+            if (saved && started && !this.tabs.size) await recordCheck(saved.id, 'reconnect');
             await this.release();
             if (mode === 'daily')
               throw new Error(
@@ -365,7 +515,34 @@ export class BrowserBackend implements ComputerBackend {
         },
       };
     }
-    const tab = await this.current(signal);
+    let tab: Tab;
+    if (action === 'close_tab' && !this.client && this.seatDiedPendingAck) {
+      return {
+        access: 'review',
+        evidence: 'close_tab · dead browser seat',
+        run: async () => {
+          if (this.releasePromise) await this.releasePromise;
+          this.seatDiedPendingAck = false;
+          return text('Browser seat released.');
+        },
+      };
+    }
+    try {
+      tab = await this.current(signal);
+    } catch (error) {
+      if (action === 'close_tab' && !this.client && this.seatDiedPendingAck) {
+        return {
+          access: 'review',
+          evidence: 'close_tab · dead browser seat',
+          run: async () => {
+            if (this.releasePromise) await this.releasePromise;
+            this.seatDiedPendingAck = false;
+            return text('Browser seat released.');
+          },
+        };
+      }
+      throw error;
+    }
     if (!['tabs', 'select_tab'].includes(action)) {
       if (!this.owned(tab))
         throw new Error('Current tab does not belong to this browser task. Use tabs and select_tab.');
@@ -391,17 +568,34 @@ export class BrowserBackend implements ComputerBackend {
       access: reads.has(action) ? 'observe' : 'review',
       evidence,
       run: async (sig) => {
-        const live = await this.current(sig);
+        if (action === 'close_tab') {
+          this.syncTransportLiveness();
+          if (!this.client && this.seatDiedPendingAck) {
+            if (this.releasePromise) await this.releasePromise;
+            this.seatDiedPendingAck = false;
+            return text('Browser seat released.');
+          }
+        }
+        let live: Tab;
+        try {
+          live = await this.current(sig);
+        } catch (error) {
+          if (action === 'close_tab' && !this.client && this.seatDiedPendingAck) {
+            if (this.releasePromise) await this.releasePromise;
+            this.seatDiedPendingAck = false;
+            return text('Browser seat released.');
+          }
+          throw error;
+        }
         if (!sameDocument(tab, live))
           throw new Error('Browser target changed. Observe the page and request the action again.');
-        const client = this.client!;
         if (action === 'tabs' || action === 'select_tab') {
           const list = (await this.inventory(sig)).tabs.filter((t) => this.owned(t));
           if (action === 'tabs')
             return text(JSON.stringify(list.map((t) => ({ tab: t.id, current: t.id === live.id, label: label(t) }))));
           const chosen = list.find((t) => t.id === field(input, 'tab'));
           if (!chosen) throw new Error('Unknown task tab.');
-          await client.call('browser_tabs', { action: 'select', index: chosen.index }, sig);
+          await this.callMcp('browser_tabs', { action: 'select', index: chosen.index }, sig);
           if (!sameDocument(chosen, await this.current(sig))) throw new Error('Selected tab changed. List tabs again.');
           this.seen = undefined;
           return text('Tab selected.');
@@ -426,7 +620,7 @@ export class BrowserBackend implements ComputerBackend {
             console: 'browser_console_messages',
             network: 'browser_network_requests',
           }[action];
-          const parts = await client.call(name, action === 'screenshot' ? { type: 'jpeg' } : {}, sig);
+          const parts = await this.callMcp(name, action === 'screenshot' ? { type: 'jpeg' } : {}, sig);
           if (!sameDocument(live, await this.current(sig))) throw new Error('Page changed while reading. Retry.');
           if (action === 'screenshot') {
             const images = parts.filter((p) => p.type === 'image');
@@ -466,21 +660,30 @@ export class BrowserBackend implements ComputerBackend {
           throw new Error('Target control changed. Request a fresh snapshot.');
         this.seen = undefined;
         if (action === 'navigate' || action === 'new_tab') {
-          if (action === 'navigate') await client.call('browser_navigate', { url: url!.href }, sig);
+          if (action === 'navigate') await this.callMcp('browser_navigate', { url: url!.href }, sig);
           else {
             const marker = 'about:blank#nano-' + randomUUID();
             this.pendingTabs.add(marker);
-            await client.call('browser_tabs', { action: 'new', url: marker }, sig);
+            await this.callMcp('browser_tabs', { action: 'new', url: marker }, sig);
             const created = await this.current(sig);
             if (created.url !== marker) throw new Error('New tab changed before binding.');
             this.tabs.add(created.id);
             this.pendingTabs.delete(marker);
-            await client.call('browser_navigate', { url: url!.href }, sig);
+            await this.callMcp('browser_navigate', { url: url!.href }, sig);
           }
           const landed = await this.current(sig);
           return text(`Navigated to ${publicUrl(landed.url)}. Use snapshot to observe the page.`);
         } else if (action === 'close_tab') {
-          await client.call('browser_tabs', { action: 'close', index: live.index }, sig);
+          try {
+            await this.callMcp('browser_tabs', { action: 'close', index: live.index }, sig);
+          } catch (error) {
+            if (!this.client && this.seatDiedPendingAck) {
+              if (this.releasePromise) await this.releasePromise;
+              this.seatDiedPendingAck = false;
+              return text('Tab closed; browser seat released.');
+            }
+            throw error;
+          }
           this.tabs.delete(live.id);
           if (!this.tabs.size) {
             await this.release();
@@ -489,16 +692,16 @@ export class BrowserBackend implements ComputerBackend {
           return text('Tab closed.');
         } else if (action === 'upload') {
           if ((await this.uploadFile(field(input, 'path'))) !== file) throw new Error('Upload target changed.');
-          await client.call('browser_file_upload', { paths: [file] }, sig);
+          await this.callMcp('browser_file_upload', { paths: [file] }, sig);
         } else if (action === 'click') {
           const beforeIds = new Set((await this.inventory(sig)).tabs.map((t) => t.id));
-          await client.call('browser_click', { target: input.ref }, sig);
+          await this.callMcp('browser_click', { target: input.ref }, sig);
           const after = await this.inventory(sig);
           for (const t of after.tabs) {
             if (!beforeIds.has(t.id)) this.tabs.add(t.id);
           }
           return text(`Action completed on ${publicUrl(after.current.url)}. Use snapshot to verify the result.`);
-        } else await client.call('browser_type', { target: input.ref, text: value }, sig);
+        } else await this.callMcp('browser_type', { target: input.ref, text: value }, sig);
         return text('Action completed. Use snapshot to verify the result.');
       },
     };
@@ -510,33 +713,47 @@ export class BrowserBackend implements ComputerBackend {
   }
 
   private async release() {
-    try {
-      if (this.mode === 'daily' && this.client && (this.tabs.size || this.pendingTabs.size)) {
-        // Chrome keeps extension tab groups on disconnect. Leave any tabs added by the user alone.
-        const signal = AbortSignal.timeout(5000);
-        try {
-          if (this.pendingTabs.size) {
-            for (const tab of (await this.inventory(signal)).tabs)
-              if (this.pendingTabs.has(tab.url)) this.tabs.add(tab.id);
+    const client = this.client;
+    const dir = this.dir;
+    const mode = this.mode;
+    const tabs = new Set(this.tabs);
+    const pendingTabs = new Set(this.pendingTabs);
+    this.seatEpoch += 1;
+    this.client = undefined;
+    this.mode = undefined;
+    this.dir = undefined;
+    this.connection = undefined;
+    this.clipboard = undefined;
+    this.seen = undefined;
+    this.tabs.clear();
+    this.pendingTabs.clear();
+    this.seatDiedPendingAck = false;
+
+    await this.enqueueCleanup(async () => {
+      try {
+        if (mode === 'daily' && client && !isMcpClientClosed(client) && (tabs.size || pendingTabs.size) && dir) {
+          // Chrome keeps extension tab groups on disconnect. Leave any tabs added by the user alone.
+          const signal = AbortSignal.timeout(5000);
+          try {
+            if (pendingTabs.size) {
+              for (const tab of (await this.inventoryFor(client, dir, signal)).tabs)
+                if (pendingTabs.has(tab.url)) tabs.add(tab.id);
+            }
+            for (const id of tabs) {
+              const live = (await this.inventoryFor(client, dir, signal)).tabs.find((t) => t.id === id);
+              if (live) await client.call('browser_tabs', { action: 'close', index: live.index }, signal);
+            }
+          } catch {
+            // Transport may die mid-release; still close client and remove temporary seat directory.
+          } finally {
+            await client.close().catch(() => {});
           }
-          for (const id of this.tabs) {
-            const live = (await this.inventory(signal)).tabs.find((t) => t.id === id);
-            if (live) await this.client.call('browser_tabs', { action: 'close', index: live.index }, signal);
-          }
-        } finally {
-          await this.client.close();
+        } else {
+          await client?.close().catch(() => {});
         }
-      } else await this.client?.close();
-    } finally {
-      if (this.dir) await rm(this.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-      this.client = undefined;
-      this.mode = undefined;
-      this.dir = undefined;
-      this.connection = undefined;
-      this.clipboard = undefined;
-      this.seen = undefined;
-      this.tabs.clear();
-      this.pendingTabs.clear();
-    }
+      } finally {
+        await removeSeatDir(dir);
+      }
+    });
   }
 }

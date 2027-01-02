@@ -302,9 +302,14 @@ export function useTaskCardNodes(refs: TaskCardRef[], nearby: boolean) {
   return useQueries({
     queries: refs.map(ref => ({
       queryKey: ["task-graphs", userId, "nodes", ref.graph_id, ref.node_id],
-      // Resume before scrolling back into view, including completed work reopened without a notice.
-      enabled: (query: Query<TaskGraphSummary | null>) => nearby ||
-        (query.state.data?.status !== "done" && query.state.data?.status !== "closed"),
+      // Only keep offscreen cards active when they have a known non-terminal status;
+      // unavailable (null), errored/unfetched (undefined), and done/closed cards pause
+      // polling while offscreen and resume immediately when scrolled back into view.
+      enabled: (query: Query<TaskGraphSummary | null>) => {
+        if (nearby) return true;
+        const status = query.state.data?.status;
+        return Boolean(status && status !== "done" && status !== "closed");
+      },
       queryFn: ({ signal }: { signal: AbortSignal }) => queueCard(client, userId, ref, signal),
       retry: false,
       refetchOnWindowFocus: "always" as const,

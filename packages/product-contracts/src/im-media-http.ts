@@ -6,10 +6,16 @@ import { imJsonOperation, imRequestPath, type PathArgs } from './im-json-operati
 export {
   DENIED_HTML_PREVIEW_EXTENSIONS,
   DENIED_HTML_PREVIEW_MIMES,
+  MAX_CONCURRENT_ATTACHMENT_UPLOADS,
+  MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
+  MAX_MESSAGE_ATTACHMENTS,
   PLAYABLE_VIDEO_EXTENSIONS,
   PLAYABLE_VIDEO_MIME_TYPES,
   isHtmlAttachment,
   isVideoAttachment,
+  normalizeUploadedAttachmentMime,
+  resolveAttachmentUploadByteLimit,
   resolvePlayableVideoMime,
 } from './attachment-media.js';
 

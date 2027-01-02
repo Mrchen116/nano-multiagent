@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
+import { humanizeModelLabel } from "../models/humanize-model-label";
 import { cliRuntimeLabel } from "./agent-model-field";
 import { AgentConfigRequestError, verifyRuntime, type MainAgentRuntime, type RuntimeVerification, type WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 
@@ -19,19 +20,66 @@ type Status =
 
 const text = (zh: string, en: string) => getCurrentLanguage() === "zh" ? zh : en;
 
-export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRuntimeCatalogItem[] = [], platformDefault?: string | null) {
+export function runtimeSummaryParts(candidate: Candidate, entries: readonly WorkerRuntimeCatalogItem[] = [], platformDefault?: string | null) {
   const runtime = candidate.main_runtime ?? "dsh";
   const entry = entries.find(item => item.runtime === runtime);
   const engine = runtime === "dsh" ? text("内置 API", "Built-in API") : cliRuntimeLabel(runtime, entry);
   const model = candidate.default_model || (runtime === "dsh" ? platformDefault : entry?.default_model);
-  const modelName = entry?.models?.find(item => item.id === model)?.display_name || model;
-  return engine + " · " + (modelName || text("默认模型", "Default model"));
+  const explicitDisplay = entry?.models?.find(item => item.id === model)?.display_name;
+  const modelName = humanizeModelLabel(explicitDisplay || model) || text("默认模型", "Default model");
+  return { engine, modelName };
 }
 
-/** Explain only known rejection codes without exposing runtime diagnostics. */
-export function runtimeRecoveryReason(code?: string | null) {
+export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRuntimeCatalogItem[] = [], platformDefault?: string | null) {
+  const { engine, modelName } = runtimeSummaryParts(candidate, entries, platformDefault);
+  return engine + " · " + modelName;
+}
+
+export function AgentRuntimeSummaryBar({
+  candidate,
+  entries,
+  platformDefault,
+  showTestButton,
+  testDisabled,
+  onStartTest,
+  zh,
+}: {
+  candidate: Candidate;
+  entries?: readonly WorkerRuntimeCatalogItem[];
+  platformDefault?: string | null;
+  showTestButton: boolean;
+  testDisabled: boolean;
+  onStartTest: () => void;
+  zh: boolean;
+}) {
+  const { engine, modelName } = runtimeSummaryParts(candidate, entries, platformDefault);
+  return (
+    <div className="im-agent-runtime-bar" data-testid="agent-runtime-summary-bar">
+      <div className="im-agent-runtime-meta">
+        <span>{zh ? "当前配置" : "Current"}</span>
+        <span className="im-agent-runtime-engine-pill">{engine}</span>
+        <span className="im-agent-runtime-model-pill">{modelName}</span>
+      </div>
+      {showTestButton && (
+        <button
+          type="button"
+          className="im-agent-share-btn"
+          disabled={testDisabled}
+          onClick={onStartTest}
+        >
+          {zh ? "测试模型" : "Test model"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Return a specific runtime/verification recovery reason when the code is known; otherwise null. */
+export function knownRuntimeRecoveryReason(code?: string | null): string | null {
   switch (code) {
     case "node_updating": return text("所属电脑正在更新，请等更新完成后重试。", "The computer is updating. Retry when the update finishes.");
+    case "agent_deletion_cleanup_incomplete": return text("该助手已删除，但本地清理未完成，已无法继续使用。请前往删除状态彻底清理。", "This assistant has been deleted, but local cleanup did not finish and it can no longer be used. Go to deletion status to finish removing it.");
+    case "agent_deletion_requested": return text("该助手正在删除中，无法修改设置。请前往删除状态查看进度。", "This assistant is being deleted and cannot be edited. Go to deletion status to check progress.");
     case "config_operation_pending": return text("正在应用配置，请等配置生效后重试。", "Configuration is being applied. Retry when it finishes.");
     case "agent_disabled": return text("助手未启用，请先启用助手再重试。", "Enable the assistant before retrying.");
     case "agent_node_offline": return text("所属电脑已离线，请等电脑上线后重试。", "The computer is offline. Retry when it reconnects.");
@@ -52,8 +100,14 @@ export function runtimeRecoveryReason(code?: string | null) {
     case "network_unreachable": return text("无法连接模型服务，请检查电脑的网络和服务地址。", "Check the computer’s network and the service URL.");
     case "empty_response": return text("模型没有返回内容，请重试或换一个模型。", "No reply from the model. Retry or choose another model.");
     case "connection_failed": return text("引擎连接失败，请检查引擎设置后重试。", "Could not connect. Check the engine settings and retry.");
-    default: return text("请检查电脑连接和模型设置后重试。", "Check the computer connection and model settings, then retry.");
+    default: return null;
   }
+}
+
+/** Explain only known rejection codes without exposing runtime diagnostics. */
+export function runtimeRecoveryReason(code?: string | null) {
+  return knownRuntimeRecoveryReason(code)
+    ?? text("请检查电脑连接和模型设置后重试。", "Check the computer connection and model settings, then retry.");
 }
 
 /** Keep a verification and any exception bound to the exact draft that started it. */
@@ -132,7 +186,7 @@ export function RuntimeFeedback({check, intent, target, current}: {
       {intent === "switch" && text("通过后可能中断当前处理。", " This may interrupt work in progress.")}</>}
     {status?.phase === "passed" && <>{text("模型测试通过。", "Model test passed. ")}<strong>{target}</strong></>}
     {status?.phase === "checking" && <>{text("正在验证 ", "Checking ")}<strong>{target}</strong>…
-      <button type="button" className="ml-2 text-[var(--im-accent)] hover:underline" onClick={cancel}>{text("取消验证","Cancel verification")}</button></>}
+      <button type="button" className="ml-2 text-[var(--im-action)] hover:underline" onClick={cancel}>{text("取消验证","Cancel verification")}</button></>}
     {status?.phase === "applying" && <>{status.skipped ? text("未验证，","Unverified. ") : text("已验证，","Verified. ")}{action} {target}</>}
     {status?.phase === "failed" && <>
       <strong className="text-red-700">{target} · {status.message}</strong> {unchanged}
@@ -142,7 +196,7 @@ export function RuntimeFeedback({check, intent, target, current}: {
         <button type="button" className="ml-2 underline" onClick={status.proceed}>
           {creating ? text("仍然创建","Create anyway") : text("仍然切换","Switch anyway")}
         </button>
-        <button type="button" className="ml-2 text-[var(--im-accent)]" onClick={cancel}>{text("取消","Cancel")}</button>
+        <button type="button" className="ml-2 text-[var(--im-action)]" onClick={cancel}>{text("取消","Cancel")}</button>
       </div>}
     </>}
   </div>;

@@ -85,7 +85,7 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
   for(const {user_id} of added) adjustUnread(db,m.conversation_id,m.thread_root_id,user_id,1);
 }
 
-function adjustUnread(db:DatabaseSync,cid:string,root:string,userId:string,delta:number):void {
+export function adjustUnread(db:DatabaseSync,cid:string,root:string,userId:string,delta:number):void {
   db.prepare('UPDATE thread_follows SET unread_count=max(0,unread_count+?) WHERE conversation_id=? AND root_message_id=? AND user_id=?').run(delta,cid,root,userId);
   db.prepare('UPDATE conversation_participants SET unread_count=max(0,unread_count+?) WHERE conversation_id=? AND user_id=?').run(delta,cid,userId);
 }

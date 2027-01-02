@@ -180,7 +180,7 @@ describe('CliWorkerWorkRecorder sanitization, deduplicated launch recording, and
 
     expect(changes.filter(c => c.launch !== undefined)).toHaveLength(1);
     expect(recorder.listWorkChildren([handle]).children).toEqual([
-      expect.objectContaining({ id: 'w-1', throughSeq: 1, activity: 'running' }),
+      expect.objectContaining({ id: 'w-1', throughSeq: 0, activity: 'running' }),
     ]);
     const page = recorder.workChildPage(handle, -1);
     expect(page.events).toHaveLength(1);

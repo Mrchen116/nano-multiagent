@@ -63,6 +63,10 @@ root = Col([Input($n, "数量", "number"), Svg([Rect(0, 0, @Clamp($n * 10, 0, 10
     expect(() => validateInteractiveSource(`$draft = "Hello"
 root = Button("Adopt", @ComposeMessage("c_target", @Capitalize($draft)))`)).not.toThrow();
   });
+  it('identifies Crewden in the ComposeMessage target error', () => {
+    expect(() => validateInteractiveSource('root = Button("Adopt", @ComposeMessage("bad target", "Hello"))'))
+      .toThrow(/explicit Crewden IM conversation id/);
+  });
   it('accepts registered queries/mutations but not a write query', () => {
     expect(() => validateInteractiveSource(`data = Query("conversation_messages", {limit:5}, [])
 ask = Mutation("continue_conversation", {message:"解释"})

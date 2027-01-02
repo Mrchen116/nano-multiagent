@@ -117,6 +117,7 @@ struct IMAuthConfig: Codable, Sendable, Equatable, IMHTTPReply {
     let email_verification_required: Bool
     let password_reset_mode: String
     let oauth_providers: [String]
+    var node_secret_policy: String? = nil
     var solo_mode: Bool? = nil
     var team_name: String = ""
     var public_application_enabled: Bool = false

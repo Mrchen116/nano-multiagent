@@ -211,12 +211,14 @@ export function createCoordinatedTestTab(
   const runtime = createUserStreamRuntime(deps);
   const events: UserStreamEvent[] = [];
   const statuses: UserStreamConnectionStatus[] = [];
+  const admissions: Array<string | null> = [];
   const continuities: Array<string | null> = [];
   const dispose = runtime.subscribe({
     onEvent: (ev) => events.push(ev),
     onConnectionStatus: (st) => statuses.push(st),
+    onAdmission: (acc) => admissions.push(acc),
     onReadContinuity: (acc) => continuities.push(acc),
   });
   disposers.push(dispose);
-  return { runtime, events, statuses, continuities, cursors, sync, dispose };
+  return { runtime, events, statuses, admissions, continuities, cursors, sync, dispose };
 }

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
-import { lstat, readFile, rm, unlink } from 'node:fs/promises';
+import { createReadStream, existsSync, realpathSync } from 'node:fs';
+import { access, lstat, readFile, rm, unlink } from 'node:fs/promises';
 import { join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -11,6 +11,7 @@ import { atomicPrivate } from './lifecycle.js';
 import { loadNodeRelease } from './release.js';
 
 const exec = promisify(execFile);
+const TAR_BIN = resolveWindowsSystemBinary('tar');
 
 export const RUNTIME_MANIFEST_FILE = '.runtime-manifest.json';
 
@@ -60,6 +61,69 @@ export function stripWindowsVerbatimPrefix(rawPath: string): string {
     return rawPath.slice(4);
   }
   return rawPath;
+}
+
+/** Extract a `.tar.gz` archive into `destDir` via stdin + `cwd` so Windows `tar.exe` narrow ANSI argv never corrupts Unicode paths. */
+export async function extractTarGz(
+  archivePath: string,
+  destDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  await access(archivePath);
+  const workDir = process.platform === 'win32' ? stripWindowsVerbatimPrefix(destDir) : destDir;
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (error) rejectPromise(error);
+      else resolvePromise();
+    };
+    const stream = createReadStream(archivePath);
+    const child = execFile(
+      TAR_BIN,
+      ['-xzf', '-'],
+      { cwd: workDir, signal, windowsHide: true, maxBuffer: 10 * 1024 * 1024 },
+      (error, _stdout, stderr) => {
+        stream.destroy();
+        if (error) {
+          if (signal?.aborted) {
+            finish(error);
+            return;
+          }
+          const detail = typeof stderr === 'string' && stderr.trim() ? `: ${stderr.trim()}` : '';
+          finish(new Error(`Extract ${archivePath} to ${workDir} failed${detail}`, { cause: error }));
+          return;
+        }
+        finish();
+      },
+    );
+    stream.on('error', (error) => {
+      child.kill();
+      finish(error);
+    });
+    if (!child.stdin) {
+      stream.destroy();
+      child.kill();
+      finish(new Error(`tar process stdin unavailable for ${archivePath}`));
+      return;
+    }
+    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (
+        error.code === 'EPIPE' ||
+        error.code === 'EOF' ||
+        error.code === 'ECONNRESET' ||
+        error.code === 'ERR_STREAM_DESTROYED'
+      ) {
+        return;
+      }
+      stream.destroy();
+      child.kill();
+      finish(error);
+    });
+    stream.pipe(child.stdin);
+  });
 }
 
 /** Canonicalize a filesystem path for cross-process identity comparisons (handles 8.3 names, junctions, and win32 case). */

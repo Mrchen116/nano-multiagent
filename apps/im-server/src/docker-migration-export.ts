@@ -1,15 +1,21 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { chmod, link, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { chmod, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
-import { createGzip } from "node:zlib";
 import bcrypt from "bcryptjs";
 import { classifyOriginSecurity } from "@nano/product-contracts";
-import { createWindowsPrivate } from "./windows-private.js";
 import { openDatabase } from "./db.js";
+import {
+  cleanupStaleStagingDirs,
+  preparePrivateStagingDir,
+  writeTarGzArchive,
+  type ArchivePlatformOps,
+} from "./docker-migration-archive.js";
 import { humanUserSql, isReservedUsername } from "./identity.js";
+
+export { NON_NTFS_SECURITY_NOTICE, type ArchivePlatformOps } from "./docker-migration-archive.js";
 
 export class DockerMigrationExportError extends Error {
   constructor(
@@ -27,8 +33,10 @@ export interface ExportDockerMigrationInput {
   adminUsername: string;
   adminPassword: string;
   publicUrl: string;
-  /** Optional fault-injection hook used by unit tests to verify ENOSPC cleanup and error mapping. */
-  onBeforeArchive?: () => Promise<void> | void;
+  /** Optional fault-injection / inspection hook used by unit tests before archiving starts. */
+  onBeforeArchive?: (ctx: { stagingDir: string }) => Promise<void> | void;
+  /** Optional low-level platform hooks used by unit tests to simulate Windows/POSIX filesystem tiers. */
+  platformOps?: ArchivePlatformOps;
 }
 
 export interface ExportDockerMigrationResult {
@@ -38,6 +46,8 @@ export interface ExportDockerMigrationResult {
   size_bytes: number;
   admin_username: string;
   public_url: string;
+  storage_acl_protected?: boolean;
+  security_notice?: string;
 }
 
 const EPHEMERAL_TABLES_TO_CLEAR = [
@@ -153,21 +163,6 @@ function formatArchiveTimestamp(now = new Date()): string {
     `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
     `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
   );
-}
-
-async function cleanupStaleStagingDirs(outputDir: string): Promise<void> {
-  let entries;
-  try {
-    entries = await readdir(outputDir, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  for (const entry of entries) {
-    if (entry.name.startsWith(".staging-")) {
-      await rm(join(outputDir, entry.name), { recursive: true, force: true });
-    }
-  }
 }
 
 async function copyMediaDirectory(srcDir: string, dstDir: string): Promise<void> {
@@ -304,246 +299,12 @@ function renderMigrationReadme(params: {
   ].join("\n");
 }
 
-function writeOctalField(buf: Buffer, offset: number, length: number, value: number): void {
-  const digits = length - 1;
-  const octal = Math.max(0, Math.floor(value)).toString(8).padStart(digits, "0");
-  if (octal.length > digits) {
-    throw new Error(`Tar header value ${value} overflows ${length}-byte octal field`);
-  }
-  buf.write(octal, offset, digits, "ascii");
-  buf[offset + digits] = 0;
-}
-
-function splitUstarNameAndPrefix(entryPath: string): {
-  name: string;
-  prefix: string;
-  needsPax: boolean;
-} {
-  const hasNonAscii = /[^\x20-\x7e]/.test(entryPath);
-  const totalBytes = Buffer.byteLength(entryPath, "utf8");
-  if (!hasNonAscii && totalBytes <= 100) {
-    return { name: entryPath, prefix: "", needsPax: false };
-  }
-  if (!hasNonAscii && totalBytes <= 255) {
-    for (let idx = entryPath.length - 1; idx > 0; idx--) {
-      if (entryPath[idx] !== "/") continue;
-      const prefix = entryPath.slice(0, idx);
-      const name = entryPath.slice(idx + 1);
-      if (
-        name.length > 0 &&
-        Buffer.byteLength(name, "utf8") <= 100 &&
-        Buffer.byteLength(prefix, "utf8") <= 155
-      ) {
-        return { name, prefix, needsPax: false };
-      }
-    }
-  }
-  const asciiFallback = entryPath.replace(/[^\x20-\x7e]/g, "_");
-  return {
-    name: asciiFallback.slice(-100),
-    prefix: "",
-    needsPax: true,
-  };
-}
-
-function formatPaxRecord(key: string, value: string): Buffer {
-  const tail = ` ${key}=${value}\n`;
-  const tailBytes = Buffer.byteLength(tail, "utf8");
-  let digits = String(tailBytes + 1).length;
-  while (String(tailBytes + digits).length !== digits) {
-    digits = String(tailBytes + digits).length;
-  }
-  return Buffer.from(`${tailBytes + digits}${tail}`, "utf8");
-}
-
-function buildUstarHeader(params: {
-  name: string;
-  prefix?: string;
-  mode: number;
-  uid: number;
-  gid: number;
-  size: number;
-  mtime: number;
-  typeflag: "0" | "5" | "x";
-}): Buffer {
-  const header = Buffer.alloc(512, 0);
-  header.write(params.name, 0, Math.min(100, Buffer.byteLength(params.name, "ascii")), "ascii");
-  writeOctalField(header, 100, 8, params.mode);
-  writeOctalField(header, 108, 8, params.uid);
-  writeOctalField(header, 116, 8, params.gid);
-  writeOctalField(header, 124, 12, params.size);
-  writeOctalField(header, 136, 12, params.mtime);
-  header.fill(0x20, 148, 156);
-  header[156] = params.typeflag.charCodeAt(0);
-  header.write("ustar", 257, 5, "ascii");
-  header[262] = 0;
-  header.write("00", 263, 2, "ascii");
-  header.write("node", 265, 4, "ascii");
-  header.write("node", 297, 4, "ascii");
-  writeOctalField(header, 329, 8, 0);
-  writeOctalField(header, 337, 8, 0);
-  if (params.prefix) {
-    header.write(params.prefix, 345, Math.min(155, Buffer.byteLength(params.prefix, "ascii")), "ascii");
-  }
-  let checksum = 0;
-  for (let i = 0; i < 512; i++) checksum += header[i]!;
-  const chkOctal = checksum.toString(8).padStart(6, "0");
-  header.write(chkOctal, 148, 6, "ascii");
-  header[154] = 0;
-  header[155] = 0x20;
-  return header;
-}
-
-interface TarEntrySpec {
-  archivePath: string;
-  fsPath: string;
-  isDirectory: boolean;
-  mode: number;
-  size: number;
-}
-
-async function collectTarEntries(
-  fsDir: string,
-  archivePrefix: string,
-  out: TarEntrySpec[],
-): Promise<void> {
-  out.push({
-    archivePath: `${archivePrefix}/`,
-    fsPath: fsDir,
-    isDirectory: true,
-    mode: 0o700,
-    size: 0,
-  });
-  const names = (await readdir(fsDir)).sort((a, b) => a.localeCompare(b));
-  for (const name of names) {
-    const childFs = join(fsDir, name);
-    const childArc = `${archivePrefix}/${name}`;
-    const info = await lstat(childFs);
-    if (info.isSymbolicLink()) continue;
-    if (info.isDirectory()) {
-      await collectTarEntries(childFs, childArc, out);
-    } else if (info.isFile()) {
-      out.push({
-        archivePath: childArc,
-        fsPath: childFs,
-        isDirectory: false,
-        mode: 0o600,
-        size: info.size,
-      });
-    }
-  }
-}
-
-async function writeTarGzArchive(
-  sourceBundleDir: string,
-  bundleFolderName: string,
-  destinationTarGzPath: string,
-): Promise<void> {
-  const entries: TarEntrySpec[] = [];
-  await collectTarEntries(sourceBundleDir, bundleFolderName, entries);
-  const mtime = Math.floor(Date.now() / 1000);
-  // Keep even the first gzip bytes under the private ACL, outside the tar input.
-  const tempPath = process.platform === "win32"
-    ? join(dirname(sourceBundleDir), "archive.tmp")
-    : `${destinationTarGzPath}.${randomUUID()}.tmp`;
-  const gzip = createGzip({ level: 6 });
-  const outStream = createWriteStream(tempPath, { flags: process.platform === "win32" ? "r+" : "w", mode: 0o600 });
-  const pipeDone = pipeline(gzip, outStream);
-
-  const writeChunk = async (chunk: Buffer): Promise<void> => {
-    if (!gzip.write(chunk)) {
-      await new Promise<void>((resolveDrain, rejectDrain) => {
-        const onDrain = () => {
-          gzip.off("error", onError);
-          resolveDrain();
-        };
-        const onError = (err: Error) => {
-          gzip.off("drain", onDrain);
-          rejectDrain(err);
-        };
-        gzip.once("drain", onDrain);
-        gzip.once("error", onError);
-      });
-    }
-  };
-
-  try {
-    let paxCounter = 0;
-    for (const entry of entries) {
-      const split = splitUstarNameAndPrefix(entry.archivePath);
-      if (split.needsPax) {
-        const paxPayload = formatPaxRecord("path", entry.archivePath);
-        const paxHeader = buildUstarHeader({
-          name: `PaxHeaders.0/entry-${++paxCounter}`,
-          mode: 0o600,
-          uid: 1000,
-          gid: 1000,
-          size: paxPayload.length,
-          mtime,
-          typeflag: "x",
-        });
-        await writeChunk(paxHeader);
-        await writeChunk(paxPayload);
-        const paxRemainder = paxPayload.length % 512;
-        if (paxRemainder !== 0) {
-          await writeChunk(Buffer.alloc(512 - paxRemainder, 0));
-        }
-      }
-
-      const header = buildUstarHeader({
-        name: split.name,
-        prefix: split.prefix,
-        mode: entry.mode,
-        uid: 1000,
-        gid: 1000,
-        size: entry.isDirectory ? 0 : entry.size,
-        mtime,
-        typeflag: entry.isDirectory ? "5" : "0",
-      });
-      await writeChunk(header);
-
-      if (!entry.isDirectory && entry.size > 0) {
-        let written = 0;
-        for await (const chunk of createReadStream(entry.fsPath)) {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          written += buf.length;
-          await writeChunk(buf);
-        }
-        if (written !== entry.size) {
-          throw new Error(`Size changed while archiving ${basename(entry.fsPath)}`);
-        }
-        const remainder = written % 512;
-        if (remainder !== 0) {
-          await writeChunk(Buffer.alloc(512 - remainder, 0));
-        }
-      }
-    }
-
-    await writeChunk(Buffer.alloc(1024, 0));
-    gzip.end();
-    await pipeDone;
-    if (process.platform === "win32") {
-      // Publish the same protected file without replacing an existing export.
-      // Staging cleanup removes its temporary name.
-      await link(tempPath, destinationTarGzPath);
-    } else {
-      await chmod(tempPath, 0o600).catch(() => {});
-      await rename(tempPath, destinationTarGzPath);
-    }
-  } catch (error) {
-    gzip.destroy();
-    outStream.destroy();
-    await pipeDone.catch(() => {});
-    await rm(tempPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
 /** Create an online read-only snapshot of a Desktop Solo SQLite database and package a non-root UID 1000 Docker Compose bundle. */
 export async function exportDockerMigrationArchive(
   input: ExportDockerMigrationInput,
 ): Promise<ExportDockerMigrationResult> {
   let stagingDir: string | undefined;
+  let cleanupParentDir: string | undefined;
   try {
     const rawSourceDb = (input.sourceDbPath ?? "").trim();
     if (!rawSourceDb) {
@@ -564,14 +325,22 @@ export async function exportDockerMigrationArchive(
     }
     const resolvedOutputDir = resolve(rawOutputDir);
     await mkdir(resolvedOutputDir, { recursive: true, mode: 0o700 });
+    // Sweep any legacy `.staging-*` directories left behind by older versions inside `outputDir`.
     await cleanupStaleStagingDirs(resolvedOutputDir);
 
     const adminUsername = validateAdminUsername(input.adminUsername);
     const adminPassword = validateAdminPassword(input.adminPassword);
     const { origin: publicUrl, hostPort, isPrivateHttp } = validatePublicUrl(input.publicUrl);
 
-    stagingDir = join(resolvedOutputDir, `.staging-${randomUUID()}`);
-    if (process.platform === "win32") createWindowsPrivate(stagingDir, "export");
+    const sourceDataDir = dirname(resolvedSourceDb);
+    const prepared = await preparePrivateStagingDir({
+      sourceDbDir: sourceDataDir,
+      resolvedOutputDir,
+      ops: input.platformOps,
+    });
+    stagingDir = prepared.stagingDir;
+    cleanupParentDir = prepared.cleanupParentDir;
+
     const bundleRoot = join(stagingDir, "crewden-im-migration");
     const seedDataDir = join(bundleRoot, "seed-data");
     await mkdir(seedDataDir, { recursive: true, mode: 0o700 });
@@ -673,15 +442,14 @@ export async function exportDockerMigrationArchive(
     });
     await chmod(jwtSecretPath, 0o600).catch(() => {});
 
-    const sourceDataDir = dirname(resolvedSourceDb);
     for (const mediaDir of MEDIA_DIRECTORIES) {
       await copyMediaDirectory(join(sourceDataDir, mediaDir), join(seedDataDir, mediaDir));
     }
 
-    let fileName = `crewden-im-migration-${formatArchiveTimestamp()}.tar.gz`;
+    let fileName = `crewden-im-migration-${formatArchiveTimestamp()}-${randomBytes(4).toString("hex")}.tar.gz`;
     let archivePath = join(resolvedOutputDir, fileName);
-    if (existsSync(archivePath)) {
-      fileName = `crewden-im-migration-${formatArchiveTimestamp()}-${randomBytes(2).toString("hex")}.tar.gz`;
+    for (let attempt = 0; attempt < 8 && existsSync(archivePath); attempt += 1) {
+      fileName = `crewden-im-migration-${formatArchiveTimestamp()}-${randomBytes(4).toString("hex")}.tar.gz`;
       archivePath = join(resolvedOutputDir, fileName);
     }
 
@@ -701,8 +469,14 @@ export async function exportDockerMigrationArchive(
     );
     await chmod(readmePath, 0o600).catch(() => {});
 
-    await input.onBeforeArchive?.();
-    await writeTarGzArchive(bundleRoot, "crewden-im-migration", archivePath);
+    await input.onBeforeArchive?.({ stagingDir });
+    const publishOutcome = await writeTarGzArchive(
+      bundleRoot,
+      "crewden-im-migration",
+      prepared.archiveTempPath,
+      archivePath,
+      input.platformOps,
+    );
     const archiveStat = await stat(archivePath);
 
     return {
@@ -712,12 +486,17 @@ export async function exportDockerMigrationArchive(
       size_bytes: archiveStat.size,
       admin_username: adminUsername,
       public_url: publicUrl,
+      storage_acl_protected: publishOutcome.storageAclProtected,
+      ...(publishOutcome.securityNotice ? { security_notice: publishOutcome.securityNotice } : {}),
     };
   } catch (error) {
     throw mapExportError(error);
   } finally {
     if (stagingDir) {
       await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (cleanupParentDir) {
+      await rm(cleanupParentDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 }

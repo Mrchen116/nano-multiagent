@@ -3536,7 +3536,7 @@ export const intelligentUICatalog = {
       }
     },
     "ComposeMessage": {
-      "description": "Adopt text into the signed-in user’s composer for an explicit Nano IM conversation id. Does not send or ask an Agent.",
+      "description": "Adopt text into the signed-in user’s composer for an explicit Crewden IM conversation id. Does not send or ask an Agent.",
       "params": {
         "type": "object",
         "properties": {

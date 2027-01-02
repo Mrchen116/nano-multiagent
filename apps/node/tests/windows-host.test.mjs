@@ -118,12 +118,30 @@ test('Windows host confines its actual Gateway tree and checks birth before stop
       for (let i = 0; i < 40 && await run('birth', dsh); i++) await delay(50);
       assert.equal(await run('birth', dsh), '');
     }
+    // Exercise BUG-W09 (Birth never throws on System/protected PIDs) and BUG-W28
+    // (verbatim \\?\ config path, corrupt switch fallback, Priority=4).
+    assert.match(await run('birth', '4'), /^(\d+)?$/);
+    assert.equal(await run('birth', '0'), '');
+    await writeFile(join(temp, '.windows-switch.json'), '{corrupt');
+    await writeFile(join(temp, 'mode'), 'drain');
+    await rm(join(temp, 'pids.json'), {force: true});
+    controller = serve(host, '\\\\?\\' + config);
+    const [verbatimPid] = await waitJson(join(temp, 'pids.json'));
+    const verbatimBirth = await run('birth', String(verbatimPid));
+    await run('stop', '\\\\?\\' + config, String(verbatimPid), verbatimBirth);
+    assert.equal(await controller.exit, 0);
+    await rm(join(temp, '.windows-switch.json'), {force: true});
+
     // Exercise a registered on-demand task, since the scheduler can leave it
     // Ready after an unexpected child exit even with RestartOnFailure set.
     try {
       await writeFile(join(temp, 'mode'), 'drain');
       await rm(join(temp, 'pids.json'), {force:true});
       await run('start', config, '250', 'true');
+      const priorityOut = (await exec('powershell.exe', ['-NoProfile', '-Command',
+        '(Get-ScheduledTask | Where-Object {$_.Actions.Execute -eq $env:CREWDEN_TEST_HOST} | Select-Object -First 1).Settings.Priority'],
+        {env:{...process.env, CREWDEN_TEST_HOST:host}})).stdout.trim();
+      assert.equal(priorityOut, '4');
       const [first] = await waitJson(join(temp, 'pids.json'));
       await rm(join(temp, 'pids.json'));
       process.kill(first);

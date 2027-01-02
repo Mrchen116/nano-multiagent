@@ -209,7 +209,7 @@ export function MessageTaskCards({
               ) : (
                 <span style={{ fontSize: 11.5, color: "var(--im-text-muted)" }}>{statusNote}</span>
               )}
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--im-accent)" }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--im-action)" }}>
                 {t("tasks.cards.openTask")}
               </span>
             </div>

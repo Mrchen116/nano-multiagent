@@ -51,7 +51,7 @@ export function WebhookTokenModal({
           </div>
           <button
             type="button"
-            className="text-[13px] font-medium text-[var(--im-accent)] hover:underline"
+            className="text-[13px] font-medium text-[var(--im-action)] hover:underline"
             onClick={onClose}
           >
             {t("agents.eventSources.actions.close")}
@@ -73,7 +73,7 @@ export function WebhookTokenModal({
               </span>
               <button
                 type="button"
-                className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
+                className="text-[12px] font-medium text-[var(--im-action)] hover:underline"
                 onClick={() => void copyText("url", endpoint)}
               >
                 {copiedField === "url"
@@ -96,7 +96,7 @@ export function WebhookTokenModal({
               </span>
               <button
                 type="button"
-                className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
+                className="text-[12px] font-medium text-[var(--im-action)] hover:underline"
                 onClick={() => void copyText("token", token)}
               >
                 {copiedField === "token"
@@ -119,7 +119,7 @@ export function WebhookTokenModal({
               </span>
               <button
                 type="button"
-                className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
+                className="text-[12px] font-medium text-[var(--im-action)] hover:underline"
                 onClick={() => void copyText("curl", curlSnippet)}
               >
                 {copiedField === "curl"
@@ -136,7 +136,7 @@ export function WebhookTokenModal({
         <div className="mt-5 flex justify-end">
           <button
             type="button"
-            className="rounded-lg bg-[var(--im-accent)] px-4 py-2 text-[13px] font-medium text-white hover:opacity-95"
+            className="rounded-lg bg-[var(--im-action)] px-4 py-2 text-[13px] font-medium text-white hover:opacity-95"
             onClick={onClose}
           >
             {t("agents.eventSources.tokenModal.done")}

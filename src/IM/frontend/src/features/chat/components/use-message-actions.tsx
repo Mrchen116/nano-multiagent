@@ -20,6 +20,7 @@ import { extractCodeText, serializeMessageBody } from "./message-content-policy"
 import type { Conversation, Message } from "../chat-types";
 import { normalizeSelectedQuoteText } from "./message-selection-utils";
 import type { ComposerSnapshot } from "./composer-draft-store";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import type { MessagePaneProps } from "./message-pane-props";
 
 interface MessageActionsOptions {
@@ -36,7 +37,7 @@ interface MessageActionsOptions {
   editDraft: (patch: Partial<ComposerSnapshot>) => void;
   openThreadId: string | null;
   openThread: (id: string) => void;
-  composerRef: React.RefObject<HTMLTextAreaElement | null>;
+  composerRef: React.RefObject<ChatComposerHandle | null>;
   composerBusy: boolean;
   mainMessagesById: ReadonlyMap<string, Message>;
   workHrefFor: (message: Message) => string | undefined;

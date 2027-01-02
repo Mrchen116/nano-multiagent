@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-1182
+> 对齐: feat-1270
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -457,7 +457,7 @@ IM 通过 WebSocket relay 把影子会话中的用户消息转发给 Gateway 时
 - **THEN** 明确显示外部来源身份，不将代记账号作为可私信发送者；平台身份已知时保留该身份，未知历史只保留已知显示名，回复仍发往原聊天
 
 ### Requirement: Agent 私聊的投递记录不授予管理者聊天访问权
-Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员及双方符合账号成员资格和实际归属条件的真人 owner 读取；观察者不能写入。全局 Work 的已记录内容仍按工作视图契约展示。
+Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员及[有观察资格的主人](auth-tenancy.md#requirement-agent-主人对协作私聊有只读观察权)读取（包括他人与本人全局助手的站内历史私聊）；观察者不能写入。全局 Work 的已记录内容仍按工作视图契约展示。
 
 #### Scenario: 工作记录链接到 Agent 私聊
 - **WHEN** owner 从工作记录打开自己 Agent 与另一个 Agent 的私聊
@@ -892,8 +892,8 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 
 #### Scenario: 助手切换为私有或失去共同私密群后历史同事私聊双向封禁但保留历史与个人偏好控制
 - **GIVEN** 同事 B 与主人 A 名下的助手 X 曾建立一对一私聊并存在历史消息，随后 A 将 X 切换为「私有」（`owner_only`），或 X 处于「项目级」（`project`）而 B 已不再与 X 共享任何未解散私密群
-- **WHEN** B 读取会话列表、该会话详情或消息时间线，修改个人置顶/免打扰或删除该直聊，或 B / X 尝试向该会话发送新消息
-- **THEN** B 仍可读取该会话与既有消息记录，会话快照标记 `can_write: false` 与对应的 `write_blocked_reason`（`"agent_private"` 或 `"agent_project_restricted"`），且 B 仍可通过 `PATCH /im/v1/conversations/{id}` 调整本人的 `is_pinned` 与 `is_muted` 偏好或移除该直聊；B 与 X 向该会话发送新消息或修改会话标题均返回 403 拒绝。
+- **WHEN** B 读取会话列表、该会话详情或消息时间线，修改个人置顶/免打扰或将直聊移出列表，或 B / X 尝试向该会话发送新消息
+- **THEN** B 仍可读取该会话与既有消息记录，会话快照标记 `can_write: false` 与对应的 `write_blocked_reason`（`"agent_private"` 或 `"agent_project_restricted"`），且 B 仍可通过 `PATCH /im/v1/conversations/{id}` 调整本人的 `is_pinned` 与 `is_muted` 偏好或经 `POST /im/v1/conversations/{id}/hide` 仅将该直聊移出本人列表（不破坏对端历史）；B 与 X 向该会话发送新消息或修改会话标题均返回 403 拒绝。
 
 #### Scenario: 再次共享未解散私密群或切换回团队公开后历史私聊自动恢复
 - **GIVEN** 上述一对一私聊因助手 X 处于「私有」或无共同私密群而只读封禁，且 A 与 B 仍为有效团队成员
@@ -1101,3 +1101,44 @@ IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply
 - **WHEN** 用户提交合法单行话题标题（修剪空白后 1 至 60 字素）至 `PATCH /im/v1/conversations/:conversation_id/threads/:root_id/title`
 - **THEN** 服务端立即将其持久化为 `manual` 来源并广播 `thread.title_updated`，此后任何在途或后续自动提炼结果均不得覆盖该手动标题
 - **AND** 空白、含换行控制符或超长输入返回 400；无写权限或外部影子会话返回 403/422 且不修改原状态
+
+### Requirement: 真人用户可将非活跃 PA 主私聊的会话从个人列表移除并按可见动态自动重现
+
+真人用户 SHALL 可通过 `POST /im/v1/conversations/:conversation_id/hide` 将除活跃/创建中个人助手（PA）固定主私聊之外的任意有读权会话从本人聊天列表移出，不破坏成员资格、历史消息、任务、Work、Agent 记忆、PA 旁观/排除或他人视角，并仅在新的可见动态或主动重开时自动重现；同时既有 `DELETE /im/v1/conversations/:conversation_id` SHALL 拒绝单方销毁活跃/创建中 PA 主私聊及任何他人可见的共享直聊。
+
+#### Scenario: 幂等移出列表、清未读不伪造回执、多端收敛且保护活跃 PA 主私聊
+- **GIVEN** 真人用户对某私聊（含只读历史、分支、外部影子）、群聊或「AI 协作」只读观察会话具备读取资格
+- **WHEN** 用户调用 `POST /im/v1/conversations/:conversation_id/hide`
+- **THEN** 若目标命中 `personal_agent_bindings.status IN ('active', 'pending')` 返回 `403 personal_assistant_chat_protected`，非真人身份调用返回 `403 human_viewer_required`，无读权会话返回 `404`
+- **AND** 其余受支持会话幂等返回 `204`，写入 `conversation_user_hidden` 个人隐藏态，不删改 `conversation_participants`、消息、附件、任务、Work、Agent 记忆或 PA 旁观/排除策略；若当前用户为成员则取消本人置顶并清零本人主未读与话题未读（`last_read_message_id` 仅推进至最新非 `running` 消息，绝不推进 `message_receipts`），并在事务提交后向本人多设备（含 `conversation_historical_readers`）广播 `conversation.hidden`
+- **AND** `GET /im/v1/conversations`（真人 `joined` 视图）与 `/im/v1/sync` 排除已隐藏会话；`GET /im/v1/conversations/:id`（返回 `is_hidden: true`）、`POST /im/v1/conversations/:id/read-history/reconcile`（返回 `is_hidden: true`）、消息搜索、消息引用预览、任务与 Agent/PA 内部查询（`work.ts`、`personal-agent.ts`）保持原有访问资格且只读打开不解除隐藏
+
+#### Scenario: 仅因可见动态或主动重开精准唤醒并补算终态未读，隐藏态压制角标与提醒
+- **GIVEN** 用户已将某会话移出个人列表（含助手回复 `running` 期间移出、静音会话或群聊）
+- **WHEN** 该会话出现不同后台或交互事件
+- **THEN** 仅当新的可见普通消息到达、运行中回复结算为 `completed`/`failed`、外部影子终态调和、群内已关注话题收到新回复、从联系人重开同一私聊（仅唤醒发起者）或在已隐藏会话中主动发消息时，服务端在事务内解除对应读者的隐藏记录并在事务提交后广播 `conversation.unhidden`（对 `running` 期间隐藏并在终态被唤醒的读者补算主时间线或话题未读，静音偏好保持不变）
+- **AND** `running` 空占位（`turn_start`）、`message_discarded`（`NO_REPLY`）、系统维护行、外部 `context_only` 记录与未关注群话题回复绝不误唤醒；会话仍处于隐藏态期间，`notification-projector` 强制抑制提醒资格且不输出非零 `conversation_unread`
+
+#### Scenario: 历史硬删除端点禁止单方销毁活跃 PA 或共享直聊
+- **GIVEN** 调用方请求历史 `DELETE /im/v1/conversations/:conversation_id`
+- **WHEN** 目标为 `active`/`pending` PA 固定主私聊，或存在除调用方外其他真人成员、非调用方名下普通/全局 Agent、其他历史读者或直聊观察者的直聊
+- **THEN** 分别返回 `403 personal_assistant_chat_protected` 或 `403 direct_conversation_delete_forbidden` 且保留全部会话与消息记录；群聊维持仅群主软解散语义，单主人独占非 PA 直聊维持既有删除语义
+
+### Requirement: 会话代办明确区分主人和执行 PA
+
+#### Scenario: 创建团队并置顶
+- **WHEN** 主人明确要求创建一位或多位数字员工、组建内部私密群并为自己置顶
+- **THEN** 无新增敏感披露或额外权限时直接办理并报告，不因批量操作要求审批。由 PA 安排单次创建、建群、调整成员和置顶。需要已有目录授权的助手单独发卡，批准前不创建该助手。使用实际可用的本人助手，主人是群创建者，成员只包含本人和所选成员。受托 PA 不自动加入。置顶只影响主人的个人偏好。
+
+#### Scenario: 操作已有群、公开群或话题
+- **WHEN** 主人要求邀请、移除、加入、改名、关注或调整个人偏好
+- **THEN** 按目标成员、群资格、资源权限及历史可见性执行。本人助手加入已有群且无新增敏感披露或额外协作授权时直接办，新增敏感历史访问或邀请他人先发卡审批。同名先区分。禁止自行放宽受限助手权限、移除已有成员以满足另一个请求或拉入主人无权管理的助手。
+- **AND** 按主人要求操作本人状态与 PA 自己参与分别生效。PA 自主建群的成员限制不变，旁观不取得群写权限，代查不产生真人已读。
+
+#### Scenario: 管理员调整群可见性
+- **WHEN** 已加入群的管理员或所有者要求在公开与私密间切换
+- **THEN** 在原群规则允许时，改为私密直接办并回报，改为公开须经本人点卡。未加入或群内存在限制公开的助手时不能借审批放宽原限制。
+
+#### Scenario: 只准备技能提炼提示
+- **WHEN** 主人委托主 PA 从本人有权使用的单线程对话准备技能提炼草稿
+- **THEN** 主人核对来源和目标并批准后，在同一张卡展示实际生成的提示全文与目标私聊入口。未自动发送，不改动任一设备上的输入框。

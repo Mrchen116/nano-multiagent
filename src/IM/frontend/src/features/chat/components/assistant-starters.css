@@ -1,7 +1,7 @@
 .assistant-starters { margin-top: 24px; }
 .assistant-starters-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .assistant-starter { display: flex; flex-direction: column; align-items: flex-start; gap: 15px; position: relative; padding: 17px 15px; border: 1px solid var(--im-border); border-radius: 16px; background: var(--im-surface); color: var(--im-text); font: inherit; text-align: left; cursor: pointer; transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease; }
-.assistant-starter-icon { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 11px; background: #f1eaf9; color: #7656a0; }
+.assistant-starter-icon { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 11px; background: #f1eaf9; color: var(--im-action); }
 .assistant-starter--plan .assistant-starter-icon { background: #e8f3ef; color: #427565; }
 .assistant-starter--next .assistant-starter-icon { background: #fff2da; color: #947039; }
 .assistant-starter strong { display: block; font-size: 13px; font-weight: 600; line-height: 1.5; }
@@ -9,7 +9,7 @@
 .assistant-starter > svg { position: absolute; top: 18px; right: 13px; color: var(--im-text-muted); }
 .assistant-starter:hover:not(:disabled) { transform: translateY(-3px); border-color: #c4b4df; box-shadow: 0 8px 18px -12px #68508d55; }
 .assistant-starter:active:not(:disabled) { transform: translateY(0); }
-.assistant-starter:focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
+.assistant-starter:focus-visible { outline: 2px solid var(--im-action); outline-offset: 3px; }
 .assistant-starter:disabled { opacity: .55; cursor: default; }
 .assistant-starters .assistant-starters-note { font-size: 11px; line-height: 1.7; color: var(--im-text-muted); margin: 12px 0 0; }
 .assistant-introduction { width: min(100%, 610px); margin: auto; padding: 28px 12px; color: var(--im-text); }
@@ -17,7 +17,7 @@
 .assistant-introduction > p { margin: 0; color: var(--im-text-muted); font-size: 14px; line-height: 1.8; }
 .assistant-agreement { margin-top: 25px; border-top: 1px solid var(--im-border); padding-top: 16px; }
 .assistant-agreement > summary { cursor: pointer; font-size: 12px; color: var(--im-text-muted); padding: 6px 0; }
-.assistant-agreement > summary:focus-visible { outline: 2px solid var(--im-accent); outline-offset: 3px; }
+.assistant-agreement > summary:focus-visible { outline: 2px solid var(--im-action); outline-offset: 3px; }
 .assistant-agreement .cooperation-guide { margin: 10px 0 0; padding: 16px 0 0; border: 0; border-radius: 0; background: transparent; }
 .assistant-agreement .cooperation-guide h2 { font-size: 19px; }
 @media (max-width: 600px) {

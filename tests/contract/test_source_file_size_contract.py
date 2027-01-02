@@ -62,10 +62,21 @@ def action(monkeypatch, event, **payload):
     return gate.main([])
 
 
-def test_ci_always_runs_check_in_full_checkout():
+def test_ci_checks_source_size_in_full_checkout_on_both_tooling_routes():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     job = jobs["tooling"]
-    assert not {"needs", "if", "continue-on-error"}.intersection(job)
+    assert (
+        job["if"] == "github.event_name != 'push' || github.ref != 'refs/heads/develop'"
+    )
+    assert not {"needs", "continue-on-error"}.intersection(job)
+    develop = jobs["develop-tooling"]
+    assert develop["needs"] == "changes"
+    assert develop["if"] == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/develop' "
+        "&& needs.changes.outputs.tooling == 'true'"
+    )
+    assert "continue-on-error" not in develop
+    assert develop["steps"] == job["steps"]
     assert job["steps"][0]["with"]["fetch-depth"] == 0
     assert {"name": "生产源码行数与职责拆分", "run": f"python3 {CHECK}"} in job["steps"]
 
@@ -282,3 +293,30 @@ def test_local_invalid_source_is_not_silently_skipped(repo, tmp_path, monkeypatc
     alias.symlink_to(tmp_path, target_is_directory=True)
     monkeypatch.chdir(alias)
     assert gate.main([]) == 0
+
+
+def test_pr_rebuilt_after_base_advanced_checks_the_actual_combined_tree(
+    repo, monkeypatch
+):
+    git("branch", "topic")
+    write(LEGACY, 799)
+    advanced = commit()
+    git("switch", "-q", "topic")
+    write(CORE, 799)
+    topic = commit()
+    git("switch", "-q", "develop")
+    git("merge", "-q", "--no-commit", "--no-ff", "topic")
+    commit()
+    event = dict(base=dict(ref="develop", sha=repo), head=dict(sha=topic))
+    assert action(monkeypatch, "pull_request", pull_request=event) == 0
+    assert gate._event_refs()[0] == advanced
+    # A file shrunk on develop is no longer grandfathered by the older event tree.
+    write(LEGACY, 801)
+    git("add", LEGACY)
+    git("commit", "--amend", "--no-edit", "-q")
+    assert action(monkeypatch, "pull_request", pull_request=event) == 1
+    for invalid in [
+        dict(event, head=dict(sha=advanced)),
+        dict(event, base=dict(ref="develop", sha=topic)),
+    ]:
+        assert action(monkeypatch, "pull_request", pull_request=invalid) == 2

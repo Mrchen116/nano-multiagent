@@ -1,6 +1,7 @@
 import React from "react";
 import type { MessageSticker } from "@nano/product-contracts/default-emojis";
 import { ChatComposer } from "./chat-composer";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import type { Conversation, MentionCandidate } from "../chat-types";
 import type { SlashCommandCandidate, SlashSkillCandidate } from "./slash-candidates";
@@ -41,6 +42,8 @@ export function MessagePaneComposerHost({
   onSubmit,
   onSendSticker,
   onPickerOpenChange,
+  attachmentError,
+  onClearAttachmentError,
 }: {
   composerSnapshots: Map<string, ComposerSnapshot>;
   conversationId: string;
@@ -55,7 +58,7 @@ export function MessagePaneComposerHost({
   cancelReplyLabel: string;
   zh: boolean;
   directory: ReadonlyMap<string, string>;
-  inputRef: React.RefObject<HTMLTextAreaElement | null>;
+  inputRef: React.RefObject<ChatComposerHandle | null>;
   mentionCandidates: MentionCandidate[];
   slashSkills: SlashSkillCandidate[];
   slashCommands: SlashCommandCandidate[];
@@ -68,6 +71,8 @@ export function MessagePaneComposerHost({
   onSubmit: (onlyText?: boolean) => void;
   onSendSticker: (sticker: MessageSticker) => void;
   onPickerOpenChange: (open: boolean) => void;
+  attachmentError?: string | null;
+  onClearAttachmentError?: () => void;
 }) {
   const { snapshot } = useComposerDraft(composerSnapshots, conversationId);
   const {
@@ -84,7 +89,13 @@ export function MessagePaneComposerHost({
   const retryClock = useUploadRetryClock(uploads);
 
   return (
-    <ChatComposer
+    <>
+      {attachmentError && (
+        <p role="alert" className="tasks-notice">
+          {attachmentError}
+        </p>
+      )}
+      <ChatComposer
       draftScopeKey={conversationId}
       userId={selfUserId}
       isGroup={isGroup}
@@ -115,12 +126,16 @@ export function MessagePaneComposerHost({
       renderReplyPreview={reply => replyPreview(reply, conversationParticipants, zh, directory)}
       onDraftPatch={onDraftPatch}
       onAddFiles={onAddFiles}
-      onRemovePending={url => onDraftPatch({ pending: pending.filter(value => value.url !== url) })}
+      onRemovePending={url => {
+        onClearAttachmentError?.();
+        onDraftPatch({ pending: pending.filter(value => value.url !== url) });
+      }}
       onRemoveUpload={onRemoveUpload}
       onRetryUpload={onRetryUpload}
       onSubmit={onSubmit}
       onSendSticker={onSendSticker}
       onPickerOpenChange={onPickerOpenChange}
     />
+    </>
   );
 }

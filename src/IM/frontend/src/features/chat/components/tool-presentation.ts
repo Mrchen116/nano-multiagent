@@ -104,34 +104,31 @@ export const REASON_BADGE_NAMES: ReadonlySet<string> = new Set([
  * but no approval; fall back to "deny" so the gate region still shows 已拒绝 for them.
  * None → no gate region (auto-allowed / plain tools). Orthogonal to the result region.
  */
-export function gateVerdict(call: ToolCall): "allow" | "deny" | null {
+export type GateVerdict = "allow" | "deny" | "timed_out" | "cancelled" | "unavailable";
+
+export function gateVerdict(call: ToolCall): GateVerdict | null {
   if (call.approval === "user_allow") return "allow";
   if (call.approval === "user_deny") return "deny";
+  if (call.approval === "approval_timed_out") return "timed_out";
+  if (call.approval === "approval_cancelled") return "cancelled";
+  if (call.approval === "approval_unavailable") return "unavailable";
   // Historical denied rows (reason badge era) had no approval field.
   if (call.reason === "denied") return "deny";
   return null;
 }
 
 /**
- * feat-434-M1: a denied call was never executed — its result region标 "未执行"
- * instead of a duration/error. True only for the gate-deny verdict.
+ * A non-allowed gated call (denied / timed out / cancelled / unavailable) was never executed.
  */
 export function isNotExecuted(call: ToolCall): boolean {
-  return gateVerdict(call) === "deny";
+  const verdict = gateVerdict(call);
+  return verdict !== null && verdict !== "allow";
 }
 
-/**
- * Short fail tag shown inline on a failed collapsed row, now i18n-driven (feat-434
- * 决策 5): bash failures carry an exit code → "退出码 N" / "exit N"; otherwise a
- * generic "失败" / "failed" (the red row styling already conveys failure). Suppressed
- * when a reason badge or the gate-deny verdict already conveys the terminal — no
- * double identifier (cr4-frontend / 决策 4: a denied row's gate region owns 已拒绝,
- * and its result region is 未执行, so no fail tag).
- */
 export function failTag(call: ToolCall, t: (key: string, opts?: Record<string, unknown>) => string): string | null {
   if (!isCallFailed(call)) return null;
   if (call.reason && REASON_BADGE_NAMES.has(call.reason)) return null;
-  if (gateVerdict(call) === "deny") return null;
+  if (isNotExecuted(call)) return null;
   const exit = call.detail?.exit_code;
   if (typeof exit === "number" && exit !== 0) return t("chat.messagePane.toolFailExit", { code: exit });
   return t("chat.messagePane.toolFailGeneric");

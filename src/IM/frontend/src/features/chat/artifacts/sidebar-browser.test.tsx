@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import * as desktopApi from "../../../desktop/desktop-api";
@@ -7,6 +8,7 @@ import {
   resetDesktopLinkRouterForTests,
   setCachedDesktopSidebarPreferences,
 } from "../../../desktop/desktop-link-router";
+import { DesktopSidebarEventsClient } from "../../../desktop/desktop-sidebar-stream";
 import type { ArtifactTab } from "./artifact-types";
 import { hasIntersectingOverlay } from "./overlay-occlusion";
 import { SidebarBrowserView, type SidebarBrowserViewProps } from "./sidebar-browser-view";
@@ -75,11 +77,56 @@ function renderBrowserView(overrides: Partial<SidebarBrowserViewProps> = {}) {
   return { ...utils, props, onUpdateTab, onEvictedTabs, onDeleteRecent, onDismissNotice, onDismissDownload, onToggleMute };
 }
 
+/** Controlled host: applies `onUpdateTab` updaters to real state so optimistic live flips render. */
+function StatefulBrowser({
+  initialTab,
+  overrides = {},
+}: {
+  initialTab: ArtifactTab;
+  overrides?: Partial<SidebarBrowserViewProps>;
+}) {
+  const [tab, setTab] = useState(initialTab);
+  return (
+    <SidebarBrowserView
+      conversationId="conv-1"
+      eventsClient={null}
+      recentUrls={[]}
+      notice={null}
+      download={null}
+      findState={{ active: 0, total: 0 }}
+      resizeDragging={false}
+      focusAddressNonce={0}
+      toggleFindNonce={0}
+      reloadNonce={0}
+      onEvictedTabs={vi.fn()}
+      onDeleteRecent={vi.fn()}
+      onDismissNotice={vi.fn()}
+      onDismissDownload={vi.fn()}
+      onToggleMute={vi.fn()}
+      {...overrides}
+      tab={tab}
+      onUpdateTab={updater => {
+        setTab(prev => updater(prev));
+        overrides.onUpdateTab?.(updater);
+      }}
+    />
+  );
+}
+
 describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
   beforeEach(() => {
     enableDesktopBoot();
     resetDesktopLinkRouterForTests();
     setCachedDesktopSidebarPreferences({ link_open_mode: "sidebar", search_engine: "google" });
+    // jsdom reports zero-size rects; give the sidebar viewport a realistic laid-out rect so
+    // bounds are measured like in a real window (other elements stay zero-sized).
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.testid === "sidebar-browser-viewport"
+        ? new DOMRect(800, 60, 460, 700)
+        : new DOMRect(0, 0, 0, 0);
+    });
   });
 
   afterEach(() => {
@@ -90,18 +137,25 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
 
   it("renders blank view with Recent URLs, normalizes domains/localhost/search, and rejects dangerous schemes", async () => {
     const openSpy = vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    const onDeleteRecent = vi.fn();
 
-    const { onDeleteRecent } = renderBrowserView({
-      recentUrls: [
-        {
-          url: "https://v2.tauri.app/develop/",
-          title: "Tauri v2 Docs",
-          host: "v2.tauri.app",
-          favicon_url: null,
-          last_visited_at: Math.floor(Date.now() / 1000) - 120,
-        },
-      ],
-    });
+    render(
+      <StatefulBrowser
+        initialTab={makeBrowserTab()}
+        overrides={{
+          recentUrls: [
+            {
+              url: "https://v2.tauri.app/develop/",
+              title: "Tauri v2 Docs",
+              host: "v2.tauri.app",
+              favicon_url: null,
+              last_visited_at: Math.floor(Date.now() / 1000) - 120,
+            },
+          ],
+          onDeleteRecent,
+        }}
+      />,
+    );
 
     expect(screen.getByTestId("sidebar-browser-blank")).toBeTruthy();
     expect(screen.getByText("Tauri v2 Docs")).toBeTruthy();
@@ -178,43 +232,83 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
     expect(actSpy).toHaveBeenCalledWith({ tab_id: "web-1", action: "find_stop" });
   });
 
+  it("waits for a laid-out viewport before open from a blank tab and never uses placeholder bounds", async () => {
+    const openSpy = vi
+      .spyOn(desktopApi, "openDesktopSidebarBrowser")
+      .mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.testid === "sidebar-browser-viewport"
+        ? new DOMRect(820, 96, 440, 640)
+        : new DOMRect(0, 0, 0, 0);
+    });
+    render(<StatefulBrowser initialTab={makeBrowserTab()} />);
+
+    const input = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(input, { target: { value: "https://bounds.example/" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://bounds.example/",
+          bounds: { x: 820, y: 96, width: 440, height: 640 },
+        }),
+      ),
+    );
+    // The native WebView is only ever opened with the measured viewport rect.
+    for (const call of openSpy.mock.calls) {
+      expect((call[0] as { bounds: unknown }).bounds).toEqual({ x: 820, y: 96, width: 440, height: 640 });
+    }
+  });
+
   it("renders permission, external scheme, download reveal/cancel, crash, lazy restore, and localhost error states", async () => {
     const dlActionSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarDownload").mockResolvedValue({ ok: true });
     const extSpy = vi.spyOn(desktopApi, "openDesktopExternal").mockResolvedValue();
 
     // 1. Lazy restore card does NOT auto-open on mount.
     const openSpy = vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
-    const { rerender, props } = renderBrowserView({
-      tab: makeBrowserTab({ url: "https://example.com/docs", runtimeState: "lazy_restore", title: "Docs" }),
-    });
+    const lazyView = render(
+      <StatefulBrowser
+        initialTab={makeBrowserTab({ url: "https://example.com/docs", runtimeState: "lazy_restore", title: "Docs" })}
+      />,
+    );
     expect(screen.getByTestId("sidebar-browser-lazy-restore")).toBeTruthy();
     expect(openSpy).not.toHaveBeenCalled();
 
-    // Clicking Restore wakes the page.
+    // Clicking Restore wakes the page and measures the freshly rendered viewport (never {0,0}).
     fireEvent.click(screen.getByRole("button", { name: /恢复页面|Restore page/i }));
-    await waitFor(() => expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ url: "https://example.com/docs" })));
+    await waitFor(() =>
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://example.com/docs",
+          bounds: { x: 800, y: 60, width: 460, height: 700 },
+        }),
+      ),
+    );
+    lazyView.unmount();
 
     // 2. Crash recovery card.
-    rerender(
-      <SidebarBrowserView
-        {...props}
-        tab={makeBrowserTab({ url: "https://heavy.example.com", runtimeState: "crashed" })}
+    render(
+      <StatefulBrowser
+        initialTab={makeBrowserTab({ url: "https://heavy.example.com", runtimeState: "crashed" })}
       />,
     );
     expect(screen.getByTestId("sidebar-browser-crashed")).toBeTruthy();
+    cleanup();
 
     // 3. Loopback unreachable error shows multiplayer localhost sharing hint and retries into loading state.
     const onUpdateTabSpy = vi.fn();
-    rerender(
-      <SidebarBrowserView
-        {...props}
-        onUpdateTab={onUpdateTabSpy}
-        tab={makeBrowserTab({
+    render(
+      <StatefulBrowser
+        initialTab={makeBrowserTab({
           url: "http://localhost:5173",
           runtimeState: "error",
           errorMessage: "Connection refused",
           isLoopbackError: true,
         })}
+        overrides={{ onUpdateTab: onUpdateTabSpy }}
       />,
     );
     expect(screen.getByTestId("sidebar-browser-loopback-hint")).toBeTruthy();
@@ -232,19 +326,21 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
     );
     expect(retried.isLoading).toBe(true);
     expect(retried.source.kind === "browser" && retried.source.runtimeState).toBe("live");
+    cleanup();
 
     // 4. External scheme banner & completed download reveal action.
-    rerender(
-      <SidebarBrowserView
-        {...props}
-        tab={makeBrowserTab({ url: "https://example.com", runtimeState: "live" })}
-        notice={{ id: "n1", kind: "external_scheme", scheme: "mailto", url: "mailto:hi@example.com", message: "打开外部应用" }}
-        download={{
-          downloadId: "dl-1",
-          fileName: "report.pdf",
-          status: "completed",
-          receivedBytes: 2048,
-          totalBytes: 2048,
+    render(
+      <StatefulBrowser
+        initialTab={makeBrowserTab({ url: "https://example.com", runtimeState: "live" })}
+        overrides={{
+          notice: { id: "n1", kind: "external_scheme", scheme: "mailto", url: "mailto:hi@example.com", message: "打开外部应用" },
+          download: {
+            downloadId: "dl-1",
+            fileName: "report.pdf",
+            status: "completed",
+            receivedBytes: 2048,
+            totalBytes: 2048,
+          },
         }}
       />,
     );
@@ -265,14 +361,63 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
     vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockRejectedValue(
       new desktopApi.DesktopApiError(403, "protected port", "blocked_internal_port"),
     );
-    const blankTab = makeBrowserTab({ url: null, runtimeState: "empty" });
-    const onUpdateTab = vi.fn();
-    renderBrowserView({ tab: blankTab, onUpdateTab });
+    let currentTab = makeBrowserTab({ url: null, runtimeState: "empty" });
+    const observedStates: string[] = [];
+    const onUpdateTab = vi.fn((updater: (tab: ArtifactTab) => ArtifactTab) => {
+      currentTab = updater(currentTab);
+      if (currentTab.source.kind === "browser") {
+        observedStates.push(currentTab.source.runtimeState ?? "");
+      }
+    });
+    render(
+      <StatefulBrowser
+        initialTab={currentTab}
+        overrides={{ onUpdateTab }}
+      />,
+    );
     const input = screen.getByTestId("sidebar-browser-address-input");
     fireEvent.change(input, { target: { value: "http://127.0.0.1:58229/chat" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(screen.getByTestId("sidebar-browser-error-banner")).toBeTruthy());
-    expect(onUpdateTab).not.toHaveBeenCalled();
+    // The optimistic live flip is rolled back: the tab returns to its blank state for retry.
+    await waitFor(() => {
+      expect(currentTab.source.kind === "browser" && currentTab.source.url).toBeNull();
+      expect(currentTab.source.kind === "browser" && currentTab.source.runtimeState).toBe("empty");
+    });
+    // Optimistic live flip happened first and was then rolled back, including the tab title.
+    expect(observedStates).toContain("live");
+    expect(currentTab.title).toBe("浏览器");
+    expect(screen.getByTestId("sidebar-browser-blank")).toBeTruthy();
+  });
+
+  it("waits for a valid viewport rect before ensureLive opens a restored live tab", async () => {
+    const openSpy = vi
+      .spyOn(desktopApi, "openDesktopSidebarBrowser")
+      .mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    let laidOut = false;
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.testid === "sidebar-browser-viewport" && laidOut
+        ? new DOMRect(800, 60, 460, 700)
+        : new DOMRect(0, 0, 0, 0);
+    });
+    render(
+      <StatefulBrowser
+        initialTab={makeBrowserTab({ url: "https://restored.example/", runtimeState: "live" })}
+      />,
+    );
+    // While the panel has no layout yet, ensureLive must not open with placeholder bounds.
+    expect(openSpy).not.toHaveBeenCalled();
+    laidOut = true;
+    await waitFor(() =>
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://restored.example/",
+          bounds: { x: 800, y: 60, width: 460, height: 700 },
+        }),
+      ),
+    );
   });
 
   it("transitions empty -> error -> live/loading cleanly when retrying after an initial open failure", async () => {
@@ -283,33 +428,27 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
     vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
 
     let currentTab = makeBrowserTab({ url: null, runtimeState: "empty" });
-    const { rerender, props } = renderBrowserView({
-      tab: currentTab,
-      onUpdateTab: updater => {
-        currentTab = updater(currentTab);
-      },
-    });
+    render(
+      <StatefulBrowser
+        initialTab={currentTab}
+        overrides={{
+          onUpdateTab: updater => {
+            currentTab = updater(currentTab);
+          },
+        }}
+      />,
+    );
 
     const input = screen.getByTestId("sidebar-browser-address-input");
     fireEvent.change(input, { target: { value: "https://recover-after-empty.example.test/" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
-    expect(currentTab.source.kind === "browser" && currentTab.source.runtimeState).toBe("error");
-
-    rerender(
-      <SidebarBrowserView
-        {...props}
-        tab={currentTab}
-        onUpdateTab={updater => {
-          currentTab = updater(currentTab);
-        }}
-      />,
-    );
+    await waitFor(() => expect(currentTab.source.kind === "browser" && currentTab.source.runtimeState).toBe("error"));
     expect(screen.getByTestId("sidebar-browser-error")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /重试|Retry/i }));
     await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
-    expect(currentTab.source.kind === "browser" && currentTab.source.runtimeState).toBe("live");
+    await waitFor(() => expect(currentTab.source.kind === "browser" && currentTab.source.runtimeState).toBe("live"));
     expect(currentTab.isLoading).toBe(true);
   });
 
@@ -459,5 +598,92 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
       rectSpy.mockRestore();
       resetDesktopDisplayZoomForTest();
     }
+  });
+
+  it("includes window.devicePixelRatio in bounds dedup key so mixed-DPI moves always resync", () => {
+    const sent: string[] = [];
+    const client = new DesktopSidebarEventsClient({ onEvent: () => {} });
+    (client as unknown as { ws: { readyState: number; send: (data: string) => void } }).ws = {
+      readyState: WebSocket.OPEN,
+      send: (data: string) => {
+        sent.push(data);
+      },
+    };
+    const origDpr = window.devicePixelRatio;
+    try {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      client.sendBounds("web-1", { x: 800, y: 74, width: 420, height: 600 });
+      // Same rect & same DPR is deduplicated.
+      client.sendBounds("web-1", { x: 800, y: 74, width: 420, height: 600 });
+      expect(sent).toHaveLength(1);
+
+      // Moving to a 150%-DPI monitor with the exact same logical CSS rect MUST NOT be dropped.
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.5 });
+      client.sendBounds("web-1", { x: 800, y: 74, width: 420, height: 600 });
+      expect(sent).toHaveLength(2);
+      expect(JSON.parse(sent[1])).toEqual({
+        type: "bounds",
+        tab_id: "web-1",
+        x: 800,
+        y: 74,
+        width: 420,
+        height: 600,
+      });
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: origDpr });
+    }
+  });
+
+  it("keeps bounds retryable while the socket is connecting and replays the latest bounds on reconnect", () => {
+    const sent: string[] = [];
+    const client = new DesktopSidebarEventsClient({ onEvent: () => {} });
+    const socket: { readyState: number; send: (data: string) => void } = {
+      readyState: WebSocket.CONNECTING,
+      send: (data: string) => {
+        sent.push(data);
+      },
+    };
+    (client as unknown as { ws: { readyState: number; send: (data: string) => void } }).ws = socket;
+
+    // While connecting the frame is dropped, but the signature is not cached as sent.
+    client.sendBounds("web-1", { x: 800, y: 74, width: 420, height: 600 });
+    expect(sent).toHaveLength(0);
+    socket.readyState = WebSocket.OPEN;
+    client.sendBounds("web-1", { x: 800, y: 74, width: 420, height: 600 });
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0])).toEqual({
+      type: "bounds",
+      tab_id: "web-1",
+      x: 800,
+      y: 74,
+      width: 420,
+      height: 600,
+    });
+
+    // Same rect on an open socket stays deduplicated.
+    client.sendBounds("web-1", { x: 800, y: 74, width: 420, height: 600 });
+    expect(sent).toHaveLength(1);
+
+    // A layout change while reconnecting is remembered and replayed once the socket opens.
+    socket.readyState = WebSocket.CLOSED;
+    client.sendBounds("web-1", { x: 810, y: 90, width: 430, height: 610 });
+    expect(sent).toHaveLength(1);
+    socket.readyState = WebSocket.OPEN;
+    (client as unknown as { resendAfterOpen: () => void }).resendAfterOpen();
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[1])).toEqual({
+      type: "bounds",
+      tab_id: "web-1",
+      x: 810,
+      y: 90,
+      width: 430,
+      height: 610,
+    });
+
+    // stop() forgets cached focus/bounds so a later open-replay sends nothing stale.
+    client.stop();
+    socket.readyState = WebSocket.OPEN;
+    (client as unknown as { resendAfterOpen: () => void }).resendAfterOpen();
+    expect(sent).toHaveLength(2);
   });
 });

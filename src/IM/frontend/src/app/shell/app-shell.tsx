@@ -1,13 +1,11 @@
 import { useUsageActivity } from '../../features/usage/usage-consent';
-import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
 import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
 import { UserPlus } from "lucide-react";
-import { PropsWithChildren, useEffect } from "react";
-import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { PropsWithChildren } from "react";
+import { Link, NavLink, useLocation, useMatch } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { computeUnreadBadgeTotal } from "@nano/product-contracts/client-parity";
 
-import { isDesktopClient } from "../../desktop/desktop-context";
 import { CHAT_RAIL_CLICK_EVENT } from "../../features/chat/use-workspace-layout";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopNodeOnboardingBanner } from "../../desktop/desktop-node-onboarding-banner";
@@ -20,6 +18,7 @@ import { useDesktopAttentionReporter } from "../../desktop/use-desktop-unsaved-f
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
 import { listConversations } from "../../features/chat/chat-api";
+import { useProjectedConversationsForOpenThread } from "../../features/chat/open-thread-unread-projection";
 import { useAuthStore } from "../../features/auth/auth-store";
 import { useLocalUnreadFeedback } from "../../features/notifications/local-unread-feedback";
 import { AgentConfigToastHost } from "../../features/settings/agents/agent-config-toast-host";
@@ -50,24 +49,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const zh = i18n.language.startsWith("zh");
   const { isSoloPersonalOnly: soloMode, isSoloOwnerSession } = useSoloWorkspaceState();
   const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
-  const navigate = useNavigate();
   useDesktopAttentionReporter();
-
-  useEffect(() => {
-    if (!isDesktopClient()) return;
-    (window as Window & {[desktopShellReady]?:boolean})[desktopShellReady] = true;
-    const onNavigate = (event: Event) => {
-      const target = desktopNavigation.safeParse((event as CustomEvent<unknown>).detail);
-      if (target.success && target.data.startsWith("/")) {
-        navigate(target.data);
-      }
-    };
-    window.addEventListener(desktopWindowEvents.navigate, onNavigate);
-    return () => {
-      (window as Window & {[desktopShellReady]?:boolean})[desktopShellReady] = false;
-      window.removeEventListener(desktopWindowEvents.navigate, onNavigate);
-    };
-  }, [navigate]);
 
   const { data: conversations } = useQuery({
     queryKey: ["chat", "conversations"],
@@ -76,7 +58,8 @@ export function AppShell({ children }: PropsWithChildren) {
     staleTime: 10_000
   });
   const conversationsWithLocalUnread = useLocalUnreadFeedback(conversations ?? []);
-  const totalUnread = computeUnreadBadgeTotal(conversationsWithLocalUnread);
+  const projectedConversations = useProjectedConversationsForOpenThread(conversationsWithLocalUnread);
+  const totalUnread = computeUnreadBadgeTotal(projectedConversations);
 
   return (
     <div className={`im-shell${isMobileConversation ? " im-shell--conversation" : ""}`}>

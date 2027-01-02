@@ -7,7 +7,8 @@ import {
   desensitizedFailureReason,
   isExternalCliMainRuntime,
   isMainAgentRuntime,
-  normalizeWorkerPolicyForMainRuntime,
+  compatibleWorkerRuntimes,
+  inheritedWorkerRuntime,
   parseAgentConfigurationFields,
   decodeWorkEvent,
 } from '../src/index.js';
@@ -38,43 +39,15 @@ describe('main_runtime shared contracts', () => {
     expect(() => canonicalAgentConfiguration({ ...legacy, main_runtime: 'unknown-cli' })).toThrow('Invalid main_runtime');
   });
 
-  it('recognizes main_runtime predicates and unconditionally strips dsh from worker_policy on CLI switch', () => {
+  it('keeps main eligibility independent of the node grants', () => {
     expect(isMainAgentRuntime('dsh')).toBe(true);
     expect(isMainAgentRuntime('codex')).toBe(true);
     expect(isExternalCliMainRuntime('dsh')).toBe(false);
     expect(isExternalCliMainRuntime('antigravity')).toBe(true);
-
-    expect(
-      normalizeWorkerPolicyForMainRuntime(
-        { allowed_runtimes: ['dsh'], default_runtime: 'dsh' },
-        'claude',
-      ),
-    ).toBeNull();
-
-    expect(
-      normalizeWorkerPolicyForMainRuntime(
-        {
-          allowed_runtimes: ['dsh', 'codex', 'claude'],
-          default_runtime: 'dsh',
-          runtime_models: {
-            dsh: { default_model: 'openai/gpt-5' },
-            codex: { default_model: 'gpt-5-codex' },
-          },
-        },
-        'claude',
-      ),
-    ).toEqual({
-      allowed_runtimes: ['codex', 'claude'],
-      default_runtime: 'claude',
-      runtime_models: { codex: { default_model: 'gpt-5-codex' } },
-    });
-
-    expect(
-      normalizeWorkerPolicyForMainRuntime(
-        { allowed_runtimes: ['dsh', 'codex'], default_runtime: 'dsh' },
-        'dsh',
-      ),
-    ).toEqual({ allowed_runtimes: ['dsh', 'codex'], default_runtime: 'dsh' });
+    expect(compatibleWorkerRuntimes(['dsh', 'codex'], 'claude')).toEqual(['codex']);
+    expect(inheritedWorkerRuntime(['dsh'], 'claude')).toBeUndefined();
+    expect(inheritedWorkerRuntime(['codex', 'claude'], 'claude')).toBe('claude');
+    expect(inheritedWorkerRuntime(['codex', 'claude'], 'dsh')).toBe('codex');
   });
 
   it('filters dshOnly features and satisfies CLI native read/skill tools for external CLI main_runtime', () => {

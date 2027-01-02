@@ -68,7 +68,7 @@ describe("cli main runtime frontend UX", () => {
     expect(patch.worker_policy).toEqual({allowed_runtimes:["dsh"], default_runtime:"dsh"});
   });
 
-  it("strips dsh from worker_policy and clears DSH-only fields when switching to external CLI", () => {
+  it("preserves explicit worker choices and clears DSH-only main fields when switching to external CLI", () => {
     const patchOnlyDsh = patchForMainRuntimeChange(
       {
         features: { plugin_management: true, dreaming: true },
@@ -82,7 +82,7 @@ describe("cli main runtime frontend UX", () => {
     expect(patchOnlyDsh).toMatchObject({
       main_runtime: "codex",
       model_fallbacks: [],
-      worker_policy: null,
+      worker_policy: { allowed_runtimes: ["dsh"], default_runtime: "dsh" },
       tool_allowlist: ["task_graph"],
     });
     expect(patchOnlyDsh).not.toHaveProperty("approval_mode");
@@ -100,8 +100,8 @@ describe("cli main runtime frontend UX", () => {
       "codex",
     );
     expect(patchMixed.worker_policy).toEqual({
-      allowed_runtimes: ["claude"],
-      default_runtime: "claude",
+      allowed_runtimes: ["dsh", "claude"],
+      default_runtime: "dsh",
     });
   });
 

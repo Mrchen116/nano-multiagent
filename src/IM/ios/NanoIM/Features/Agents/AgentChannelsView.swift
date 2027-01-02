@@ -1,10 +1,20 @@
 import SwiftUI
 
+private struct AgentChannelHost: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlSettings]
+    struct Node: Decodable, Sendable {
+        let node_id: String?
+        let state: String
+    }
+    let node: Node?
+}
+
 struct AgentChannelsView: View {
     let client: IMClient; let agentID: String
     @Environment(\.scenePhase) private var scenePhase
     @State private var channels: [AgentChannel] = []
     @State private var loaded = false
+    @State private var onlineNodeID: String?
     @State private var error: String?
     @State private var busy = false
     @State private var adding = false
@@ -19,6 +29,10 @@ struct AgentChannelsView: View {
             if !loaded {
                 CrewdenLoadingCard(title: L("正在加载外部通道…", "Loading channels…"))
             }
+            if loaded && onlineNodeID == nil && error == nil {
+                Text(L("电脑离线，通道只读。请在电脑重新上线后再修改。", "Channels are read-only while the computer is offline. Reconnect it to make changes."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if loaded && channels.isEmpty {
                 CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                     VStack(spacing: 10) {
@@ -29,6 +43,7 @@ struct AgentChannelsView: View {
                         if AgentChannel.canAddAnyChannel(in: channels) {
                             Button { adding = true } label: { Label(L("添加通道", "Add channel"), systemImage: "plus") }
                                 .buttonStyle(.crewdenPrimary)
+                                .disabled(onlineNodeID == nil)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -39,7 +54,7 @@ struct AgentChannelsView: View {
                     if channel.isRemoval { removal(channel) } else { active(channel) }
                 }
             }
-            Text(L("每个 Agent 每种 provider 仅一个通道。凭据由节点安全存储；删除通道保留聊天历史。", "One channel per provider per Agent. Credentials use node secure storage. Removing a channel preserves chat history."))
+            Text(L("每个 Agent 每种 provider 仅一个通道。删除通道会保留聊天历史。", "One channel per provider per Agent. Removing a channel preserves chat history."))
                 .font(.caption)
                 .foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 4)
@@ -47,20 +62,21 @@ struct AgentChannelsView: View {
         .navigationTitle(L("外部通道", "Channels")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .toolbar {
             Button { adding = true } label: { Label(L("添加通道", "Add channel"), systemImage: "plus") }
-                .disabled(!AgentChannel.canAddAnyChannel(in: channels))
+                .disabled(onlineNodeID == nil || !AgentChannel.canAddAnyChannel(in: channels))
         }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             NavigationStack {
                 AgentChannelAddPicker(
                     client: client,
                     agentID: agentID,
+                    onlineNodeID: onlineNodeID,
                     existingProviders: Set(channels.map(\.provider)),
                     onCloseSheet: { adding = false }
                 )
             }
         }
         .sheet(item: $editing, onDismiss: { Task { await load() } }) { channel in
-            NavigationStack { AgentChannelEditor(client: client, agentID: agentID, existing: channel) }
+            NavigationStack { AgentChannelEditor(client: client, agentID: agentID, onlineNodeID: onlineNodeID, existing: channel) }
         }
         .confirmationDialog(L("删除通道并停止连接？聊天历史保留。", "Delete this channel and stop its connection? Chat history is preserved."), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             if let deleting { Button(L("删除通道", "Delete channel"), role: .destructive) { Task { await remove(deleting) } } }
@@ -166,7 +182,7 @@ struct AgentChannelsView: View {
                 }
             }
         }
-        .disabled(busy)
+        .disabled(busy || onlineNodeID == nil)
         .padding(14)
     }
     @ViewBuilder private func removal(_ channel: AgentChannel) -> some View {
@@ -189,15 +205,24 @@ struct AgentChannelsView: View {
         CrewdenDivider()
         Button(L("重试停止与删除", "Retry stop and removal")) { Task { await action(channel, removal: true) } }
             .buttonStyle(.crewdenSecondaryFull)
-            .disabled(busy)
+            .disabled(busy || onlineNodeID == nil)
             .padding(14)
     }
     private func connectionLabel(_ state: String) -> String {
         switch state { case "connected": return L("已连接", "Connected"); case "limited": return L("连接受限", "Limited"); case "connecting": return L("连接中", "Connecting"); case "reconnecting": return L("正在重连", "Reconnecting"); case "failed": return L("连接失败", "Failed"); case "disabled": return L("已停用", "Disabled"); default: return state }
     }
     private func load(clearError: Bool = true) async {
-        do { let value: [AgentChannel] = try await client.get(base); guard !Task.isCancelled else { return }; channels = value; loaded = true; if clearError || channels.isEmpty { error = nil } }
-        catch { if !Task.isCancelled { self.error = agentError(error); loaded = true; if let api = error as? APIError, [401, 403, 404].contains(api.status) { channels = [] } } }
+        do {
+            async let host: AgentChannelHost = client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved"))
+            let value: [AgentChannel] = try await client.get(base)
+            let node = try await host.node
+            guard !Task.isCancelled else { return }
+            channels = value
+            loaded = true
+            onlineNodeID = node?.state == "online" ? node?.node_id : nil
+            if clearError || channels.isEmpty { error = nil }
+        }
+        catch { if !Task.isCancelled { onlineNodeID = nil; self.error = agentError(error); loaded = true; if let api = error as? APIError, [401, 403, 404].contains(api.status) { channels = [] } } }
     }
     private func toggle(_ channel: AgentChannel) async {
         busy = true; error = nil; defer { busy = false }
@@ -231,6 +256,7 @@ struct AgentChannelsView: View {
 private struct AgentChannelAddPicker: View {
     let client: IMClient
     let agentID: String
+    let onlineNodeID: String?
     let existingProviders: Set<String>
     var onCloseSheet: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -244,7 +270,7 @@ private struct AgentChannelAddPicker: View {
                     }
                 } else {
                     NavigationLink {
-                        AgentChannelEditor(client: client, agentID: agentID, onCloseSheet: onCloseSheet)
+                        AgentChannelEditor(client: client, agentID: agentID, onlineNodeID: onlineNodeID, onCloseSheet: onCloseSheet)
                     } label: {
                         CrewdenNavRow(
                             title: L("飞书", "Feishu"),
@@ -318,10 +344,13 @@ private struct WeChatWebSetupGuideView: View {
 }
 
 struct AgentChannelEditor: View {
-    let client: IMClient; let agentID: String; var existing: AgentChannel? = nil
+    let client: IMClient; let agentID: String
+    let onlineNodeID: String?
+    var existing: AgentChannel? = nil
     var onCloseSheet: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @State private var editorNodeID: String?
     @State private var appID = ""
     @State private var secret = ""
     @State private var enabled = true
@@ -337,7 +366,7 @@ struct AgentChannelEditor: View {
     private var dirty: Bool { !saved && (appID != (existing?.config?["app_id"] ?? "") || enabled != (existing?.enabled ?? true) || !secret.isEmpty || (existing != nil && replace)) }
     private var needsSecret: Bool { existing == nil || replace || appID != baseline?.config?["app_id"] }
     private var canSubmit: Bool {
-        !busy
+        !busy && onlineNodeID != nil && onlineNodeID == editorNodeID
             && !appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!needsSecret || !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
@@ -374,9 +403,14 @@ struct AgentChannelEditor: View {
                 if needsSecret {
                     CrewdenDivider()
                     CrewdenFieldRow(label: "App Secret", prompt: L("输入飞书 App Secret", "Enter Feishu App Secret"), text: $secret, secure: true)
+                        .modifier(NodeCredentialNotice(client: client, nodeID: onlineNodeID == editorNodeID ? onlineNodeID : nil, purpose: .channel))
                 }
             }
 
+            if onlineNodeID == nil || editorNodeID != onlineNodeID {
+                Text(L("电脑离线或所属电脑已变更。请等待重新上线，或返回通道列表重新打开。", "The computer is offline or has changed. Wait for it to reconnect or reopen the channel from the list."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if let latest {
                 CrewdenSection(L("最新服务器配置", "Latest server configuration")) {
                     CrewdenKeyValueRow(label: "App ID", value: latest.config?["app_id"] ?? "—", monospaced: true)
@@ -421,22 +455,26 @@ struct AgentChannelEditor: View {
         }
         .interactiveDismissDisabled(dirty || busy)
         .confirmationDialog(L("放弃未保存的通道配置？", "Discard unsaved channel settings?"), isPresented: $confirmCancel, titleVisibility: .visible) { Button(L("放弃", "Discard"), role: .destructive) { secret = ""; (onCloseSheet ?? { dismiss() })() } }
-        .onAppear { appID = existing?.config?["app_id"] ?? ""; enabled = existing?.enabled ?? true; replace = existing == nil }
+        .onAppear { editorNodeID = onlineNodeID; appID = existing?.config?["app_id"] ?? ""; enabled = existing?.enabled ?? true; replace = existing == nil }
         .onDisappear { secret = "" }
+        .onChange(of: onlineNodeID) { _, current in if let current, current != editorNodeID { secret = "" } }
         .onChange(of: scenePhase) { _, phase in if phase == .background { secret = "" } }
         .onChange(of: appID) { _, value in if value != baseline?.config?["app_id"] { replace = true } }
     }
     private func save() async {
-        busy = true; error = nil; reloadNotice = nil; defer { busy = false; secret = "" }
-        var credentials: [String: JSONValue] = ["mode": .string(needsSecret ? "replace" : "keep")]
-        if needsSecret { credentials["app_secret"] = .string(secret.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        var body: [String: JSONValue] = ["enabled": .bool(enabled), "config": .object(["app_id": .string(appID.trimmingCharacters(in: .whitespacesAndNewlines))]), "credentials": .object(credentials)]
-        let path = agentPath(agentID) + "/channels"
+        guard canSubmit, let onlineNodeID else { return }
+        busy = true; error = nil; reloadNotice = nil; defer { busy = false }
         do {
-            if let baseline { body["channel_revision"] = .number(Double(baseline.channel_revision ?? 0)); let _: AgentChannel = try await client.send(path + "/" + agentSegment(baseline.id), method: "PATCH", body: body) }
-            else { body["provider"] = .string("feishu"); let _: AgentChannel = try await client.send(path, body: body) }
+            _ = try await client.saveFeishu(agentID: agentID, nodeID: onlineNodeID, baseline: baseline,
+                enabled: enabled, appID: appID.trimmingCharacters(in: .whitespacesAndNewlines),
+                secret: needsSecret ? secret.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+            secret = ""
             saved = true
-        } catch { self.error = agentError(error); conflict = existing != nil && isAgentStateConflict(error) }
+        } catch {
+            if !(error is NodeCredentialError) { secret = "" }
+            self.error = agentError(error)
+            conflict = existing != nil && isAgentStateConflict(error)
+        }
     }
     private func reload() async {
         do {

@@ -59,6 +59,25 @@ struct AgentsView: View {
                     Task { await loadPersonal() }
                 }
                 if let binding, personalMatches { personalEntry(binding) }
+                if !team && !searching && personal != nil && binding == nil && personal?.creation == nil && personalError == nil {
+                    CrewdenSection(L("个人助手", "Personal assistant")) {
+                        NavigationLink {
+                            PersonalAssistantSetup(client: client, user: user, openChat: onOpenChat)
+                        } label: {
+                            CrewdenRow(
+                                L("创建个人助手", "Create personal assistant"),
+                                subtitle: L("选择运行电脑、主引擎与名字，建立专属个人助手。", "Choose a computer, engine, and name to set up your personal assistant."),
+                                symbol: "sparkles",
+                                tone: .brand
+                            ) {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.muted)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 if !team && !searching && personal?.creation != nil {
                     CrewdenSection {
                         NavigationLink {
@@ -141,6 +160,10 @@ struct AgentsView: View {
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) { NavigationStack { AgentCreateView(client: client) } }
         .refreshable { await load() }
         .contactDirectory(directory, client: client, kind: "agent", search: search)
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+            guard note.object as? IMClient === client else { return }
+            Task { await loadPersonal() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
             guard note.object as? IMClient === client,
                   let data = note.userInfo?["data"] as? JSONValue,
@@ -440,7 +463,7 @@ struct AgentProfileView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {
                             AgentConfigView(client: client, agentID: agentID, personal: isPersonal,
-                                            onDeleted: isPersonal ? nil : { deleted = true },
+                                            onDeleted: { deleted = true },
                                             onOpenChat: onOpenChat, onArrange: { await openChat() })
                         } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel(L("助手设置", "Assistant settings"))
@@ -566,7 +589,7 @@ struct AgentProfileView: View {
                 VStack(spacing: 10) {
                     Button { Task { await openChat() } } label: {
                         Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
-                    }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+                    }.buttonStyle(.crewdenHeroFull).disabled(openingChat)
                     if owned {
                         AgentLifecycleBrakeButton(
                             store: lifecycle,
@@ -585,7 +608,7 @@ struct AgentProfileView: View {
                 HStack(spacing: 10) {
                     Button { Task { await openChat() } } label: {
                         Label(L("发消息", "Message"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
-                    }.buttonStyle(.crewdenPrimaryFull).disabled(openingChat)
+                    }.buttonStyle(.crewdenHeroFull).disabled(openingChat)
                     if owned {
                         AgentLifecycleBrakeButton(
                             store: lifecycle,

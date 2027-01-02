@@ -44,8 +44,12 @@ def test_only_pinned_job_and_plain_result(tmp_path, monkeypatch):
     "disk,load,pressure,idle,active",
     [
         (40, 3, 1, True, True),
-        (32, 3, 1, False, True),
-        (25, 3, 1, False, False),
+        (32, 3, 1, True, True),
+        (25, 3, 1, True, True),
+        (20, 3, 1, True, True),
+        (19.99, 3, 1, False, True),
+        (15, 3, 1, False, True),
+        (14.99, 3, 1, False, False),
         (40, 8, 1, True, True),
         (40, 30, 1, True, True),
         (40, 3, 2, False, False),
@@ -152,7 +156,7 @@ def test_guard_survives_denied_group_signal(monkeypatch):
     proc.wait.assert_called_once_with(timeout=10)
 
 
-def test_cpu_saturation_is_bounded(tmp_path, monkeypatch):
+def test_cpu_saturation_does_not_stop_ci(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "BASE", tmp_path)
     monkeypatch.setattr(worker, "request", lambda: {})
     monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
@@ -162,10 +166,10 @@ def test_cpu_saturation_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(worker.time, "monotonic", Mock(side_effect=range(1, 200)))
     monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=gone))
     proc = Mock(pid=123)
-    proc.poll.return_value = None
-    interrupted(proc)
-    assert worker.monitor(proc, {}) == "cloud"
-    assert 40 < proc.poll.call_count < 55
+    proc.poll.side_effect = [None] * 130 + [0, 0, 0]
+    proc.returncode = 0
+    assert worker.monitor(proc, {}) == "pass"
+    assert not worker.publish.called
 
 
 def test_policy_stop_is_bound_to_nonce(tmp_path, monkeypatch):
@@ -187,7 +191,7 @@ def test_policy_stop_is_bound_to_nonce(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "sample,expected", [(b"25", True), (b"24", False), (b"101", False), (b"", False)]
+    "sample,expected", [(b"10", True), (b"9", False), (b"101", False), (b"", False)]
 )
 def test_admission_uses_recent_interval_only(monkeypatch, sample, expected):
     def output(args, timeout):

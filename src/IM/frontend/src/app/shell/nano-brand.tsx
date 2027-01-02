@@ -30,7 +30,7 @@ export function NanoBrand({ className, variant = 'default' }: NanoBrandProps) {
         >
           <g className="im-nano-brand-bubble" transform="translate(51 49) rotate(-9) translate(-50 -50)">
             <path
-              fill="#6B43D8"
+              style={{ fill: 'var(--im-brand)' }}
               d="M 33,12 H 67 C 82.5,12 91,20.5 91,36 V 52 C 91,67.5 82.5,76 67,76 H 44 L 23.5,90.5 C 20.6,92.5 17,90.4 17,86.9 V 73.2 C 11.2,68.8 9,61.5 9,52 V 36 C 9,20.5 17.5,12 33,12 Z"
             />
             <rect x="32.5" y="33" width="12" height="19" rx="6" fill="#FFFFFF" />

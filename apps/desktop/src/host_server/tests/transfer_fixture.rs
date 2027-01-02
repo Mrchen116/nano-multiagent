@@ -96,14 +96,18 @@ process.stdin.on('end', () => {{
   const fileName = 'crewden-im-migration-20261211.tar.gz';
   const archivePath = path.join(outDir, fileName);
   fs.writeFileSync(archivePath, 'fake-tar-gz-bytes');
-  process.stdout.write(JSON.stringify({{
+  const payload = {{
     ok: true,
     archive_path: archivePath,
     file_name: fileName,
     size_bytes: 17,
     admin_username: input.admin_username,
     public_url: input.public_url
-  }}) + '\n');
+  }};
+  if (input.admin_username === 'admin_non_ntfs') {{
+    payload.security_notice = '已导出到目标目录；该存储位置不支持 NTFS 私有权限隔离，部署完成后请及时删除。';
+  }}
+  process.stdout.write(JSON.stringify(payload) + '\n');
 }});
 "#,
         export_log = export_log.to_string_lossy()

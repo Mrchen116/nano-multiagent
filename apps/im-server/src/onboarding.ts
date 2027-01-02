@@ -1,5 +1,7 @@
+import { credentialTarget, requireLegacySecrets } from './node-secrets.js';
 import { usageNodeMeta } from './usage-facts.js';
 import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { readonlyModelReasoning } from '@nano/product-contracts/node-rpc';
 import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
 import { all, body, fail, one, params, type ImContext, type Row } from './context.js';
@@ -24,11 +26,19 @@ function sanitizeReasoningEfforts(value: unknown): Record<string, string | null>
 }
 
 function setupStatus(value: Row) {
+  const reasoning = (model: Row) => {
+    if (!model.reasoning) return {};
+    const parsed = readonlyModelReasoning.safeParse(model.reasoning);
+    return parsed.success ? { reasoning: parsed.data } : {};
+  };
   const error = (item: Row) => ({
     ...fields(item, ['code', 'message', 'http_status', 'failed_model']),
     ...(Array.isArray(item.dependencies) ? { dependencies: item.dependencies.map((dep: Row) => fields(dep, ['agent_id', 'display_name'])) } : {}),
   });
   return {
+    ...(value.protected_login ? {protected_login:true} : {}),
+    ...(value.reply_envelope ? {reply_envelope:value.reply_envelope} : {}),
+    ...(value.supports_reply_limit === true ? {supports_reply_limit:true} : {}),
     revision: value.revision ?? '', ...(value.catalog_error ? { catalog_error: value.catalog_error } : {}),
     services: (value.services ?? []).map((p: Row) => ({
       ...fields(p, ['provider', 'protocol', 'base_url']), display_name: p.display_name ?? p.provider,
@@ -36,13 +46,22 @@ function setupStatus(value: Row) {
       models: (p.models ?? []).map((m: Row) => {
         const cleanEfforts = sanitizeReasoningEfforts(m.reasoning_efforts);
         return {
-          ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']),
+          ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'reply_limit', 'input']),
+          ...(m.legacy_capabilities === true ? {legacy_capabilities: true} : {}),
+          ...(m.legacy_reasoning === true ? {legacy_reasoning: true} : {}),
+          ...reasoning(m),
           ...(cleanEfforts ? { reasoning_efforts: cleanEfforts } : {}),
         };
       }),
     })),
     models: (value.models ?? []).map((m: Row) => fields(m, ['provider', 'model', 'display_name'])),
-    catalog: (value.catalog ?? []).map((p: Row) => ({ provider: p.provider, display_name: p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities'])) })),
+    catalog: (value.catalog ?? []).map((p: Row) => ({
+      provider: p.provider, display_name: p.display_name ?? p.provider,
+      models: (p.models ?? []).map((m: Row) => ({
+        ...fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities']),
+        ...reasoning(m),
+      })),
+    })),
     ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
     ...(value.guardrail !== undefined ? { guardrail: value.guardrail } : {}),
@@ -68,14 +87,26 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       install: installMaterials(origin, releaseDirectory, iosDownloadUrl, activeOpts),
     };
   } });
-  app.route({ ...jsonRouteOptions(onboardingHttp.setup), handler: async req => {
+  app.route({...jsonRouteOptions(onboardingHttp.credentialTarget),handler: async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const user=ctx.identity.authenticateRequest(req);
+    const result=await credentialTarget(ctx,params(req).node_id,user.owner_id);
+    ctx.identity.authenticateRequest(req);
+    return result;
+  }});
+  for (const op of [onboardingHttp.setup,onboardingHttp.sealedSetup]) app.route({ ...jsonRouteOptions(op), handler: async (req,reply) => {
+    reply.header('Cache-Control','private, no-store');
     const user = ctx.identity.authenticateRequest(req), nodeId = params(req).node_id;
     const owned = () => {
       ctx.identity.authenticateRequest(req);
       if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL', nodeId, user.owner_id)) fail(404, 'node_id not found');
     };
     owned();
-    const input = body(req);
+    const sealed = op===onboardingHttp.sealedSetup ? op.bodySchema.safeParse(body(req)) : undefined;
+    if (sealed && !sealed.success) fail(422,'Invalid encrypted setup request');
+    const input:Row = sealed?.data.input ?? body(req);
+    if (!sealed && (input.api_key || input.action==='login')) requireLegacySecrets();
+    if (!sealed && ('submission' in input || 'envelope' in input)) fail(422,'Unexpected credential fields');
     if (!['status', 'save', 'verify_save', 'confirm_save', 'remove', 'login', 'cancel', 'discover', 'refresh_cli'].includes(input.action)) fail(422, 'invalid setup action');
     const payload = fields(input, ['action', 'operation_id', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
     for (const value of Object.values(payload)) if (typeof value !== 'string') fail(422, 'setup values must be text');
@@ -84,9 +115,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     if (input.models !== undefined) {
       if (!Array.isArray(input.models) || input.models.some((m: unknown) => !m || typeof m !== 'object' || Array.isArray(m))) fail(422, 'models must be an array');
       payload.models = input.models.map((model: Row) => {
-        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'input', 'reasoning_efforts']);
+        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'reply_limit', 'input', 'reasoning_efforts']);
         if (typeof item.id !== 'string' || (item.display_name !== undefined && typeof item.display_name !== 'string')) fail(422, 'model IDs and names must be text');
-        for (const key of ['context_window', 'max_tokens']) if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) fail(422, 'token limits must be positive integers');
+        for (const key of ['context_window', 'max_tokens', 'reply_limit']) {
+          if (key === 'reply_limit' && item[key] === null) continue;
+          if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) fail(422, 'token limits must be positive integers');
+        }
         if (item.input !== undefined && (!Array.isArray(item.input) || item.input.some((value: unknown) => !['text', 'image'].includes(String(value))))) fail(422, 'invalid model input');
         if (item.reasoning_efforts !== undefined && item.reasoning_efforts !== null) {
           if (typeof item.reasoning_efforts !== 'object' || Array.isArray(item.reasoning_efforts)) fail(422, 'invalid reasoning_efforts');
@@ -105,7 +139,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     const connection = ctx.gateway.nodes.get(nodeId);
     if (['save','verify_save','confirm_save','remove','login'].includes(input.action)) catalogs.invalidateNode(nodeId);
     const usageBefore=ctx.usage?.factState(user.owner_id);
-    const result = await ctx.gateway.request(nodeId, 'node.setup.request', {...payload, action:input.action});
+    const result = sealed
+      ? await ctx.gateway.request(nodeId,'node.setup.sealed',sealed.data)
+      : await ctx.gateway.request(nodeId, 'node.setup.request', {...payload, action:input.action});
     const usageState=ctx.usage?.factState(user.owner_id);
     const operation=result.operation;
     if(usageBefore?.enabled&&usageState?.enabled&&usageBefore.generation===usageState.generation&&['save','verify_save','login'].includes(input.action)&&operation?.id){
@@ -143,7 +179,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     return setupStatus(result);
   } });
   // Transiently bridge Daily Chrome pairing to the owned online node; never persist or log the extension token.
-  app.route({ ...jsonRouteOptions(onboardingHttp.browser), handler: async (req, reply) => {
+  for (const op of [onboardingHttp.browser,onboardingHttp.sealedBrowser]) app.route({ ...jsonRouteOptions(op), handler: async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const user = ctx.identity.authenticateRequest(req);
     const nodeId = params(req).node_id;
@@ -154,7 +190,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       }
     };
     owned();
-    const input = body(req);
+    const sealed = op===onboardingHttp.sealedBrowser ? op.bodySchema.safeParse(body(req)) : undefined;
+    if (sealed && !sealed.success) fail(422,'Invalid encrypted pairing request');
+    const input:Row = sealed?.data.input ?? body(req);
+    if (!sealed && (input.action==='pair' || input.token)) requireLegacySecrets();
+    if (!sealed && ('submission' in input || 'envelope' in input)) fail(422,'Unexpected credential fields');
     const action = input.action;
     if (!['status', 'open-guide', 'pair', 'disconnect'].includes(action)) {
       fail(400, { code: 'invalid_browser_action', message: 'Unsupported browser pairing action' });
@@ -163,35 +203,13 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     if (profile !== undefined && typeof profile !== 'string') {
       fail(400, { code: 'invalid_browser_profile', message: 'Browser profile must be text' });
     }
-    let rpcPayload:
-      | { action: 'status'; profile?: string }
-      | { action: 'open-guide'; profile?: string; target?: 'auto' | 'store' | 'token' }
-      | { action: 'pair'; profile?: string; token: string }
-      | { action: 'disconnect' };
-    if (action === 'status') {
-      rpcPayload = { action: 'status', ...(profile !== undefined ? { profile } : {}) };
-    } else if (action === 'open-guide') {
-      if (input.target !== undefined && !['auto', 'store', 'token'].includes(input.target)) {
-        fail(400, { code: 'invalid_browser_action', message: 'Invalid browser guide target' });
-      }
-      rpcPayload = {
-        action: 'open-guide',
-        ...(profile !== undefined ? { profile } : {}),
-        ...(input.target !== undefined ? { target: input.target } : {}),
-      };
-    } else if (action === 'pair') {
-      if (typeof input.token !== 'string' || !input.token.trim()) {
-        fail(422, { code: 'invalid_browser_token', message: 'Paste the token shown by the official Playwright Extension' });
-      }
-      rpcPayload = {
-        action: 'pair',
-        ...(profile !== undefined ? { profile } : {}),
-        token: input.token,
-      };
-    } else {
-      rpcPayload = { action: 'disconnect' };
-    }
-    const result = await ctx.gateway.request(nodeId, 'node.browser.request', rpcPayload);
+    if (!sealed && action==='pair' && (typeof input.token!=='string' || !input.token.trim()))
+      fail(422, { code: 'invalid_browser_token', message: 'Paste the token shown by the official Playwright Extension' });
+    if (action==='open-guide' && input.target!==undefined && !['auto','store','token'].includes(input.target))
+      fail(400, { code: 'invalid_browser_action', message: 'Unsupported browser guide target' });
+    const result = sealed
+      ? await ctx.gateway.request(nodeId,'node.browser.sealed',sealed.data)
+      : await ctx.gateway.request(nodeId,'node.browser.request',onboardingHttp.browser.bodySchema.parse(input));
     owned();
     if (result.error) {
       const code = result.error.code;

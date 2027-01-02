@@ -1,3 +1,5 @@
+import { eventSecretAad, eventSourceConsumer, gmailConfigSchema, localPluginConfigSchema } from '@nano/product-contracts/event-sources';
+import type { NodeParams, NodeReply } from '@nano/product-contracts/node-rpc';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { ChannelKey, type ProtocolFrame } from '@nano/channels';
@@ -147,20 +149,50 @@ export class ManagedEventSources {
 
   private openSecret(cached: EventSourceManifest, item: ManagedEventSourceItem): Record<string, string> {
     if (!item.secret_envelope) return {};
-    return this.options.key.openEventSource(item.secret_envelope, {
+    const binding = {
       owner_id: cached.owner_id,
       node_id: cached.node_id,
       agent_id: item.agent_id,
       source_id: item.source_id,
       source_type: item.source_type,
       secret_revision: item.secret_revision,
-    });
+    };
+    const keyId = this.options.key.registration.credential_key_id;
+    if (item.secret_key_id && keyId !== item.secret_key_id) throw new Error('Event source key changed');
+    if (item.secret_envelope.version === 1) return this.options.key.openEventSource(item.secret_envelope, binding);
+    if (!item.secret_key_id) throw new Error('Missing event source key');
+    const secret = this.options.key.openSecret('event-source', item.secret_envelope,
+      eventSecretAad(binding, keyId, item.config, item.oauth_client_id));
+    if (!Object.keys(secret).length || Object.entries(secret).some(([k, v]) => !k.trim() || k.length > 128 || v.length > 8192)
+      || (item.source_type === 'gmail' && (!secret.refresh_token || secret.client_id !== item.oauth_client_id))) {
+      throw new Error('Invalid event source secret');
+    }
+    return secret;
+  }
+
+  /** Rebind only an installed listener after the owner confirmed its new command. */
+  reseal(input: NodeParams<'node.event_source.reseal'>): NodeReply<'node.event_source.reseal'> {
+    if (this.closed || this.revoked || !this.options.hasAgent(input.agent_id)) return {};
+    const cached = this.get<EventSourceManifest>('manifest');
+    const item = cached?.sources.find(s => s.source_id === input.source_id && s.agent_id === input.agent_id);
+    if (!cached || !item?.secret_envelope || item.source_type !== 'local_plugin'
+      || item.source_revision !== input.source_revision || item.secret_revision !== input.secret_revision
+      || input.key_id !== this.options.key.registration.credential_key_id) return {};
+    const secret = this.openSecret(cached, item);
+    const aad = eventSecretAad({
+      owner_id: cached.owner_id, node_id: cached.node_id, agent_id: item.agent_id,
+      source_id: item.source_id, source_type: item.source_type, secret_revision: item.secret_revision + 1,
+    }, input.key_id, input.config);
+    return { envelope: this.options.key.sealSecret('event-source', secret, aad) };
   }
 
   /** Start from locally cached encrypted manifest before relay connects for offline autonomy. */
   async start(): Promise<void> {
     const cached = this.get<EventSourceManifest>('manifest');
-    if (cached && !this.revoked) {
+    if (cached && (cached.owner_id !== this.options.ownerId || cached.node_id !== this.options.nodeId)) {
+      // Personal authorizations and buffered reports cannot follow a transferred machine.
+      this.db.exec('DELETE FROM state; DELETE FROM outbox; DELETE FROM alert_state;');
+    } else if (cached && !this.revoked) {
       await this.serialize(() => this.applyManifest(cached, false));
     }
     if (!this.timer && !this.closed) {
@@ -448,11 +480,14 @@ export class ManagedEventSources {
     const itemErrors = new Map<string, { code: string; message: string }>();
     for (const item of manifest.sources) {
       try {
+        if (item.node_id !== manifest.node_id) throw new Error('Wrong event node');
+        if (item.source_type === 'local_plugin') localPluginConfigSchema.parse(item.config);
+        if (item.source_type === 'gmail') gmailConfigSchema.parse(item.config);
         secrets.set(item.source_id, this.openSecret(manifest, item));
-      } catch (error) {
+      } catch {
         itemErrors.set(item.source_id, {
           code: 'secret_decrypt_failed',
-          message: error instanceof Error ? error.message : 'Failed to decrypt event source secret',
+          message: '事件源配置或密钥校验失败，请重新保存或授权。',
         });
       }
     }
@@ -499,11 +534,20 @@ export class ManagedEventSources {
       }
     }
 
-    // Reconcile desired sources.
+    // A bad replacement must not evict a still-authorized, complete offline entry.
+    const installed: ManagedEventSourceItem[] = [];
     for (const item of manifest.sources) {
       const secretError = itemErrors.get(item.source_id);
       if (secretError) {
-        await this.drop(item.source_id);
+        const prior = previous?.sources.find(old => old.source_id === item.source_id);
+        const consumer = (s: ManagedEventSourceItem) => JSON.stringify(eventSourceConsumer(s.source_type, s.config, s.oauth_client_id));
+        if (prior?.enabled && item.enabled && item.node_id === manifest.node_id && item.agent_id === prior.agent_id
+          && prior.secret_key_id === item.secret_key_id
+          && this.options.hasAgent(item.agent_id) && item.source_type === prior.source_type && item.source_type !== 'webhook'
+          && item.secret_envelope && (item.source_type !== 'local_plugin' || localPluginConfigSchema.safeParse(item.config).success)
+          && consumer(item) === consumer(prior)) {
+          installed.push(prior);
+        } else await this.drop(item.source_id);
         this.recordStatus(item, randomUUID(), 1, {
           state: 'error',
           code: secretError.code,
@@ -519,6 +563,7 @@ export class ManagedEventSources {
         continue;
       }
 
+      installed.push(item);
       const active = this.instances.get(item.source_id);
       const runnable = item.enabled && this.options.hasAgent(item.agent_id) && this.options.isAgentEnabled(item.agent_id);
       if (!runnable) {
@@ -538,7 +583,8 @@ export class ManagedEventSources {
         await this.startItem(manifest, item, secrets.get(item.source_id) ?? {});
         receiptItems.push({ source_id: item.source_id, source_revision: item.source_revision, status: 'applied' });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = item.secret_envelope ? '事件源启动失败，请检查节点配置。'
+          : error instanceof Error ? error.message : String(error);
         this.recordStatus(item, randomUUID(), 1, { state: 'error', code: 'start_failed', message });
         receiptItems.push({
           source_id: item.source_id,
@@ -550,7 +596,7 @@ export class ManagedEventSources {
       }
     }
 
-    this.put('manifest', manifest);
+    this.put('manifest', { ...manifest, sources: installed });
     if (sendReceipt) {
       const receipt: EventSourceReconcileResultFrame = {
         request_id: manifest.request_id,
@@ -575,8 +621,18 @@ export class ManagedEventSources {
     }
 
     let sequence = 0;
+    const tokens = Object.values(secret).filter(Boolean).flatMap(v => [v, encodeURIComponent(v)]);
+    const redact = (value: string) => tokens.reduce((text, token) =>
+      text === token || token.length >= 4 ? text.replaceAll(token, '[redacted]') : text, value);
     const runtime = this.options.create(item, secret, {
       status: report => {
+        report = {
+          ...report,
+          code: report.code && redact(report.code),
+          message: report.message && redact(report.message),
+          accountEmail: report.accountEmail && redact(report.accountEmail),
+          lastActivityAt: report.lastActivityAt && redact(report.lastActivityAt),
+        };
         const active = this.instances.get(item.source_id);
         if (!active || active.incarnation !== incarnation) return;
         active.sequence += 1;
@@ -590,6 +646,13 @@ export class ManagedEventSources {
         const active = this.instances.get(item.source_id);
         if (!active || active.incarnation !== incarnation) return;
         active.lastActivityAt = new Date().toISOString();
+        // Plugin output is untrusted. Strip credential echoes before the inbox or recent-event report.
+        if (tokens.length && item.source_type === 'local_plugin') {
+          event = JSON.parse(JSON.stringify(event, (key, value) => {
+            if (key && redact(key) !== key) return undefined;
+            return typeof value === 'string' ? redact(value) : value;
+          }));
+        }
         const outcome = await this.options.onEvent(item, event);
         this.reportRecent({
           source_id: item.source_id,

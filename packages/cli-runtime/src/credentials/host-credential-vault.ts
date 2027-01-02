@@ -308,6 +308,7 @@ export class HostCredentialVault {
       }
     }
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS grants (
         agent_id TEXT NOT NULL,
@@ -844,7 +845,19 @@ export class HostCredentialVault {
     this.db.prepare('DELETE FROM grants WHERE agent_id = ?').run(agentId);
     this.db.prepare('DELETE FROM attempts WHERE agent_id = ?').run(agentId);
     const filePath = this.encFilePath(agentId);
-    if (existsSync(filePath)) rmSync(filePath, { force: true });
+    if (existsSync(filePath)) {
+      try {
+        rmSync(filePath, { force: true, maxRetries: 6, retryDelay: 50 });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (process.platform === 'win32' && ['EBUSY', 'EPERM', 'EACCES'].includes(code)) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+          rmSync(filePath, { force: true, maxRetries: 6, retryDelay: 50 });
+        } else {
+          throw error;
+        }
+      }
+    }
   }
 
   /**

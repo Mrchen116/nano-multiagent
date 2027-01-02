@@ -43,8 +43,8 @@
 
 .dnp-editor .model-field > input:focus,
 .dnp-editor .local-field > input:focus {
-  border-color: var(--im-accent, #6b43d8);
-  box-shadow: 0 0 0 3px rgba(107, 67, 216, 0.14);
+  border-color: var(--im-focus);
+  box-shadow: 0 0 0 3px rgb(185 169 238 / 0.25);
 }
 
 .dnp-editor .model-field > input:disabled,
@@ -157,7 +157,7 @@
 .dnp-editor .dnp-mode-group .dnp-mode-option[aria-checked="true"],
 .model-services .dnp-mode-group button.dnp-mode-option[aria-checked="true"] {
   background: #fff;
-  color: var(--im-accent, #6b43d8);
+  color: var(--im-action);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
@@ -225,7 +225,7 @@
   cursor: pointer;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--im-accent, #6b43d8);
+  color: var(--im-action);
   user-select: none;
   list-style: none;
 }

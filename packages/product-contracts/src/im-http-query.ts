@@ -81,7 +81,7 @@ export const imHttpQueries = {
   'GET /im/v1/agents/:agent_id/event-sources/:source_id/recent': fields([], ['limit']),
   // Google may append its own consent metadata. The IM callback consumes these OAuth fields.
   'GET /oauth/gmail/callback': {...fields([], ['code','state','error']), open:true},
-  'GET /im/v1/auth/oauth/:provider/start': fields([], ['client','return_to','invite_code','locale']),
+  'GET /im/v1/auth/oauth/:provider/start': fields([], ['client','return_to','invite_code','locale','desktop_nonce']),
   'GET /im/v1/auth/oauth/:provider/callback': {...fields([], ['code','state','error','error_description']), open:true},
   // The embedded viewer and static download/media recipients own their document/asset query strings.
   'GET /trajectory/*': {...fields([], ['rev']), open:true},

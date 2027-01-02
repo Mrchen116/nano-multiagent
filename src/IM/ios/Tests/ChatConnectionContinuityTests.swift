@@ -149,7 +149,7 @@ extension ChatLocalFirstTests {
         let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         await stub.hold("/im/v1/conversations", body: Data(#"{"items":[]}"#.utf8))
         let old = Task { await store.conversationUpdates.loadConversations() }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         store.resetProjection()
         await stub.failList(URLError(.timedOut))
         await store.conversationUpdates.loadConversations()
@@ -166,7 +166,7 @@ extension ChatLocalFirstTests {
         store.connection = .online
         await stub.hold("/im/v1/conversations/a/messages", body: Data(), status: 503)
         let old = Task { await store.loadChat("a") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         await store.loadChat("a")
         await stub.release()
         await old.value
@@ -339,7 +339,7 @@ extension ChatLocalFirstTests {
             store.selectedID = chat.id
             await stub.hold("/im/v1/conversations/a/messages", body: page)
             let run = Task { await store.run() }
-            await stub.waitUntilHeld()
+            try await stub.waitUntilHeld()
             let ready = expectation(description: "socket handshake starts while selected read is held")
             let observePing = Task { await ping.waitFor(0); ready.fulfill() }
             await fulfillment(of: [ready], timeout: 3)
@@ -380,7 +380,7 @@ extension ChatLocalFirstTests {
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         await stub.hold("/im/v1/conversations/visitor", body: Data(), status: 503)
         let run = Task { await store.run() }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         await stub.release()
         let deadline = ContinuousClock.now + .seconds(3)
         while store.transport.continuity.readFailures[.access(chat.id)] == nil && ContinuousClock.now < deadline {
@@ -419,7 +419,7 @@ extension ChatLocalFirstTests {
         let messageReads = await stub.messageReadCount()
         await stub.hold("/im/v1/conversations/visitor", body: try wireFixture(chat))
         let run = Task { await store.run() }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         XCTAssertTrue(store.access.checkingAccess.contains(chat.id))
         let ready = expectation(description: "socket starts while the visitor's detail is held")
         let observePing = Task { await ping.waitFor(0); ready.fulfill() }

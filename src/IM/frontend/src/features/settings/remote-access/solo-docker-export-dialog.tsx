@@ -1,5 +1,5 @@
 import { ManualCopy, useClipboardWrite } from "../../../hooks/use-clipboard-write";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   exportDesktopSoloDockerArchive,
@@ -7,6 +7,7 @@ import {
   type DesktopSoloDockerExportResponse,
   type DesktopSoloNetworkStatus,
 } from "../../../desktop/desktop-api";
+import { desktopDigest, type DesktopSubmit } from "../../../desktop/pa-desktop-handoff";
 import { getDesktopPlatform } from "../../../desktop/desktop-context";
 import { isImeComposing } from "../../chat/ime-guard";
 import { getCurrentLanguage } from "../../../i18n";
@@ -16,6 +17,7 @@ export interface SoloDockerExportDialogProps {
   onClose: () => void;
   currentUsername?: string | null;
   soloNetwork?: DesktopSoloNetworkStatus | null;
+  submit?: DesktopSubmit;
 }
 
 function formatArchiveSize(bytes: number): string {
@@ -30,6 +32,7 @@ export function SoloDockerExportDialog({
   onClose,
   currentUsername,
   soloNetwork,
+  submit,
 }: SoloDockerExportDialogProps) {
   const zh = getCurrentLanguage() === "zh";
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -60,19 +63,52 @@ export function SoloDockerExportDialog({
   );
   const { copyText, copiedKey, failed, reset } = useClipboardWrite();
   const [revealError, setRevealError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
+  const isOpenRef = useRef(open);
+  const usernameTouchedRef = useRef(false);
+  const publicUrlTouchedRef = useRef(false);
+  const exportRunIdRef = useRef(0);
+
+  isOpenRef.current = open;
 
   useEffect(() => {
-    if (!open) return;
-    setAdminUsername(prefilledUsername);
-    setAdminPassword("");
-    setShowPassword(false);
-    setPublicUrl(prefilledPublicUrl);
-    setExporting(false);
-    setError(null);
-    setResult(null);
-    reset();
-    setRevealError(null);
+    return () => {
+      isOpenRef.current = false;
+      exportRunIdRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      exportRunIdRef.current += 1;
+      usernameTouchedRef.current = false;
+      publicUrlTouchedRef.current = false;
+      setAdminUsername(prefilledUsername);
+      setAdminPassword("");
+      setShowPassword(false);
+      setPublicUrl(prefilledPublicUrl);
+      setExporting(false);
+      setError(null);
+      setResult(null);
+      reset();
+      setRevealError(null);
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      exportRunIdRef.current += 1;
+      setExporting(false);
+    }
   }, [open, prefilledUsername, prefilledPublicUrl, reset]);
+
+  useEffect(() => {
+    if (!open || exporting || result) return;
+    if (!usernameTouchedRef.current && prefilledUsername) {
+      setAdminUsername((prev) => (prev === "" ? prefilledUsername : prev));
+    }
+    if (!publicUrlTouchedRef.current && prefilledPublicUrl) {
+      setPublicUrl((prev) => (prev === "" ? prefilledPublicUrl : prev));
+    }
+  }, [open, prefilledUsername, prefilledPublicUrl, exporting, result]);
 
   useEffect(() => {
     if (!open) return;
@@ -125,32 +161,42 @@ export function SoloDockerExportDialog({
       return;
     }
 
+    const runId = ++exportRunIdRef.current;
     setExporting(true);
     setError(null);
     try {
-      const exported = await exportDesktopSoloDockerArchive({
+      const run = () => exportDesktopSoloDockerArchive({
         admin_username: trimmedUser,
         admin_password: adminPassword,
         public_url: trimmedUrl,
       });
+      const exported = submit ? await submit(run, result => ({
+        kind: "exported", file_digest: desktopDigest(result.file_name), bytes: result.size_bytes,
+      })) : await run();
+      if (exportRunIdRef.current !== runId || !isOpenRef.current) return;
       setResult(exported);
     } catch (err) {
+      if (exportRunIdRef.current !== runId || !isOpenRef.current) return;
       setError(
         err instanceof Error
           ? err.message
           : text("导出 Docker 迁移包失败", "Failed to export Docker migration package"),
       );
     } finally {
-      setExporting(false);
+      if (exportRunIdRef.current === runId && isOpenRef.current) {
+        setExporting(false);
+      }
     }
   }
 
   async function handleReveal() {
     if (!result) return;
+    const runId = exportRunIdRef.current;
     setRevealError(null);
     try {
       await revealDesktopSoloDockerArchive(result.file_name);
     } catch (err) {
+      if (exportRunIdRef.current !== runId || !isOpenRef.current) return;
       setRevealError(
         err instanceof Error
           ? err.message
@@ -180,6 +226,7 @@ export function SoloDockerExportDialog({
         aria-modal="true"
         aria-labelledby="solo-docker-export-title"
       >
+        {submit && !result && <p>{text("保存位置为这台电脑的 Crewden 导出目录。", "Saved in the Crewden exports folder on this computer.")}</p>}
         <h2 id="solo-docker-export-title" style={{ marginTop: 0 }}>
           {result
             ? text("Docker 迁移包已生成", "Docker migration package ready")
@@ -215,6 +262,7 @@ export function SoloDockerExportDialog({
                 autoComplete="username"
                 disabled={exporting}
                 onChange={(e) => {
+                  usernameTouchedRef.current = true;
                   setAdminUsername(e.target.value);
                   setError(null);
                 }}
@@ -267,6 +315,7 @@ export function SoloDockerExportDialog({
                 )}
                 disabled={exporting}
                 onChange={(e) => {
+                  publicUrlTouchedRef.current = true;
                   setPublicUrl(e.target.value);
                   setError(null);
                 }}
@@ -278,6 +327,7 @@ export function SoloDockerExportDialog({
                   data-testid="docker-export-localhost-chip"
                   disabled={exporting}
                   onClick={() => {
+                    publicUrlTouchedRef.current = true;
                     setPublicUrl("http://localhost:8011");
                     setError(null);
                   }}
@@ -371,6 +421,28 @@ export function SoloDockerExportDialog({
               </div>
               {failed && <ManualCopy value={failed.value} />}
             </div>
+
+            {result.security_notice && (
+              <div
+                role="status"
+                data-testid="docker-export-security-notice"
+                style={{
+                  marginBottom: 14,
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  fontSize: 13,
+                  lineHeight: 1.55,
+                  background: "var(--im-warning-bg, rgba(217, 119, 6, 0.1))",
+                  border: "1px solid var(--im-warning-border, rgba(217, 119, 6, 0.35))",
+                  color: "var(--im-warning-text, #92400e)",
+                }}
+              >
+                {text(
+                  result.security_notice,
+                  "Exported to the destination folder. This storage volume does not support Windows NTFS private permissions; the archive contains your full history and session signing secret, so please delete it after deployment.",
+                )}
+              </div>
+            )}
 
             <div className="desktop-bridge-privacy-note">
               {text(

@@ -183,10 +183,13 @@ it('requires confirmed stop, preserves chat history and rejects re-registration 
   expect((await del(confirm,'u2')).statusCode).toBe(403);
   await f.report(1,'enabling');await f.report(1,'enabled');
   await f.http('PUT',{enabled:false,request_id:'off',expected_revision:1});
-  expect((await del(confirm)).statusCode).toBe(409);
+  const stoppingDelete=await del(confirm);
+  expect(stoppingDelete.statusCode,stoppingDelete.body).toBe(202);
+  expect(stoppingDelete.json().operation.state).toBe('stopping');
   await f.report(2,'disabled');
   const accepted=await del(confirm);
-  expect(accepted.statusCode,accepted.body).toBe(202);
+  expect(accepted.statusCode,accepted.body).toBe(200);
+  expect(accepted.json().operation.state).toBe('waiting_node');
   const operation_id=accepted.json().operation.operation_id;
   await f.ctx.gateway.handle(f.connection,'agent.deletion.report',{node_id:'n',agent_id:'a',operation_id,state:'deleting'});
   f.frames.length = 0;

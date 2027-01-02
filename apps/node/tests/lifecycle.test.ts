@@ -756,3 +756,91 @@ it("self-heals stale foreign .gateway-state.json for dead or reused PIDs while r
     await rm(dir, { recursive: true, force: true });
   }
 }, 45000);
+
+it.skipIf(process.platform === "win32")("force-kills a SIGTERM-ignoring non-PGID-leader gateway and its child subtree on POSIX without leaving it stopped", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-posix-force-stop-")));
+  const configPath = join(dir, "config.yaml");
+  const childPidPath = join(dir, "grandchild.pid");
+  const stateFile = join(dir, ".gateway-state.json");
+  const config: NodeConfigurationFile = {
+    node: { node_id: "posix-force-stop", user_id: "owner" },
+    im_service: { url: "http://127.0.0.1:9", token: "test" },
+    agents: [],
+    gateway: { autostart: false, shutdown_grace_seconds: 1, environment: { NANO_OWNER_CONFIG_ROOT: dir } },
+    llm: { default_model: "", providers: [] },
+  };
+  let gatewayProc: ReturnType<typeof spawn> | undefined;
+  let grandchildPid: number | undefined;
+  try {
+    await writeFile(configPath, JSON.stringify(config));
+    // Spawn with `detached: false` so the gateway is NOT its own PGID leader, simulating a foreground/non-leader gateway.
+    gatewayProc = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+process.on('SIGTERM', () => {});
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+writeFileSync(${JSON.stringify(childPidPath)}, String(child.pid));
+setInterval(() => {}, 1000);`,
+      ],
+      { detached: false, stdio: "ignore" },
+    );
+    await new Promise<void>((res) => gatewayProc!.once("spawn", () => res()));
+    await expect
+      .poll(async () => Number((await readFile(childPidPath, "utf8").catch(() => "")).trim()), { timeout: 5000 })
+      .toBeGreaterThan(0);
+    grandchildPid = Number((await readFile(childPidPath, "utf8")).trim());
+    const gwBirth = await processBirth(gatewayProc.pid!);
+    expect(gwBirth).toBeTruthy();
+
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: gatewayProc.pid,
+        config_path: configPath,
+        process_start: gwBirth,
+        ready: true,
+      }),
+    );
+
+    const result = await manageGateway(configPath, config, "stop");
+    expect(result).toMatchObject({ text: "STOPPED", success: true });
+    await expect(readFile(stateFile)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect
+      .poll(
+        () => {
+          try {
+            process.kill(gatewayProc!.pid!, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 5000 },
+      )
+      .toBe(false);
+    await expect
+      .poll(
+        () => {
+          try {
+            process.kill(grandchildPid!, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 5000 },
+      )
+      .toBe(false);
+  } finally {
+    if (grandchildPid) {
+      try { process.kill(grandchildPid, "SIGKILL"); } catch {}
+    }
+    if (gatewayProc?.pid) {
+      try { process.kill(gatewayProc.pid, "SIGKILL"); } catch {}
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20000);

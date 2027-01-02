@@ -1,10 +1,13 @@
 import "fake-indexeddb/auto";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../../app/router";
 import { resetComposerStores } from "../../features/chat/components/composer-draft-store";
+import { useAuthStore } from "../../features/auth/auth-store";
+import * as stream from "../../realtime/user-stream";
+import { DesktopRailWorkspacePill } from "../desktop-rail-workspace-pill";
 import { setLanguage } from "../../i18n";
 import { testAuthUser } from "../../test/auth-user";
 import { renderRouter } from "../../test/render-router";
@@ -95,6 +98,92 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
       value: originalLocation,
     });
     vi.restoreAllMocks();
+  });
+
+  it("lights the rail only for this user's admitted workspace even without a managed node", async () => {
+    const snapshot = makeWorkspacesFixture();
+    const active = snapshot.items[1];
+    active.node_online = active.node_managed = false;
+    setDesktopBootContextForTest({ imOrigin: active.im_origin, contextEpoch: 1, platform: "darwin-arm64" });
+    useAuthStore.getState().setSession({ access_token: "session", user: TEAM_USER });
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    const spy = vi.spyOn(stream, "subscribeUserStream").mockImplementation(() => () => undefined);
+    render(<DesktopRailWorkspacePill />);
+    const pill = screen.getByTestId("desktop-rail-workspace-switcher");
+    await waitFor(() => expect(pill).toHaveTextContent(active.team_name));
+    const admit = (user: string | null, workspace: string | null) =>
+      act(() => { for (const [s] of spy.mock.calls) s.onAdmission?.(user, workspace); });
+    admit("other", active.storage_key);
+    expect(pill.querySelector(".online")).toBeNull();
+    admit(TEAM_USER.id, active.storage_key);
+    expect(pill.querySelector(".online")).toBeInTheDocument();
+    expect(pill).toHaveAccessibleName(/团队已连接/);
+    admit(null, null);
+    expect(pill.querySelector(".online")).toBeNull();
+    admit(TEAM_USER.id, active.storage_key);
+    act(() => setDesktopBootContextForTest({
+      imOrigin: snapshot.items[0].im_origin, contextEpoch: 2, workspaceMode: "solo", platform: "darwin-arm64",
+    }));
+    expect(pill.querySelector(".online")).toBeNull();
+    expect(pill).toHaveAccessibleName(/团队未连接/);
+    act(() => useAuthStore.getState().clear());
+  });
+
+  it("refreshes a background start without reopening and ignores stale probes after stopping", async () => {
+    const user = userEvent.setup();
+    const snapshot = makeWorkspacesFixture();
+    const local = snapshot.items[0];
+    local.keep_alive_in_background = local.node_online = false;
+    local.node_state = "stopped";
+    setDesktopBootContextForTest({ imOrigin: snapshot.active_storage_key, contextEpoch: 1, platform: "win32-x64" });
+    let resolveStale!: (value: Response) => void;
+    const stale = new Promise<Response>(resolve => { resolveStale = resolve; });
+    let polls = 0;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes("/manage")) {
+        local.keep_alive_in_background = !local.keep_alive_in_background;
+        local.node_state = "stopped";
+        local.node_online = false;
+      } else if (local.keep_alive_in_background) {
+        if (++polls === 2) return stale;
+        local.node_state = "online";
+        local.node_online = true;
+      }
+      return Response.json(snapshot);
+    });
+    render(<DesktopWorkspaceSwitchDialog open onClose={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "本机团队的更多选项" }));
+    const toggle = screen.getByRole("checkbox");
+    await user.click(toggle);
+    expect(await screen.findByText("节点在线", {}, { timeout: 3000 })).toBeVisible();
+    await user.click(toggle);
+    await user.click(toggle);
+    await waitFor(() => expect(polls).toBe(2), { timeout: 3000 });
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    local.node_state = "online";
+    local.node_online = local.keep_alive_in_background = true;
+    await act(async () => { resolveStale(Response.json(snapshot)); });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText("节点未运行")).toBeVisible();
+  });
+
+  it("shows independent managed-node states in both languages", async () => {
+    const snapshot = makeWorkspacesFixture();
+    snapshot.items[0].node_state = "not_ready";
+    snapshot.items[1].node_state = "disconnected";
+    snapshot.items[2].node_state = "stopped";
+    setDesktopBootContextForTest({ imOrigin: snapshot.active_storage_key, contextEpoch: 1, platform: "darwin-arm64" });
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    render(<DesktopWorkspaceSwitchDialog open onClose={vi.fn()} />);
+    expect(await screen.findByText("节点已断开")).toBeVisible();
+    expect(screen.getByText("节点运行中，未就绪")).toBeVisible();
+    expect(screen.getByText("节点未运行")).toBeVisible();
+    expect(screen.queryByText("节点在线")).toBeNull();
+    act(() => { setLanguage("en"); });
+    expect(await screen.findByText("Node disconnected")).toBeVisible();
+    expect(screen.getByText("Node running, not ready")).toBeVisible();
+    expect(screen.getByText("Node stopped")).toBeVisible();
   });
 
   it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive and remove without local renaming", async () => {
@@ -201,13 +290,14 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
 
     const railPill = await screen.findByTestId("desktop-rail-workspace-switcher");
     await waitFor(() => expect(railPill).toHaveTextContent("Alpha 研发团队"));
+    expect(railPill.querySelector(".online")).toBeNull();
     await user.click(railPill);
 
     const dialog = await screen.findByTestId("desktop-workspace-switch-dialog");
     expect(within(dialog).getByRole("heading", { name: "切换团队" })).toBeInTheDocument();
     expect(within(dialog).getByText("本机团队")).toBeInTheDocument();
     expect(within(dialog).getAllByText("节点在线").length).toBeGreaterThanOrEqual(2);
-    expect(within(dialog).getByText("节点未启动")).toBeInTheDocument();
+    expect(within(dialog).getByText("节点状态未知")).toBeInTheDocument();
     expect(within(dialog).getByText("未登录")).toBeInTheDocument();
 
     expect(within(dialog).getAllByRole("button", { name: "切换" })).toHaveLength(2);
@@ -322,7 +412,9 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       requests.push({ url, body });
       if (url === "/desktop/v1/workspaces") {
-        return Response.json(makeWorkspacesFixture());
+        const snapshot = makeWorkspacesFixture();
+        snapshot.items[2].node_online = true;
+        return Response.json(snapshot);
       }
       if (url === "/desktop/v1/server") {
         return Response.json({
@@ -347,13 +439,16 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     }) as typeof fetch;
 
     const user = userEvent.setup();
-    render(<DesktopServerBar />);
+    const view = render(<DesktopServerBar teamName="Alpha" />);
+    expect(view.container.querySelector(".desktop-status-dot.online")).toBeNull();
+    view.rerender(<DesktopServerBar />);
 
     await user.click(screen.getByRole("button", { name: "切换服务" }));
     const quickBtn = await screen.findByTestId(
       "desktop-server-bar-quick-https://team-beta.example.com",
     );
     expect(quickBtn).toHaveTextContent("Beta 协作空间");
+    expect(quickBtn.querySelector(".online")).toBeNull();
     await user.click(quickBtn);
 
     await waitFor(() =>
@@ -414,6 +509,130 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     await user.click(screen.getByRole("button",{name:"继续加入"}));
     await waitFor(() => expect(switches).toEqual([{mode:"remote",im_origin:"https://invited.example.com"}]));
     expect(assign).toHaveBeenCalledWith("/register?invite=NEW-CODE");
+  });
+
+  it("keeps keep-alive switch checked on stop failure, offers retry and force-remove escape hatch, and preserves notice even when removing the last remote crew", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "http://127.0.0.1:18011",
+      contextEpoch: 4,
+      platform: "darwin-arm64",
+      workspaceMode: "solo",
+      storageKey: "solo://local",
+      soloAvailable: true,
+      soloStartupState: "ready",
+    });
+
+    const base = makeWorkspacesFixture();
+    // Solo is active; only Beta is a saved remote crew so removing Beta enters `showAddForm` (the last remote crew case).
+    let snapshot: DesktopWorkspacesSnapshot = {
+      active_storage_key: "solo://local",
+      items: [
+        { ...base.items[0], is_active: true },
+        { ...base.items[2], is_active: false },
+      ],
+    };
+
+    const manageBodies: Array<Record<string, unknown>> = [];
+    let removeMode: "fail" | "foreign_notice" = "fail";
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/desktop/v1/workspaces") {
+        return Response.json(snapshot);
+      }
+      if (url === "/desktop/v1/workspaces/manage" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        manageBodies.push(body);
+        if (body.action === "update") {
+          return Response.json(
+            { code: "foreign_owner", detail: "owned by another account" },
+            { status: 403 },
+          );
+        }
+        if (body.action === "remove") {
+          if (body.force === true) {
+            snapshot = {
+              active_storage_key: "solo://local",
+              items: snapshot.items.filter((i) => i.storage_key !== body.storage_key),
+              notice: "已从列表移除；残留的后台节点进程未被关闭，请手动处理",
+            };
+            return Response.json(snapshot);
+          }
+          if (removeMode === "fail") {
+            return Response.json(
+              { code: "workspace_node_stop_failed", detail: "Gateway process did not stop" },
+              { status: 409 },
+            );
+          }
+          snapshot = {
+            active_storage_key: "solo://local",
+            items: snapshot.items.filter((i) => i.storage_key !== body.storage_key),
+            notice: "已从列表移除；未停止其他账号管理的本机节点",
+          };
+          return Response.json(snapshot);
+        }
+      }
+      return Response.json({});
+    }) as typeof fetch;
+
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
+
+    await user.click(await screen.findByRole("button", { name: "Beta 协作空间的更多选项" }));
+
+    // 1. Turning off keep-alive fails with `foreign_owner`: checkbox stays checked and shows localized Chinese error.
+    const keepAliveToggle = screen.getByTestId(
+      "desktop-workspace-keepalive-https://team-beta.example.com",
+    );
+    expect(keepAliveToggle).toBeChecked();
+    await user.click(keepAliveToggle);
+    expect(await screen.findByRole("alert")).toHaveTextContent("其他账号管理");
+    expect(keepAliveToggle).toBeChecked();
+
+    // 2. Normal remove omits `force` from wire payload and on `workspace_node_stop_failed` switches confirm button to 重试 + reveals 仍要从列表移除.
+    await user.click(screen.getByRole("button", { name: "从这台电脑移除" }));
+    const confirmBtn = screen.getByTestId(
+      "desktop-workspace-confirm-remove-https://team-beta.example.com",
+    );
+    expect(confirmBtn).toHaveTextContent("确认移除");
+    await user.click(confirmBtn);
+    await waitFor(() => expect(confirmBtn).toHaveTextContent("重试"));
+    expect(manageBodies[1]).toEqual({
+      action: "remove",
+      storage_key: "https://team-beta.example.com",
+    });
+    expect("force" in manageBodies[1]!).toBe(false);
+    expect(
+      screen.getByTestId("desktop-workspace-force-remove-https://team-beta.example.com"),
+    ).toHaveTextContent("仍要从列表移除");
+
+    // 3. Cancel resets `forceRemoveEligible` so re-entering remove confirm hides force button and restores 确认移除.
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await user.click(screen.getByRole("button", { name: "从这台电脑移除" }));
+    expect(
+      screen.getByTestId("desktop-workspace-confirm-remove-https://team-beta.example.com"),
+    ).toHaveTextContent("确认移除");
+    expect(
+      screen.queryByTestId("desktop-workspace-force-remove-https://team-beta.example.com"),
+    ).toBeNull();
+
+    // 4. Trigger failure again, then click 仍要从列表移除 -> sends `force: true`, enters 加入团队 (since last remote removed), and keeps `notice` visible!
+    await user.click(
+      screen.getByTestId("desktop-workspace-confirm-remove-https://team-beta.example.com"),
+    );
+    const forceBtn = await screen.findByTestId(
+      "desktop-workspace-force-remove-https://team-beta.example.com",
+    );
+    await user.click(forceBtn);
+    expect(await screen.findByRole("heading", { name: "加入团队" })).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-workspace-notice")).toHaveTextContent(
+      "残留的后台节点进程未被关闭",
+    );
+    expect(manageBodies[manageBodies.length - 1]).toEqual({
+      action: "remove",
+      storage_key: "https://team-beta.example.com",
+      force: true,
+    });
   });
 
 });

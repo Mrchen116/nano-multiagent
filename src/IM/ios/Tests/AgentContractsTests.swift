@@ -518,6 +518,37 @@ struct AgentContractsTests {
         #expect(draft.payload()["tool_approval_model"] == .string("deepseek:chat"))
     }
 
+    @Test func firstWorkerEditKeepsTheInheritedDefaultAndRespectsNodeRevocations() throws {
+        var draft = AgentDraft()
+        draft.work_mode = "global"
+        draft.execution_mode = .super
+        draft.main_runtime = "claude"
+        let dsh = WorkerRuntimeCatalogItem(runtime: "dsh", enabled: true, available: true)
+        let codex = WorkerRuntimeCatalogItem(runtime: "codex", enabled: true, available: true)
+        var claude = WorkerRuntimeCatalogItem(runtime: "claude", enabled: true, available: true)
+        var caps = AgentCapabilities(node_id: "n", models: [], skills: [], tools: [], features: [], worker_runtimes: [dsh, codex, claude])
+        var edited = try #require(draft.effectiveWorkerPolicy(catalog: caps.worker_runtimes))
+        #expect(edited.allowed_runtimes == ["codex", "claude"])
+        #expect(edited.default_runtime == "claude")
+        edited.runtime_models = ["codex": WorkerRuntimeModelPolicy(default_model: "m", allowed_models: ["m"], reasoning_effort: "high")]
+        draft.worker_policy = edited
+        #expect(draft.payload(version: 2)["worker_policy"]?["default_runtime"] == .string("claude"))
+
+        claude.enabled = false
+        caps.worker_runtimes = [dsh, codex, claude]
+        #expect(draft.revokedWorkerRuntimes(capabilities: caps) == ["claude"])
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+        draft.worker_policy = nil
+        #expect(draft.effectiveWorkerPolicy(catalog: caps.worker_runtimes)?.default_runtime == "codex")
+        caps.worker_runtimes = [dsh, claude]
+        #expect(draft.effectiveWorkerPolicy(catalog: caps.worker_runtimes) == nil)
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+        caps.worker_runtimes = []
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+        caps.worker_runtimes = nil
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+    }
+
     @Test func cliMainRuntimeSwitchStripsDshFieldsAndHealthLabels() {
         var draft = AgentDraft()
         draft.display_name = "CLI Eng"
@@ -535,13 +566,14 @@ struct AgentContractsTests {
         #expect(draft.features["plugin_management"] == nil)
         #expect(draft.features["dreaming"] == true)
         #expect(draft.tool_allowlist == ["task_graph"])
-        #expect(draft.worker_policy == nil)
+        #expect(draft.worker_policy?.allowed_runtimes == ["dsh"])
+        #expect(draft.workerPolicyValidationError(capabilities: nil) != nil)
 
         let payload = draft.payload(version: 2)
         #expect(payload["main_runtime"] == .string("codex"))
         #expect(payload["model_fallbacks"] == .array([]))
         #expect(payload["approval_mode"] == nil)
-        #expect(payload["worker_policy"] == .null)
+        #expect(payload["worker_policy"]?["default_runtime"] == .string("dsh"))
 
         #expect(localizedAgentFailureReason("cli_auth_required") != localizedAgentFailureReason("execution_failed"))
         #expect(localizedAgentFailureReason("cli_rate_limited") != localizedAgentFailureReason("execution_failed"))

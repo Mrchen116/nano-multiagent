@@ -99,7 +99,7 @@ private struct AgentEventSourceRecentView: View {
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(item.delivery_mode == "immediate_wake" ? Color.purple.opacity(0.14) : Color.secondary.opacity(0.14), in: Capsule())
+                                .background(item.delivery_mode == "immediate_wake" ? NanoTheme.softAccent : Color.secondary.opacity(0.14), in: Capsule())
                             Text(item.title).font(.subheadline).fontWeight(.medium)
                         }
                         if !item.summary.isEmpty {

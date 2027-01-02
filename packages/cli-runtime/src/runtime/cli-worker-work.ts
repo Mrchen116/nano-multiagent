@@ -6,6 +6,13 @@ import type {
   RuntimeWorkPage,
 } from '@nano/product-contracts';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
+import type { CliWorkerLedgerStore, PersistedCliWorkerRecord } from '../ledger/worker-ledger.js';
+
+/** Default page size for `session.work.children` pagination. */
+export const DEFAULT_WORK_CHILDREN_PAGE_SIZE = 100;
+
+/** Default page size for `session.work.child` event pagination. */
+export const DEFAULT_WORK_EVENTS_PAGE_SIZE = 200;
 
 /** Single projected work event recorded for an external CLI worker child. */
 export interface CliWorkerWorkEvent {
@@ -24,6 +31,8 @@ export interface CliWorkerWorkHandle {
   runtimeDisplayName?: string;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   launchedTurns: Set<string>;
+  launchedTurnsCount?: number;
+  headSeq?: number;
   events: CliWorkerWorkEvent[];
 }
 
@@ -34,6 +43,69 @@ export interface CliWorkerWorkRecorderOptions {
   onWorkChanged: (sessionId: string) => void;
   redact?: (text: string) => string;
   redactJson?: <T>(value: T) => T;
+}
+
+/** Project one persisted CLI worker row into a `RuntimeWorkCatalog` child entry. */
+export function projectPersistedWorkChild(
+  worker: PersistedCliWorkerRecord,
+): RuntimeWorkCatalog['children'][number] {
+  return {
+    kind: 'child',
+    nativeWorker: true,
+    id: worker.workerId,
+    parentId: worker.rootSessionId,
+    label: worker.label,
+    mode: worker.runtime,
+    depth: 1,
+    activity: worker.state,
+    throughSeq: worker.headSeq,
+    modelVersion: '0:0',
+  };
+}
+
+/** Project a paginated `RuntimeWorkCatalog` directly from `CliWorkerLedgerStore`. */
+export function projectPersistedWorkChildren(
+  store: CliWorkerLedgerStore,
+  rootSessionId: string,
+  afterId?: string,
+  limit = DEFAULT_WORK_CHILDREN_PAGE_SIZE,
+): RuntimeWorkCatalog {
+  const { workers, next } = store.listWorkersPageForRoot(rootSessionId, afterId, limit);
+  return {
+    children: workers.map(projectPersistedWorkChild),
+    ...(next ? { next } : {}),
+  };
+}
+
+/** Project a paginated `RuntimeWorkPage` directly from `CliWorkerLedgerStore`. */
+export function projectPersistedWorkChildPage(
+  store: CliWorkerLedgerStore,
+  rootSessionId: string,
+  childId: string,
+  afterSeq = -1,
+  limit = DEFAULT_WORK_EVENTS_PAGE_SIZE,
+): RuntimeWorkPage {
+  const normalized = Math.max(-1, afterSeq);
+  const meta = store.getWorker(childId);
+  if (!meta || meta.rootSessionId !== rootSessionId) {
+    return {
+      durable: true,
+      events: [],
+      modelRuns: [],
+      modelVersion: '0:0',
+      throughSeq: normalized,
+      more: false,
+    };
+  }
+  const { events, throughSeq, more } = store.readEventsPage(childId, normalized, limit);
+  return {
+    durable: true,
+    events,
+    modelRuns: [],
+    modelVersion: '0:0',
+    throughSeq,
+    more,
+  };
 }
 
 /**
@@ -73,19 +145,40 @@ export function sanitizeWorkerStructuredValue<T>(
 export class CliWorkerWorkRecorder {
   constructor(private readonly options: CliWorkerWorkRecorderOptions) {}
 
-  /** Append one raw work-view event to `worker.events`. */
-  appendEvent(worker: CliWorkerWorkHandle, type: string, data: Record<string, unknown>): void {
+  private get workerStore(): CliWorkerLedgerStore | undefined {
+    return (this.options.ledger as Partial<HostEventLedger> | undefined)?.cliWorkers;
+  }
+
+  /** Append one raw work-view event (written through to SQLite when backed by `HostEventLedger`). */
+  appendEvent(worker: CliWorkerWorkHandle, type: string, data: Record<string, unknown>, time = Date.now()): void {
+    const store = this.workerStore;
+    if (store) {
+      const event = store.appendEvent(worker.workerId, type, data, time);
+      worker.headSeq = event.seq;
+      return;
+    }
     const seq = worker.events.length;
-    worker.events.push({ seq, time: Date.now(), type, data });
+    worker.events.push({ seq, time, type, data });
+    worker.headSeq = seq;
   }
 
   /** Record a sanitized driver detail event, updating launch deduplication and work messages. */
   recordDetail(worker: CliWorkerWorkHandle, rawDetail: RuntimeWorkerDetail, callId: string): void {
     const detail = sanitizeWorkerStructuredValue(rawDetail, this.options.redact, this.options.redactJson);
     const fact = detail.fact;
-    if (fact.type === 'turn_started' && detail.turnId && !worker.launchedTurns.has(detail.turnId)) {
-      worker.launchedTurns.add(detail.turnId);
-      this.emitChange(worker, callId, undefined, undefined, { callId, turnId: detail.turnId });
+    if (fact.type === 'turn_started' && detail.turnId) {
+      const store = this.workerStore;
+      if (store) {
+        const { inserted, launchedTurnsCount } = store.recordTurn(worker.workerId, detail.turnId);
+        worker.launchedTurnsCount = launchedTurnsCount;
+        if (inserted) {
+          this.emitChange(worker, callId, undefined, undefined, { callId, turnId: detail.turnId });
+        }
+      } else if (!worker.launchedTurns.has(detail.turnId)) {
+        worker.launchedTurns.add(detail.turnId);
+        worker.launchedTurnsCount = worker.launchedTurns.size;
+        this.emitChange(worker, callId, undefined, undefined, { callId, turnId: detail.turnId });
+      }
     }
     if (fact.type === 'message' && typeof fact.payload.text === 'string') {
       const role = fact.payload.role === 'user' ? 'user/message' : 'assistant/message';
@@ -125,10 +218,30 @@ export class CliWorkerWorkRecorder {
     this.options.onWorkChanged(this.options.rootSessionId);
   }
 
-  /** Project the Work UI child catalog for all managed external CLI workers of this root. */
-  listWorkChildren(workers: Iterable<CliWorkerWorkHandle>): RuntimeWorkCatalog {
+  /** Project a paginated Work UI child catalog for managed external CLI workers of this root. */
+  listWorkChildren(
+    workers: Iterable<CliWorkerWorkHandle>,
+    afterId?: string,
+    limit = DEFAULT_WORK_CHILDREN_PAGE_SIZE,
+  ): RuntimeWorkCatalog {
+    const store = this.workerStore;
+    if (store) {
+      return projectPersistedWorkChildren(store, this.options.rootSessionId, afterId, limit);
+    }
+    const pageSize = Math.max(1, Math.trunc(limit));
+    const all = [...workers];
+    let startIndex = 0;
+    if (afterId) {
+      const idx = all.findIndex(w => w.workerId === afterId);
+      if (idx < 0) return { children: [] };
+      startIndex = idx + 1;
+    }
+    const remaining = all.slice(startIndex);
+    const hasMore = remaining.length > pageSize;
+    const slice = hasMore ? remaining.slice(0, pageSize) : remaining;
+    const next = hasMore ? slice[slice.length - 1]!.workerId : undefined;
     return {
-      children: [...workers].map(w => ({
+      children: slice.map(w => ({
         kind: 'child',
         nativeWorker: true,
         id: w.workerId,
@@ -137,16 +250,40 @@ export class CliWorkerWorkRecorder {
         mode: w.runtime,
         depth: 1,
         activity: w.state,
-        throughSeq: w.events.length,
+        throughSeq: w.headSeq !== undefined ? w.headSeq : (w.events.length > 0 ? w.events.at(-1)!.seq : -1),
         modelVersion: '0:0',
       })),
+      ...(next ? { next } : {}),
     };
   }
 
   /** Project a paged Work UI event slice for one managed external CLI worker. */
-  workChildPage(worker: CliWorkerWorkHandle | undefined, afterSeq = -1): RuntimeWorkPage {
+  workChildPage(
+    workerOrId: CliWorkerWorkHandle | string | undefined,
+    afterSeq = -1,
+    limit = DEFAULT_WORK_EVENTS_PAGE_SIZE,
+  ): RuntimeWorkPage {
+    const store = this.workerStore;
     const normalized = Math.max(-1, afterSeq);
-    const events = worker ? worker.events.filter(e => e.seq > normalized) : [];
+    if (store) {
+      const childId = typeof workerOrId === 'string' ? workerOrId : workerOrId?.workerId;
+      if (!childId) {
+        return {
+          durable: true,
+          events: [],
+          modelRuns: [],
+          modelVersion: '0:0',
+          throughSeq: normalized,
+          more: false,
+        };
+      }
+      return projectPersistedWorkChildPage(store, this.options.rootSessionId, childId, normalized, limit);
+    }
+    const worker = typeof workerOrId === 'string' ? undefined : workerOrId;
+    const pageSize = Math.max(1, Math.trunc(limit));
+    const filtered = worker ? worker.events.filter(e => e.seq > normalized) : [];
+    const more = filtered.length > pageSize;
+    const events = more ? filtered.slice(0, pageSize) : filtered;
     const throughSeq = events.length > 0 ? events.at(-1)!.seq : normalized;
     return {
       durable: true,
@@ -154,7 +291,7 @@ export class CliWorkerWorkRecorder {
       modelRuns: [],
       modelVersion: '0:0',
       throughSeq,
-      more: false,
+      more,
     };
   }
 }

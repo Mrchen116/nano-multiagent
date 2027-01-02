@@ -27,7 +27,7 @@ jobs:
           path: src
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
       - uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
@@ -42,11 +42,14 @@ jobs:
           pnpm install --frozen-lockfile --config.package-import-method=copy
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm --filter '@nano/node...' -r --if-present build
+      - name: Exercise Windows device binding and native file permissions
+        working-directory: src
+        run: pnpm exec vitest run apps/node/tests/device-binding.test.ts
       - name: Exercise Windows update publication, workspace recovery and plugin paths
         working-directory: src
         run: >-
           pnpm exec vitest run apps/node/tests/desktop-update-publication.test.ts
-          apps/node/tests/windows-directory-recovery.test.ts apps/node/tests/device-binding.test.ts
+          apps/node/tests/windows-directory-recovery.test.ts
           apps/node/tests/event-plugin-host.test.ts
       - name: Exercise offline migrations on NTFS
         working-directory: src

@@ -234,10 +234,9 @@ describe("agent detail page", () => {
       const name = await screen.findByDisplayValue("Core Planner");
       await userEvent.clear(name);
       await userEvent.type(name, "Unsaved emergency edit");
-      // Top header uses the saved name (not the unsaved draft) and no duplicate brake exists at the bottom.
-      expect(screen.getAllByRole("button", {name: "Disable Agent Core Planner"})).toHaveLength(1);
-      expect(view.container.querySelector(".agent-management")).toBeNull();
-      await userEvent.click(screen.getByRole("button", {name: "Disable Agent Core Planner"}));
+      // Top header uses unified Manage menu and no duplicate stop brake exists at the bottom.
+      await userEvent.click(await screen.findByRole("button", {name: "Manage Core Planner"}));
+      await userEvent.click(screen.getByRole("button", {name: "Disable assistant"}));
       const dialog = screen.getByRole("dialog");
       expect(dialog).toHaveTextContent("Disable Core Planner?");
       await userEvent.click(screen.getByRole("button", {name: "Confirm disable"}));
@@ -248,7 +247,7 @@ describe("agent detail page", () => {
     } finally { view.unmount(); vi.unstubAllGlobals(); useAuthStore.setState({user:original}); }
   });
 
-  it("removes the permanent deletion action when an Agent is turned back on", async () => {
+  it("keeps the permanent deletion action visible across disabled and enabled states", async () => {
     const original = useAuthStore.getState().user;
     useAuthStore.setState({user: {id: "owner-1"} as never});
     let lifecycle = lifecycleFixture("agent-core-1",{desired:"disabled",observed:"disabled",revision:2,applied_revision:2});
@@ -257,17 +256,27 @@ describe("agent detail page", () => {
         if (init?.method === "PUT") lifecycle = {...lifecycle, desired: "enabled", observed: "enabled", revision: 3, applied_revision: 3};
         return Response.json(lifecycle);
       }
-      if (String(url).endsWith("/deletion")) return Response.json({agent_id:"agent-core-1",eligible:true,revision:2,profile_version:1});
+      if (String(url).endsWith("/deletion")) {
+        return Response.json({
+          agent_id: "agent-core-1",
+          eligible: true,
+          requires_stop: lifecycle.desired === "enabled",
+          revision: lifecycle.revision,
+          profile_version: 1,
+        });
+      }
       return Response.json({binding: null, creation: null});
     }));
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());
     const view = renderDetailPage();
     try {
-      expect(await screen.findByRole("button", {name: "Permanently delete Agent"})).toBeVisible();
+      const deleteButtons = await screen.findAllByRole("button", {name: "Delete assistant"});
+      expect(deleteButtons.length).toBeGreaterThanOrEqual(1);
       await userEvent.click(screen.getByRole("button", {name: "Enable Agent Core Planner"}));
-      await screen.findByRole("button", {name: "Disable Agent Core Planner"});
-      expect(screen.queryByRole("button", {name: "Permanently delete Agent"})).not.toBeInTheDocument();
-      expect(view.container.querySelector(".agent-management")).toBeNull();
+      await screen.findByRole("button", {name: "Manage Core Planner"});
+      // Even after re-enabling, the bottom Delete assistant card stays visible and enabled.
+      const deleteCard = view.container.querySelector<HTMLElement>('[data-group="delete"]')!;
+      expect(within(deleteCard).getByRole("button", {name: "Delete assistant"})).toBeVisible();
     } finally { view.unmount(); vi.unstubAllGlobals(); useAuthStore.setState({user: original}); }
   });
 
@@ -559,8 +568,52 @@ describe("agent detail page", () => {
     const select = (await screen.findByLabelText(/model/i)) as HTMLSelectElement;
     const optionText = Array.from(select.querySelectorAll("option")).map((o) => o.textContent ?? "");
     expect(Array.from(select.options, option => option.value)).toEqual(["codex_oauth:gpt-5.5", "kimiCoding:K2.6"]);
-    expect(optionText.some((txt) => txt.includes("codex_oauth:gpt-5.5") && txt.includes("openai_compat"))).toBe(true);
-    expect(optionText.some((txt) => txt.includes("kimiCoding:K2.6") && txt.includes("anthropic"))).toBe(true);
+    expect(optionText.some((txt) => txt.includes("gpt-5.5") && txt.includes("openai_compat") && !txt.includes("codex_oauth:"))).toBe(true);
+    expect(optionText.some((txt) => txt.includes("K2.6") && txt.includes("anthropic") && !txt.includes("kimiCoding:"))).toBe(true);
+  });
+
+  it("disambiguates colliding short model names under the same service with raw route IDs while keeping unique models clean (04)", async () => {
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({
+      config: savedAgentConfig({
+        default_model: "providerA:demo-chat",
+        workspace_root: "/tmp/agent-core-1",
+        bound_nodes: ["node-1"],
+      }),
+      capabilities: nodeCapabilities({
+        model_options: [
+          { name: "providerA:demo-chat", provider: "anthropic" },
+          { name: "providerB:demo-chat", provider: "anthropic" },
+          { name: "codexOAuth:gpt-6.2-sol", provider: "anthropic" },
+        ],
+        platform_default_model: "providerA:demo-chat",
+      }),
+      ...confirmedSettingsRead({
+        node_id: "node-1",
+        node_name: "MacBook",
+        status: "online",
+        last_heartbeat_at: "2026-03-13T10:00:00Z",
+        agent_count: 1,
+        version: "1.0.0",
+      }),
+    });
+    apiMocks.listAgentsMock.mockResolvedValue([
+      { agent_id: "agent-core-1", display_name: "Core Planner", user_id: "user-agent-core-1" },
+    ]);
+
+    renderDetailPage();
+
+    const select = (await screen.findByLabelText(/model/i)) as HTMLSelectElement;
+    const optionText = Array.from(select.querySelectorAll("option")).map((o) => o.textContent ?? "");
+    expect(Array.from(select.options, option => option.value)).toEqual([
+      "providerA:demo-chat",
+      "providerB:demo-chat",
+      "codexOAuth:gpt-6.2-sol",
+    ]);
+    expect(optionText[0]).toContain("providerA:demo-chat");
+    expect(optionText[1]).toContain("providerB:demo-chat");
+    expect(optionText[0]).not.toBe(optionText[1]);
+    // Unique non-colliding model stays clean without raw routing prefix
+    expect(optionText[2]).toBe("gpt-6.2-sol");
   });
 
   it("invalidates the canonical chat conversations cache before navigating to a new direct chat", async () => {
@@ -872,7 +925,7 @@ describe("agent behavior settings", () => {
     renderDetailPage();
     expect(await screen.findByRole("radio", {name:/Super/})).toBeChecked();
     await user.click(screen.getByRole("radio", {name:/Native/}));
-    expect(screen.queryByText(/Codex CLI disabled on node/)).toBeNull();
+    expect(screen.queryByText(/Codex disabled on node/)).toBeNull();
     expect(screen.getByText(/new execution context/i)).toBeVisible();
     await user.click(screen.getByRole("button", {name:/Save Agent/i}));
     expect(await screen.findByText(/reclaim/i)).toBeVisible();
@@ -880,7 +933,7 @@ describe("agent behavior settings", () => {
     expect(screen.getByRole("radio", {name:/Native/})).toBeChecked();
     await user.click(screen.getByRole("radio", {name:/Super/}));
     expect(screen.queryByText(/new execution context/i)).toBeNull();
-    expect(await screen.findByText(/Codex CLI disabled on node/)).toBeVisible();
+    expect(await screen.findByText(/Codex disabled on node/)).toBeVisible();
   });
 
   it("keeps the ACP draft through a failed probe and a declined switch until the node confirms", async () => {

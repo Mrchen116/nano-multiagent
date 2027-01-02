@@ -19,114 +19,58 @@ import { useTranslation } from "../i18n";
 import {
   controlDesktopLocalNode,
   deleteDesktopAcpWorker,
+  DETAIL_LOCAL_INSPECT_OPTIONS,
   DesktopApiError,
   getDesktopContext,
   inspectDesktopLocalNode,
   localInspectionScope,
+  LOGS_ONLY_LOCAL_INSPECT_OPTIONS,
+  mergeDesktopLocalInspect,
   probeDesktopWorkers,
   refreshDesktopWorkers,
   saveDesktopLocalNodeConfig,
+  STATUS_ONLY_LOCAL_INSPECT_OPTIONS,
   upsertDesktopAcpWorker,
   type DesktopHostContextResponse,
+  type ScopedDesktopLocalInspect,
 } from "./desktop-api";
 import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient, subscribeDesktopBootContext } from "./desktop-context";
 import { hasLocalIssues } from "./desktop-node-diagnostics";
-import { localizeProxyErrorCode, sanitizeUiErrorText } from "./desktop-proxy-fields";
+import {
+  desktopWorkerLabel,
+  formatLocalNodeError,
+  hasDesktopEnvChanged,
+  isUncertainDesktopSaveError,
+  LOCAL_NODE_IDLE_POLL_MS,
+  LOCAL_NODE_ONLINE_POLL_MS,
+  localizeConfigSaveError,
+  localNodePollIntervalMs,
+} from "./desktop-local-node-helpers";
+import { useLocalDetailUpgrade, useLocalDetailUpgradeController } from "./use-desktop-local-detail-upgrade";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
 
-/** Localize local-node config save errors into safe, user-facing messages. */
-export function localizeConfigSaveError(err: unknown, zh: boolean): string {
-  const code = err instanceof DesktopApiError ? err.code : undefined;
-  const raw = err instanceof Error ? err.message : "";
-  if (code === "invalid_proxy_scheme" || raw.includes("socks://")) {
-    return localizeProxyErrorCode("invalid_proxy_scheme", zh);
-  }
-  if (code === "invalid_proxy_credentials" || raw.includes("Proxy credentials")) {
-    return localizeProxyErrorCode("invalid_proxy_credentials", zh);
-  }
-  if (code === "invalid_proxy_url" || raw.includes("Proxy URL")) {
-    return localizeProxyErrorCode("invalid_proxy_url", zh);
-  }
-  if (code === "unregistered_approval_model" || raw.includes("tool_approval_model is not registered")) {
-    return zh
-      ? "所选安全审核模型尚未在本机注册，请先在「模型」中添加或恢复默认跟随。"
-      : "The selected safety review model is not registered yet; add it in Models or reset to default.";
-  }
-  if (code === "invalid_env_var" || raw.includes("environment variable") || raw.includes("managed automatically")) {
-    return zh
-      ? "环境变量名称或取值格式不合法（请使用字母/下划线开头且不重复，代理变量请在上方代理区设置）。"
-      : "Invalid or duplicate environment variable name/value.";
-  }
-  if (code === "invalid_worker_runtimes" || raw.includes("worker runtime")) {
-    return zh
-      ? "至少需要保留一个开放的后台执行引擎，请勾选至少一项后再保存。"
-      : "At least one background engine must remain enabled before saving.";
-  }
-  if (code === "node_updating") {
-    return zh
-      ? "本机服务正在升级切换中，请稍候完成后再保存。"
-      : "The local service is currently updating; please try again once it finishes.";
-  }
-  if (code === "restart_rolled_back" || raw.includes("rolled back")) {
-    return zh
-      ? "新设置重启后未能正常就绪，已自动回退至原先可用的设置与运行状态。"
-      : "Restart failed under the new settings; automatically rolled back to the previous working configuration.";
-  }
-  const safeRaw = sanitizeUiErrorText(raw);
-  return safeRaw || (zh ? "保存设置失败，已保留原可用设置。" : "Failed to apply settings; previous configuration preserved.");
-}
-
-/** Format sanitized local-node conflict or startup errors for the UI. */
-export function formatLocalNodeError(
-  error: { code?: string; message?: string; config_path?: string },
-  zh: boolean,
-): { title: string; guidance: string; configPath?: string } {
-  const raw = error.message ?? "";
-  if (
-    error.code === "gateway_config_mismatch" ||
-    raw.includes("Gateway state belongs to another config")
-  ) {
-    return {
-      title: zh
-        ? "检测到另一份配置的本地节点仍在运行，无法启动当前配置节点"
-        : "Another configured local node is still running; cannot start this configuration",
-      guidance: zh
-        ? "为避免误停旧节点，已拒绝向其发送信号。请先停止正在运行的旧节点，或检查数据目录中的 .gateway-state.json 后再试。"
-        : "Refused to signal the running process to protect it. Stop the other node first or check .gateway-state.json in the data directory, then retry.",
-      configPath: error.config_path,
-    };
-  }
-  const firstLine = sanitizeUiErrorText(raw.split(/\r?\n/, 1)[0] ?? "");
-  return {
-    title: zh ? "本地节点启动失败" : "Local node failed to start",
-    guidance:
-      firstLine ||
-      (zh
-        ? "请展开下方运行日志排查原因，或稍后点击「启动」重试。"
-        : "Expand the logs below for details, or click Start to retry."),
-  };
-}
-
-const WORKER_LABELS: Record<string, { zh: string; en: string }> = {
-  dsh: { zh: "内置默认引擎（开箱即用）", en: "Built-in default engine (Ready out of the box)" },
-  codex: { zh: "Codex CLI", en: "Codex CLI" },
-  claude: { zh: "Claude Code", en: "Claude Code" },
-  antigravity: { zh: "Antigravity CLI", en: "Antigravity CLI" },
+export {
+  desktopWorkerLabel,
+  formatLocalNodeError,
+  LOCAL_NODE_IDLE_POLL_MS,
+  LOCAL_NODE_ONLINE_POLL_MS,
+  localizeConfigSaveError,
+  localNodePollIntervalMs,
 };
 
-/** Resolve localized display label for a Desktop local-node worker runtime. */
-export function desktopWorkerLabel(
-  rt: WorkerRuntime,
-  probe: DesktopWorkerProbeItem | undefined,
-  zh: boolean,
-): string {
-  const builtin = WORKER_LABELS[rt];
-  if (builtin) return zh ? builtin.zh : builtin.en;
-  return probe?.display_name?.trim() || (isCustomAcpWorkerRuntime(rt) ? rt.slice(4) : rt);
+export type DesktopLocalNodeInspectScope = "status" | "detail";
+
+export interface UseDesktopLocalNodeOptions {
+  /** `"status"` skips workers/browser/logs on every fetch; `"detail"` loads workers/browser on mount/explicit refresh and uses lightweight status-only ticks for background polling. */
+  scope?: DesktopLocalNodeInspectScope;
 }
 
 /** Shared state, mutations, conflict supervision, and draft management for the Desktop local node. */
-export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
+export function useDesktopLocalNode(
+  nodes: NodeSettingsProfile[],
+  options?: UseDesktopLocalNodeOptions,
+) {
+  const scope: DesktopLocalNodeInspectScope = options?.scope ?? "detail";
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -136,12 +80,40 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
   const sessionMode = useAuthStore((s) => s.sessionMode);
   const revision = useAuthStore((s) => s.revision);
   const client = useQueryClient();
+  const nextFetchModeRef = useRef<"full" | "poll">(scope === "detail" ? "full" : "poll");
+  const [logsOpen, setLogsOpen] = useState(false);
+  const detailUpgrade = useLocalDetailUpgradeController();
 
   const inspectQuery = useQuery({
     queryKey: ["desktop", "local-node", userId],
-    queryFn: () => inspectDesktopLocalNode(),
+    queryFn: async () => {
+      const requestFullDetail = scope === "detail" && nextFetchModeRef.current === "full";
+      const fetchToken = detailUpgrade.beginFetch();
+      const next = await inspectDesktopLocalNode(
+        requestFullDetail ? DETAIL_LOCAL_INSPECT_OPTIONS : STATUS_ONLY_LOCAL_INSPECT_OPTIONS,
+      );
+      const fetchStatus = client.getQueryState(["desktop", "local-node", userId])?.fetchStatus;
+      if (detailUpgrade.isStaleFetch(fetchToken, fetchStatus)) {
+        if (requestFullDetail) detailUpgrade.notifyCancelledDetailFetch();
+        return next;
+      }
+      if (requestFullDetail) {
+        nextFetchModeRef.current = "poll";
+        detailUpgrade.requestedRef.current = false;
+        return next;
+      }
+      const prev = client.getQueryData<ScopedDesktopLocalInspect>(["desktop", "local-node", userId]);
+      return mergeDesktopLocalInspect(prev, next);
+    },
     enabled: isDesktopClient() && Boolean(userId),
-    refetchInterval: 10_000,
+    refetchInterval: (query) => localNodePollIntervalMs(query.state.data),
+  });
+
+  const logsQuery = useQuery({
+    queryKey: ["desktop", "local-node", userId, "logs"],
+    queryFn: () => inspectDesktopLocalNode(LOGS_ONLY_LOCAL_INSPECT_OPTIONS),
+    enabled: isDesktopClient() && Boolean(userId) && logsOpen,
+    refetchInterval: false,
   });
 
   const inspectionScope = useSyncExternalStore(subscribeDesktopBootContext, localInspectionScope);
@@ -150,6 +122,7 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
   const [contextError, setContextError] = useState<NonNullable<DesktopHostContextResponse["local_node_error"]> | null>(null);
 
   useEffect(() => {
+    nextFetchModeRef.current = scope === "detail" ? "full" : "poll";
     setContextError(null);
     if (!isDesktopClient() || !userId) return;
     let cancelled = false;
@@ -174,6 +147,7 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
     };
     const refresh = () => {
       syncContextError();
+      if (scope === "detail") nextFetchModeRef.current = "full";
       void client.invalidateQueries({ queryKey: ["desktop", "local-node", userId] });
     };
     syncContextError();
@@ -184,13 +158,16 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
       window.removeEventListener(desktopWindowEvents.autostart, refresh);
       window.removeEventListener(desktopWindowEvents.context, refresh);
     };
-  }, [client, userId, inspectionScope, revision]);
+  }, [client, userId, inspectionScope, revision, scope]);
 
   const rawInspect = inspectQuery.data;
   const scopeMatches = Boolean(
     rawInspect && (!rawInspect.inspectionScope || rawInspect.inspectionScope === inspectionScope),
   );
   const inspect = isDesktopClient() && scopeMatches ? rawInspect : undefined;
+  const { refetch: refetchInspect } = inspectQuery;
+  useLocalDetailUpgrade({ scope, data: rawInspect, fetching: inspectQuery.isFetching,
+    controller: detailUpgrade, nextFetchModeRef, refetch: refetchInspect });
   const isManagedLocal = Boolean(
     inspect && (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped"),
   );
@@ -206,6 +183,10 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
 
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [instantRuntimeError, setInstantRuntimeError] = useState<string | null>(null);
+  const [instantRuntimeNotice, setInstantRuntimeNotice] = useState<string | null>(null);
+  const [instantRuntimeUncertain, setInstantRuntimeUncertain] = useState(false);
+  const [instantRuntimeReconciling, setInstantRuntimeReconciling] = useState(false);
   const [confirmBusyCount, setConfirmBusyCount] = useState<number | null>(null);
   const [liveWorkers, setLiveWorkers] = useState<DesktopWorkerProbeItem[] | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -230,11 +211,36 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
     setDirty(false);
   }
 
+  const instantRuntimeInFlightRef = useRef(false);
+  const instantSyncEpochRef = useRef(0);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+
+  function reconcileRuntimeFieldsFromInspect(data: DesktopLocalInspectResponse) {
+    const syncedRuntimes =
+      data.worker_runtimes && data.worker_runtimes.length > 0
+        ? data.worker_runtimes
+        : [data.worker_runtime ?? "dsh"];
+    setSelectedWorkerRuntimes(syncedRuntimes);
+    const currentApproval = data.tool_approval_model ?? "";
+    const isKnown = !currentApproval || Boolean(data.registered_models?.some((m) => m.name === currentApproval));
+    setApprovalSelect(isKnown ? currentApproval : "__custom__");
+    setCustomApprovalModel(isKnown ? "" : currentApproval);
+  }
+
   useEffect(() => {
-    if (inspect && !dirty && !saveError && isManagedLocal) {
+    if (
+      inspect &&
+      !dirty &&
+      !saveError &&
+      !instantRuntimeInFlightRef.current &&
+      !instantRuntimeUncertain &&
+      !instantRuntimeReconciling &&
+      isManagedLocal
+    ) {
       syncDraftFromInspect(inspect);
     }
-  }, [inspect, dirty, saveError, isManagedLocal]);
+  }, [inspect, dirty, saveError, instantRuntimeUncertain, instantRuntimeReconciling, isManagedLocal]);
 
   const windows = getDesktopBootContext()?.platform === "win32-x64";
   const candidatePath = [...envVars]
@@ -399,6 +405,10 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
 
   const configMutation = useMutation({
     mutationFn: saveDesktopLocalNodeConfig,
+    onMutate: () => {
+      setSaveError(null);
+      setSaveNotice(null);
+    },
     onSuccess: (next) => {
       setSaveError(null);
       setConfirmBusyCount(null);
@@ -406,7 +416,7 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
         next.restarted === true
           ? text("已保存并重启本机服务生效。", "Saved and restarted the local service.")
           : next.running
-            ? text("已免重启热更新生效。", "Saved and applied immediately without restart.")
+            ? text("已生效。", "Saved and applied immediately.")
             : text("已保存本机设置，下次启动即生效。", "Saved local settings for the next start."),
       );
       client.setQueryData(["desktop", "local-node", userId], next);
@@ -429,17 +439,182 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
     },
   });
 
+  const instantRuntimeMutation = useMutation({
+    onMutate: async () => {
+      const epoch = ++instantSyncEpochRef.current;
+      instantRuntimeInFlightRef.current = true;
+      await client.cancelQueries({ queryKey: ["desktop", "local-node", userId] });
+      return { epoch };
+    },
+    mutationFn: (vars: {
+      worker_runtimes: WorkerRuntime[];
+      tool_approval_model: string | null;
+      patchRuntimes: boolean;
+      patchApproval: boolean;
+      prevRuntimes: WorkerRuntime[];
+      prevApprovalSelect: string;
+      prevCustomApproval: string;
+    }) => {
+      return saveDesktopLocalNodeConfig({
+        worker_runtimes: vars.worker_runtimes,
+        worker_runtime: vars.worker_runtimes[0],
+        tool_approval_model: vars.tool_approval_model,
+        environment: (inspect?.environment ?? []).filter(
+          (r) => r.key.trim() !== "" || r.value.trim() !== "",
+        ),
+      });
+    },
+    onSettled: () => {
+      instantRuntimeInFlightRef.current = false;
+    },
+    onSuccess: (next, vars, ctx) => {
+      if (ctx && ctx.epoch !== instantSyncEpochRef.current) return;
+      setInstantRuntimeError(null);
+      setInstantRuntimeUncertain(false);
+      setInstantRuntimeReconciling(false);
+      setInstantRuntimeNotice(text("已生效", "Applied"));
+      client.setQueryData(["desktop", "local-node", userId], next);
+      // Reconcile runtime fields from server truth while keeping concurrent unsaved env edits intact.
+      if (vars.patchRuntimes) {
+        const syncedRuntimes =
+          next.worker_runtimes && next.worker_runtimes.length > 0
+            ? next.worker_runtimes
+            : [next.worker_runtime ?? "dsh"];
+        setSelectedWorkerRuntimes(syncedRuntimes);
+      }
+      if (vars.patchApproval) {
+        const currentApproval = next.tool_approval_model ?? "";
+        const isKnown = !currentApproval || Boolean(next.registered_models?.some((m) => m.name === currentApproval));
+        setApprovalSelect(isKnown ? currentApproval : "__custom__");
+        setCustomApprovalModel(isKnown ? "" : currentApproval);
+      }
+      if (!dirtyRef.current) {
+        setLiveWorkers(null);
+        setRefreshError(null);
+      }
+      void client.invalidateQueries({ queryKey: ["settings", "nodes"] });
+      void client.invalidateQueries({ queryKey: ["settings", "node-capabilities"] });
+      void client.invalidateQueries({ queryKey: ["settings", "agents"] });
+      void client.invalidateQueries({ queryKey: ["onboarding"] });
+    },
+    onError: (err, vars, ctx) => {
+      if (ctx && ctx.epoch !== instantSyncEpochRef.current) return;
+      setInstantRuntimeNotice(null);
+
+      // Because Desktop local config save is a full-config contract (null deletes tool_approval_model),
+      // never blindly roll back on a dropped receipt or timeout; reconcile true local state first.
+      if (isUncertainDesktopSaveError(err)) {
+        const refetchEpoch = instantSyncEpochRef.current;
+        if (scope === "detail") nextFetchModeRef.current = "full";
+        setInstantRuntimeUncertain(true);
+        setInstantRuntimeReconciling(true);
+        setInstantRuntimeError(
+          text(
+            "本机保存响应中断，修改结果待确认，正在核对本机最新状态…",
+            "Local save response interrupted; checking local node status to confirm…",
+          ),
+        );
+        void inspectQuery.refetch().then((refreshed) => {
+          if (instantSyncEpochRef.current !== refetchEpoch) return;
+          setInstantRuntimeReconciling(false);
+          if (refreshed.isError || !refreshed.data) {
+            setInstantRuntimeUncertain(true);
+            setInstantRuntimeError(
+              text(
+                "修改结果待确认，暂时无法读取本机当前状态。请点击「重新核对」确认后再继续修改。",
+                "Result pending confirmation; unable to read local node status. Click Recheck before editing further.",
+              ),
+            );
+            return;
+          }
+          reconcileRuntimeFieldsFromInspect(refreshed.data);
+          setInstantRuntimeUncertain(false);
+          const actualApproval = refreshed.data.tool_approval_model ?? null;
+          const actualRuntimes = (
+            refreshed.data.worker_runtimes && refreshed.data.worker_runtimes.length > 0
+              ? refreshed.data.worker_runtimes
+              : [refreshed.data.worker_runtime ?? "dsh"]
+          ).slice().sort(compareWorkerRuntimes);
+          const requestedRuntimes = vars.worker_runtimes.slice().sort(compareWorkerRuntimes);
+          const matchedApproval = !vars.patchApproval || actualApproval === vars.tool_approval_model;
+          const matchedRuntimes =
+            !vars.patchRuntimes ||
+            (actualRuntimes.length === requestedRuntimes.length &&
+              actualRuntimes.every((rt, i) => rt === requestedRuntimes[i]));
+          if (matchedApproval && matchedRuntimes) {
+            setInstantRuntimeError(null);
+            setInstantRuntimeNotice(text("已生效", "Applied"));
+          } else {
+            setInstantRuntimeError(localizeConfigSaveError(err, zh));
+          }
+        });
+        return;
+      }
+
+      if (vars.patchRuntimes) {
+        setSelectedWorkerRuntimes(vars.prevRuntimes);
+      }
+      if (vars.patchApproval) {
+        setApprovalSelect(vars.prevApprovalSelect);
+        setCustomApprovalModel(vars.prevCustomApproval);
+      }
+      setInstantRuntimeUncertain(false);
+      setInstantRuntimeReconciling(false);
+      setInstantRuntimeError(localizeConfigSaveError(err, zh));
+    },
+  });
+
+  async function recheckInstantRuntime() {
+    const refetchEpoch = ++instantSyncEpochRef.current;
+    if (scope === "detail") nextFetchModeRef.current = "full";
+    setInstantRuntimeReconciling(true);
+    const refreshed = await inspectQuery.refetch();
+    if (instantSyncEpochRef.current !== refetchEpoch) return;
+    setInstantRuntimeReconciling(false);
+    if (!refreshed.isError && refreshed.data) {
+      reconcileRuntimeFieldsFromInspect(refreshed.data);
+      setInstantRuntimeUncertain(false);
+      setInstantRuntimeError(null);
+    }
+  }
+
+  function applyInstantRuntimePatch(patch: {
+    worker_runtimes?: WorkerRuntime[];
+    tool_approval_model?: string | null;
+  }) {
+    if (instantRuntimeUncertain || instantRuntimeReconciling) return;
+    const prevRuntimes = selectedWorkerRuntimes;
+    const prevApprovalSelect = approvalSelect;
+    const prevCustomApproval = customApprovalModel;
+    const patchRuntimes = patch.worker_runtimes !== undefined;
+    const patchApproval = patch.tool_approval_model !== undefined;
+    const nextRuntimes = patch.worker_runtimes ?? selectedWorkerRuntimes;
+    const currentEffectiveApproval =
+      approvalSelect === "__custom__" ? customApprovalModel.trim() || null : approvalSelect || null;
+    const nextApproval =
+      patch.tool_approval_model !== undefined ? patch.tool_approval_model : currentEffectiveApproval;
+
+    setInstantRuntimeError(null);
+    if (patchRuntimes) {
+      setSelectedWorkerRuntimes(nextRuntimes);
+    }
+    if (patchApproval) {
+      setApprovalSelect(nextApproval ?? "");
+      setCustomApprovalModel("");
+    }
+    instantRuntimeMutation.mutate({
+      worker_runtimes: nextRuntimes,
+      tool_approval_model: nextApproval,
+      patchRuntimes,
+      patchApproval,
+      prevRuntimes,
+      prevApprovalSelect,
+      prevCustomApproval,
+    });
+  }
+
   const running = Boolean(inspect?.running);
-  const envChanged = (() => {
-    const savedEnv = (inspect?.environment ?? [])
-      .map((item) => ({ key: item.key.trim(), value: item.value }))
-      .filter((item) => item.key !== "");
-    const draftEnv = envVars
-      .map((item) => ({ key: item.key.trim(), value: item.value }))
-      .filter((item) => item.key !== "" || item.value.trim() !== "");
-    if (savedEnv.length !== draftEnv.length) return true;
-    return savedEnv.some((item, idx) => item.key !== draftEnv[idx]?.key || item.value !== draftEnv[idx]?.value);
-  })();
+  const envChanged = hasDesktopEnvChanged(inspect?.environment, envVars);
   const requiresRestart = running && envChanged;
   const diagnostics =
     inspect &&
@@ -473,15 +648,16 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
   const conflictLocked = isConfigMismatch || isMutationConflict;
 
   const recheck = async () => {
-    const scope = localInspectionScope();
+    const currentScope = localInspectionScope();
     const sequence = contextSequence.current;
+    if (scope === "detail") nextFetchModeRef.current = "full";
     const { data, isSuccess } = await inspectQuery.refetch();
     if (
       !isSuccess ||
       !data ||
       !inspect ||
-      data.inspectionScope !== scope ||
-      localInspectionScope() !== scope ||
+      data.inspectionScope !== currentScope ||
+      localInspectionScope() !== currentScope ||
       sequence !== contextSequence.current ||
       data.state_conflict ||
       (data.owner_id && data.owner_id !== ownerId) ||
@@ -550,6 +726,9 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
     text,
     sessionMode,
     inspectQuery,
+    logsQuery,
+    logsOpen,
+    setLogsOpen,
     inspect,
     isManagedLocal,
     matchedNode,
@@ -590,6 +769,15 @@ export function useDesktopLocalNode(nodes: NodeSettingsProfile[]) {
     setSaveError,
     saveNotice,
     setSaveNotice,
+    instantRuntimePending: instantRuntimeMutation.isPending,
+    instantRuntimeUncertain,
+    instantRuntimeReconciling,
+    instantRuntimeError,
+    setInstantRuntimeError,
+    instantRuntimeNotice,
+    setInstantRuntimeNotice,
+    applyInstantRuntimePatch,
+    recheckInstantRuntime,
     confirmBusyCount,
     setConfirmBusyCount,
     refreshError,

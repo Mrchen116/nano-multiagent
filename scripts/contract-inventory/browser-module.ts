@@ -10,16 +10,21 @@ export function browserModuleExports(file:string, id:string): Set<string> {
   const factories = new Map<string,Factory>();
   const dom = new JSDOM();
   const window = Object.assign(dom.window, {
-    __ModuleLoader__:{load:(plugin:{id:string;factory:Factory})=>factories.set(plugin.id,plugin.factory)},
+    // A bundle can register several named chunks alongside its main entry.
+    __ModuleLoader__:{load:({id,chunk,factory}:{id:string;chunk?:string;factory:Factory})=>
+      factories.set(chunk ? id + '/' + chunk : id, factory)},
   });
-  const context = {window,document:window.document, navigator:window.navigator, URL, TextEncoder, TextDecoder};
+  const context = {window,document:window.document, navigator:window.navigator, URL, TextEncoder, TextDecoder, setTimeout:window.setTimeout, clearTimeout:window.clearTimeout};
+  const instantiate = (owner:string, key:string):Record<string,unknown> => {
+    const factory = factories.get(key);
+    if (!factory) throw new Error('Missing browser module registration: ' + key);
+    return factory(name => name.startsWith('./') ? instantiate(owner, owner + '/' + name.slice(2)) : load(name));
+  };
   const load = (name:string):unknown => {
     if (!name.endsWith('/client') || name === 'react-dom/client') return require(name);
     const key = name.slice(0,-7);
     if (!factories.has(key)) runInNewContext(readFileSync(require.resolve(name),'utf8'),context);
-    const factory = factories.get(key);
-    if (!factory) throw new Error('Missing browser module registration: ' + key);
-    return factory(load);
+    return instantiate(key,key);
   };
   const styles = registerHooks({load(url,context,next) {
     if (url.endsWith('.css')) return {format:'commonjs',shortCircuit:true,source:''};
@@ -27,8 +32,6 @@ export function browserModuleExports(file:string, id:string): Set<string> {
   }});
   try {
     runInNewContext(readFileSync(file,'utf8'),context);
-    const factory = factories.get(id);
-    if (!factory) throw new Error('Missing browser module registration: ' + id);
-    return new Set(Object.keys(factory(load)));
+    return new Set(Object.keys(instantiate(id,id)));
   } finally { styles.deregister(); window.close(); }
 }

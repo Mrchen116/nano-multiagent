@@ -8,7 +8,7 @@ import { atomicPrivate } from './lifecycle.js';
 import { ModelSetupError, type ModelConfiguration } from './model-types.js';
 import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
-import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
+import { defaultReasoning, effectiveDshProvider, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
 import { resolveEffectiveGuardrailReviewer, resolveGuardrailStatus } from './guardrail-service.js';
 import type {
@@ -25,10 +25,12 @@ import type {
   WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
 import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
+import {isAbsoluteWorkspacePath, workspacePathPlatformForRuntime} from '@nano/product-contracts/workspace-path';
 import {normalizeKnowledge} from '@nano/product-contracts/knowledge';
 import {
   compareWorkerRuntimes,
-  defaultWorkerRuntimeFor,
+  compatibleWorkerRuntimes,
+  inheritedWorkerRuntime,
   isCustomAcpWorkerRuntime,
   normalizeCustomAcpWorkerUpsert,
   normalizeNodeWorkerRuntimes,
@@ -116,12 +118,16 @@ export interface NodeConfigurationFile {
   llm: ModelConfiguration;
 }
 
+function configuredOwnerRoot(value: NodeConfigurationFile): string {
+  return value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant');
+}
+
 /** Owns the existing node file; IM stores operations and mirrors its non-secret projection. */
 export class NodeConfiguration {
   /** Called after model metadata is durably committed, before new reads are admitted. */
   onModelsChanged?: (revision: string) => void;
   private readonly policies = new Map<string, AgentConfiguration['approval']>();
-  get ownerRoot() { return this.value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant'); }
+  get ownerRoot() { return configuredOwnerRoot(this.value); }
   private persistence: Promise<unknown> = Promise.resolve();
   private readonly preparedWorkspaces = new Map<string, {path:string; created?:AgentWorkspaceWitness; freshDefault:boolean}>();
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -129,7 +135,12 @@ export class NodeConfiguration {
     this.persistence = task.catch(()=>{});
     return task;
   }
-  private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
+  private constructor(readonly path: string, readonly value: NodeConfigurationFile, private agentBase: string) {}
+  private static async fromValue(path: string, value: NodeConfigurationFile) {
+    // Canonicalize only the trusted root. Document access must still reject links below it.
+    const root = await canonicalPath(configuredOwnerRoot(value));
+    return new NodeConfiguration(path, value, join(root, 'agents'));
+  }
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
     const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;
     if (!value.llm || typeof value.llm !== 'object') {
@@ -139,7 +150,7 @@ export class NodeConfiguration {
       if (!Array.isArray(value.llm.providers)) value.llm.providers = [];
     }
     if (!Array.isArray(value.agents)) value.agents = [];
-    const config=new NodeConfiguration(path,value);
+    const config = await NodeConfiguration.fromValue(path, value);
     const allowedCustom = config.allowedCustomRuntimeIds(value);
     normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime, allowedCustom);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
@@ -163,6 +174,15 @@ export class NodeConfiguration {
       agent.features=canonicalAgentConfiguration(agent).features;
     }
     return config;
+  }
+  /** Ensure workspace and agent skills directories exist after rolling back an unpurged orphan fence. */
+  async ensureAgentDirectories(agentId: string): Promise<void> {
+    const entry = this.value.agents.find((item) => item.agent_id === agentId);
+    if (!entry) return;
+    const workspaceRoot = resolve(entry.workspace_root ?? this.defaultWorkspace(agentId));
+    entry.workspace_root = workspaceRoot;
+    await mkdir(workspaceRoot, { recursive: true });
+    await mkdir(this.agentSkillsDir(agentId), { recursive: true });
   }
   /** Return normalized custom ACP worker definitions stored in config.yaml, sorted deterministically. */
   configuredAcpWorkers(candidate: NodeConfigurationFile = this.value): StoredAcpWorkerConfig[] {
@@ -257,9 +277,10 @@ export class NodeConfiguration {
   persistNodeSettings(next: NodeConfigurationFile): Promise<void> {
     return this.serialize(async () => {
       this.validateNodeSettings(next);
-      const preview = new NodeConfiguration(this.path, next);
+      const preview = await NodeConfiguration.fromValue(this.path, next);
       for (const agent of next.agents) preview.runtime(agent);
       await this.writeFile(next);
+      this.agentBase = preview.agentBase;
       Object.assign(this.value, next);
     });
   }
@@ -268,19 +289,19 @@ export class NodeConfiguration {
   defaultWorkspace(agentId: string): string {
     return resolve(this.value.node.workspace_base ?? join(this.ownerRoot, 'workspaces'), agentId);
   }
-  /** Resolve the dedicated Agent Home root (`~/.nanoassistant/agents/<agentId>`). */
+  /** Resolve the dedicated Agent Home within this connection. */
   agentHome(agentId: string): string {
-    return resolve(this.ownerRoot, 'agents', agentId);
+    return resolve(this.agentBase, agentId);
   }
-  /** Resolve the Agent-private skills root (`~/.nanoassistant/agents/<agentId>/skills`). */
+  /** Resolve the Agent-private skills root (`<nodeDataRoot>/agents/<agentId>/skills`). */
   agentSkillsDir(agentId: string): string {
     return resolve(this.agentHome(agentId), 'skills');
   }
-  /** Resolve the node-managed shared ecosystem tools directory (`~/.nanoassistant/tools`). */
+  /** Resolve the node-managed shared ecosystem tools directory (`<nodeDataRoot>/tools`). */
   sharedToolsRoot(): string {
     return resolve(this.ownerRoot, 'tools');
   }
-  /** Resolve the node-managed read-only builtin skills root (`~/.nanoassistant/builtin-skills`). */
+  /** Resolve the node-managed read-only builtin skills root (`<nodeDataRoot>/builtin-skills`). */
   builtinSkillsRoot(): string {
     return resolve(this.ownerRoot, 'builtin-skills');
   }
@@ -334,26 +355,22 @@ export class NodeConfiguration {
     const agentSkillsDir = this.agentSkillsDir(agent.agent_id);
     const sharedToolsRoot = this.sharedToolsRoot();
     const resolvedWorkMode: 'global' | 'single_thread' = (agent.work_mode as AgentConfiguration['mode']) === 'global' ? 'global' : 'single_thread';
-    const enabledRuntimes = this.enabledWorkerRuntimes();
-    const effectiveDefaultRuntime = canonical.worker_policy?.default_runtime ?? defaultWorkerRuntimeFor(enabledRuntimes);
+    const enabledRuntimes = compatibleWorkerRuntimes(this.enabledWorkerRuntimes(), mainRuntime);
+    const effectiveDefaultRuntime = canonical.worker_policy?.default_runtime ?? inheritedWorkerRuntime(enabledRuntimes, mainRuntime);
 
     if (mainRuntime !== 'dsh') {
       const cliEffort = agent.reasoning_effort?.trim() || undefined;
       const customAcpMeta = isCustomAcpWorkerRuntime(mainRuntime)
         ? this.configuredAcpWorkers().find(item => item.id === mainRuntime)
         : undefined;
-      const externalNodeRuntimes = enabledRuntimes.filter(rt => rt !== 'dsh');
-      const allowedExternalRuntimes = externalNodeRuntimes.includes(mainRuntime)
-        ? externalNodeRuntimes
-        : [...externalNodeRuntimes, mainRuntime];
       return {
         agentId: agent.agent_id,
         agentHome,
         sharedToolsRoot,
         mainRuntime,
         ...(customAcpMeta ? { mainRuntimeDisplayName: customAcpMeta.display_name } : {}),
-        workerRuntime: effectiveDefaultRuntime === 'dsh' ? mainRuntime : effectiveDefaultRuntime,
-        workerRuntimes: allowedExternalRuntimes,
+        workerRuntime: effectiveDefaultRuntime,
+        workerRuntimes: enabledRuntimes,
         executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy,
         displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id),
         workspace: agent.workspace_root!,
@@ -387,8 +404,8 @@ export class NodeConfiguration {
     const provider = this.value.llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
     if (!provider) throw new Error(`No configured provider for ${model}`);
     const selected = provider.models.find(candidate => candidate.name === model)!;
-    const effort = agent.reasoning_effort || defaultReasoning(selected);
-    const resolvedReasoning = resolveModelReasoning(selected);
+    const resolvedReasoning = resolveModelReasoning(selected, provider);
+    const effort = agent.reasoning_effort || (resolvedReasoning?.kind === 'selectable' ? resolvedReasoning.default : undefined);
     if (agent.reasoning_effort && resolvedReasoning?.kind === 'fixed') {
       throw new Error(`Model ${model} uses fixed reasoning and does not accept reasoning_effort`);
     }
@@ -402,21 +419,21 @@ export class NodeConfiguration {
     if (this.value.llm.tool_approval_model) {
       const reviewer = this.value.llm.providers.find(provider => provider.models.some(model => model.name === this.value.llm.tool_approval_model));
       if (!reviewer) throw new Error(`llm.tool_approval_model is not registered: ${this.value.llm.tool_approval_model}`);
-      approval.reviewer = { provider: reviewer.name, model: reviewer.models.find(model => model.name === this.value.llm.tool_approval_model)!.id ?? this.value.llm.tool_approval_model };
+      approval.reviewer = { provider: effectiveDshProvider(reviewer), model: reviewer.models.find(model => model.name === this.value.llm.tool_approval_model)!.id ?? this.value.llm.tool_approval_model };
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
     return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
-      revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
+      revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: effectiveDshProvider(provider), model: selected.id ?? model,
       ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),
       modelFallbacks: (canonical.model_fallbacks ?? []).map(model => {
         const provider = this.value.llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
         if (!provider) throw new Error(`No configured provider for fallback ${model}`);
         const selected = provider.models.find(candidate => candidate.name === model)!;
-        const effort = defaultReasoning(selected);
-        return { provider: provider.name, model: selected.id ?? model, ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}) };
+        const effort = defaultReasoning(selected, provider);
+        return { provider: effectiveDshProvider(provider), model: selected.id ?? model, ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}) };
       }),
       features: {dreaming:true,...canonical.features}, collaborationScope: canonical.collaboration_scope,
       workflow: {sizeGuideline: String(this.value.agents.find(item=>item.agent_id===agent.agent_id)?.workflow_size_guideline ?? 'medium')},
@@ -436,25 +453,22 @@ export class NodeConfiguration {
     candidate: CanonicalAgentConfiguration,
     creating: boolean,
     workerCatalog?: readonly WorkerRuntimeCatalogItem[],
+    options?: { confirmExistingWorkspace?: boolean },
   ): Promise<CanonicalAgentConfiguration> {
     if (!candidate.agent_id || !/^[a-zA-Z0-9_.-]+$/.test(candidate.agent_id)) throw new Error('Invalid Agent identity');
     if (!['single_thread', 'global'].includes(candidate.work_mode)) throw new Error('Invalid work mode');
     if (candidate.work_mode === 'single_thread' && candidate.worker_policy !== null) {
       throw Object.assign(new Error('SingleThread agents do not support worker_policy'), { error_code: 'invalid_agent_config' });
     }
+    const mainRuntime = candidate.main_runtime ?? 'dsh';
+    const enabledRuntimes = new Set(compatibleWorkerRuntimes(this.enabledWorkerRuntimes(), mainRuntime));
     if (candidate.execution_mode !== 'native' && candidate.worker_policy !== null) {
-      const mainRuntime: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
       if (mainRuntime !== 'dsh' && candidate.worker_policy.allowed_runtimes.includes('dsh')) {
         throw Object.assign(
           new Error('External CLI main agents cannot allow dsh background workers'),
           { error_code: 'unsupported_for_main_runtime' },
         );
       }
-      const enabledRuntimes = new Set(
-        mainRuntime === 'dsh'
-          ? this.enabledWorkerRuntimes()
-          : [...this.enabledWorkerRuntimes().filter(rt => rt !== 'dsh'), mainRuntime],
-      );
       const disallowed = candidate.worker_policy.allowed_runtimes.filter(rt => !enabledRuntimes.has(rt));
       if (disallowed.length > 0) {
         throw Object.assign(
@@ -463,7 +477,7 @@ export class NodeConfiguration {
         );
       }
       const dshModelsByName = new Map(
-        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, model] as const)),
+        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, { provider, model }] as const)),
       );
       const catalogByRuntime = new Map((workerCatalog ?? []).map(item => [item.runtime, item]));
       for (const [runtime, modelPolicy] of Object.entries(candidate.worker_policy.runtime_models ?? {}) as [WorkerRuntime, NonNullable<AgentWorkerPolicy['runtime_models']>[WorkerRuntime]][]) {
@@ -480,8 +494,8 @@ export class NodeConfiguration {
           if (modelPolicy.reasoning_effort) {
             const targetDshName = modelPolicy.default_model || candidate.default_model || this.value.llm.default_model;
             const targetModel = dshModelsByName.get(targetDshName);
-            const supported = targetModel ? supportedReasoningLevels(targetModel) : undefined;
-            if (supported && supported.length > 0 && !supported.includes(modelPolicy.reasoning_effort)) {
+            const supported = targetModel ? supportedReasoningLevels(targetModel.model, targetModel.provider) : undefined;
+            if (supported && !supported.includes(modelPolicy.reasoning_effort)) {
               throw Object.assign(
                 new Error(`Unsupported reasoning effort "${modelPolicy.reasoning_effort}" for DSH model ${targetDshName}`),
                 { error_code: 'invalid_agent_config' },
@@ -514,13 +528,12 @@ export class NodeConfiguration {
         }
       }
     }
-    const mainRuntime = candidate.main_runtime ?? 'dsh';
     if (mainRuntime !== 'dsh') {
       if ((candidate.model_fallbacks?.length ?? 0) > 0) {
         throw Object.assign(new Error('External CLI main runtimes do not support model_fallbacks'), { error_code: 'unsupported_for_main_runtime' });
       }
       if (candidate.approval_mode !== null && candidate.approval_mode !== undefined) {
-        throw Object.assign(new Error('External CLI main runtimes do not support Nano approval_mode'), { error_code: 'unsupported_for_main_runtime' });
+        throw Object.assign(new Error('External CLI main runtimes do not support Crewden approval_mode'), { error_code: 'unsupported_for_main_runtime' });
       }
       if (candidate.features?.plugin_management === true) {
         throw Object.assign(new Error('External CLI main runtimes do not support plugin_management'), { error_code: 'unsupported_for_main_runtime' });
@@ -540,6 +553,11 @@ export class NodeConfiguration {
           new Error(`Main runtime "${mainRuntime}" is not ready on this node (${catalogEntry?.unready_reason ?? 'unavailable'})`),
           { error_code: 'cli_runtime_unready' },
         );
+      }
+      if (candidate.work_mode === 'global' && candidate.execution_mode !== 'native' && !enabledRuntimes.size) {
+        throw Object.assign(new Error('Enable a compatible background engine on this node before using Super, or select Native.'), {
+          error_code: 'invalid_agent_config',
+        });
       }
       if (catalogEntry && (catalogEntry.model_probe_status === 'ready' || catalogEntry.model_probe_status === 'cached')) {
         const selectedModel = candidate.default_model?.trim();
@@ -566,17 +584,43 @@ export class NodeConfiguration {
     if (previous && JSON.stringify(previous.personal_agent ?? null) !== JSON.stringify(candidate.personal_agent ?? null)) throw new Error('Personal binding is immutable');
     if (candidate.personal_agent && (candidate.personal_agent.ownerId !== this.value.node.user_id || candidate.work_mode !== 'global')) throw new Error('Personal Agent must belong to this node owner and use global mode');
     if (previous && previous.work_mode !== candidate.work_mode) throw new Error('Work mode is immutable');
-    const workspace = candidate.workspace_root || previous?.workspace_root || this.defaultWorkspace(candidate.agent_id);
+    const explicitWorkspace = candidate.workspace_root?.trim() || undefined;
+    if (explicitWorkspace && !isAbsoluteWorkspacePath(explicitWorkspace, workspacePathPlatformForRuntime(process.platform))) {
+      throw Object.assign(
+        new Error(`Workspace path must be an absolute path on this node: ${explicitWorkspace}`),
+        { error_code: 'workspace_path_invalid' },
+      );
+    }
+    const workspace = explicitWorkspace || previous?.workspace_root || this.defaultWorkspace(candidate.agent_id);
     if (previous?.work_mode === 'global' && !sameCanonicalPath(resolve(workspace), resolve(previous.workspace_root!))) throw new Error('Global Agent workspace is immutable');
     const legacy = this.runtime({...candidate, workspace_root:workspace}).knowledge?.memoryMode === 'legacy';
     const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
     const invalid = validateCapabilities(candidate, {features: definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode, mainRuntime).filter(feature => feature.key !== 'dreaming' || !legacy)});
     if (invalid.length) throw Object.assign(new Error('Invalid capability dependencies'), {error_code: 'invalid_capability_dependencies', blocks: invalid});
+    const hasExplicitWorkspace = Boolean(explicitWorkspace);
     const resolved = { ...candidate, workspace_root: resolve(workspace) };
     this.runtime(resolved);
     // Runtime preparation mounts this directory before the configuration is committed.
     await this.serialize(async()=>{
       const path = resolved.workspace_root;
+      if (creating && hasExplicitWorkspace && options?.confirmExistingWorkspace !== undefined) {
+        const existingStat = await lstat(path).catch((err: NodeJS.ErrnoException) =>
+          err.code === 'ENOENT' ? null : Promise.reject(err),
+        );
+        if (existingStat) {
+          const existingReal = await realpath(path);
+          if (!(await lstat(existingReal)).isDirectory()) {
+            throw Object.assign(new Error('Workspace target exists but is not a directory.'), {
+              error_code: 'workspace_target_not_directory',
+            });
+          }
+          if (options.confirmExistingWorkspace !== true) {
+            throw Object.assign(new Error('Workspace target requires confirmation.'), {
+              error_code: 'workspace_confirmation_required',
+            });
+          }
+        }
+      }
       await mkdir(dirname(path),{recursive:true});
       const created = await mkdir(path).then(()=>true,error=>{
         if (error.code!=='EEXIST') throw error;
@@ -603,7 +647,7 @@ export class NodeConfiguration {
     return this.serialize(async () => {
       const agent = this.value.agents.find(item => item.agent_id === agentId);
       if (!agent || normalizeKnowledge(agent.knowledge).memoryMode === 'legacy') return null;
-      return canonicalPath(this.agentHome(agentId));
+      return this.agentHome(agentId);
     });
   }
 
@@ -622,7 +666,7 @@ export class NodeConfiguration {
   creationRoleHome(candidate: CanonicalAgentConfiguration): Promise<string | null> {
     return this.serialize(async () => {
       if (this.runtime(candidate).knowledge?.memoryMode === 'legacy' || !candidate.workspace_root) return null;
-      return canonicalPath(this.agentHome(candidate.agent_id));
+      return this.agentHome(candidate.agent_id);
     });
   }
 
@@ -709,6 +753,25 @@ export class NodeConfiguration {
     await rm(homeStash, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 
+  /** Stash and recursively remove an isolated directory (such as a retired PA partition home) with Windows NTFS retry. */
+  async removeDirectorySafely(dirPath: string, operationId: string, label = 'dir'): Promise<void> {
+    const stash = join(dirname(dirPath), `.nano-delete-${label}-${operationId}`);
+    const exists = (target: string) =>
+      lstat(target).then(
+        () => true,
+        (error) => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+          throw error;
+        },
+      );
+    if ((await exists(dirPath)) && !(await exists(stash))) {
+      await renameWithRetry(dirPath, stash);
+    }
+    if (await exists(stash)) {
+      await rm(stash, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    }
+  }
+
   /** A persistent version also fences key-only edits and survives node restarts. */
   get modelRevision(): string {
     if (this.value.llm.revision) return this.value.llm.revision;
@@ -732,6 +795,22 @@ export class NodeConfiguration {
       return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
     }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
     if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
+    const effortUsers = this.value.agents.filter(agent => {
+      if (!agent.reasoning_effort || (agent.main_runtime ?? 'dsh') !== 'dsh') return false;
+      const name = agent.default_model || this.value.llm.default_model;
+      const provider = llm.providers.find(p => p.models.some(m => m.name === name));
+      const model = provider?.models.find(m => m.name === name);
+      const previous = this.value.llm.providers.flatMap(p => p.models).find(m => m.name === name);
+      if (!model || previous === model) return false;
+      const levels = supportedReasoningLevels(model, provider);
+      if (!levels) return Boolean(previous?.reasoning_efforts);
+      const effort = agent.reasoning_effort === 'none' ? 'off' : agent.reasoning_effort;
+      return !levels.includes(effort) && !levels.includes(agent.reasoning_effort);
+    });
+    if (effortUsers.length) {
+      throw new ModelSetupError('reasoning_effort_in_use', 'Change the reasoning effort of these assistants before removing this level.',
+        effortUsers.map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)})));
+    }
     if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) {
       throw new ModelSetupError('in_use', 'This model is used as the node safety review model. Change the safety review model before removing it.');
     }
@@ -848,7 +927,7 @@ export class NodeConfiguration {
         const provider = this.value.llm.providers.find(p => p.models.some(m => m.name === nextApproval));
         const matched = provider?.models.find(m => m.name === nextApproval);
         if (provider && matched) {
-          approvalReviewer = { provider: provider.name, model: matched.id ?? matched.name };
+          approvalReviewer = { provider: effectiveDshProvider(provider), model: matched.id ?? matched.name };
         }
       }
 

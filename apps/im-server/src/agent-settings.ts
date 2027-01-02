@@ -1,5 +1,5 @@
 /** Retain bounded settings display data without making snapshots writable authority. */
-import {normalizeSkillDenylist} from '@nano/product-contracts';
+import {compatibleWorkerRuntimes, normalizeSkillDenylist, type WorkerRuntime} from '@nano/product-contracts';
 import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, normalizeLegacyScheduleTools, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
 import {requireDenylistMode} from './control.js';
@@ -107,13 +107,10 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   );
   const computerSkillActive = derivedCurrent ? isComputerUseSkillActive(draft, definitions, catalog) : false;
   const selectedSkills = [...new Set([...skills.map(skill => skill.name), ...configuredSkills])];
-  const enabledNodeRuntimes = new Set(
-    nodeWorkerRuntimes.filter(item => item && item.enabled === true && typeof item.runtime === 'string').map(item => String(item.runtime)),
-  );
-  if (mainRuntime !== 'dsh') {
-    enabledNodeRuntimes.delete('dsh');
-    enabledNodeRuntimes.add(mainRuntime);
-  }
+  const enabledNodeRuntimes = new Set<string>(compatibleWorkerRuntimes(
+    nodeWorkerRuntimes.filter(item => item?.enabled === true).map(item => item.runtime as WorkerRuntime),
+    mainRuntime,
+  ));
   const revokedRuntimes =
     derivedCurrent && rawWorkerPolicy && Array.isArray(rawWorkerPolicy.allowed_runtimes) && nodeWorkerRuntimes.length > 0
       ? rawWorkerPolicy.allowed_runtimes.filter(rt => !enabledNodeRuntimes.has(rt))

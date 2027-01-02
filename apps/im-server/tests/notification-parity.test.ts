@@ -294,13 +294,16 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         },
       });
       expect(ownerStream.frames.find(f => f.event_type === 'message.created')?.notification_hint?.eligible).toBe(false);
-      expect(ownerStream.frames.find(f => f.event_type === 'permission.request')?.notification_hint).toMatchObject({
+      const permHint = ownerStream.frames.find(f => f.event_type === 'permission.request')?.notification_hint;
+      expect(permHint).toMatchObject({
         eligible: true,
         kind: 'chat_permission',
         dedupe_key: 'perm:req-perm-1',
         tool_name: 'Bash',
         target_route: '/chat/owner-chat',
       });
+      expect(permHint?.preview_text).toBe('[Approval · Action needed] Request to run command: migrate');
+      expect(permHint?.preview_text).not.toContain('{"');
 
       ownerStream.frames.length = 0;
       app.im.messaging.workerPermissions.finish(app.im.messaging.message(permReceipt.message_id!), 'deny');

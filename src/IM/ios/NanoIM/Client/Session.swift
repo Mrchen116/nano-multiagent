@@ -256,11 +256,29 @@ actor Session {
         }
     }
 
+    private var credentialTeam: String { binding?.id ?? storageOrigin.absoluteString }
+
+    func credentialIdentity() -> (String, Int, String)? {
+        guard let user = currentUser(), user.accountEnabled else { return nil }
+        return (user.id, generation, credentialTeam)
+    }
+
+    func checkCredentialRoute(_ route: NodeCredentialRoute) throws {
+        try assertOwner(route.ownerID, revision: route.generation)
+        guard route.team == credentialTeam else { throw CancellationError() }
+        try route.validate()
+    }
+
     func fetchAuthConfig() async throws -> IMAuthConfig {
+        let team = credentialTeam
         let request = try makeRequest(path: IMNativeOperation.identityConfig.template, method: "GET", body: .none, operations: IMAuthConfig.imReplies)
         let (data, _) = try await Self.perform(request, transport: transport)
         try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityConfig.template, method: "GET", operations: IMAuthConfig.imReplies)
-        return try JSONDecoder().decode(IMAuthConfig.self, from: data)
+        let config = try JSONDecoder().decode(IMAuthConfig.self, from: data)
+        if config.node_secret_policy != nil {
+            UserDefaults.standard.set(true, forKey: NodeCredentialRoute.serverFlag(team))
+        }
+        return config
     }
 
     func previewInvite(code: String) async throws -> IMInvitePreview {
@@ -504,18 +522,18 @@ actor Session {
 
     func request(path: String, method: String = "GET", body: IMHTTPPayload = .none,
                  query: [URLQueryItem] = [], idempotencyKey: String? = nil, operations: Set<IMNativeOperation>? = nil,
-                 timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
+                 timeout: TimeInterval? = nil, credential: NodeCredentialRoute? = nil) async throws -> (Data, HTTPURLResponse) {
         if let timeout, timeout > 0 {
             return try await withRequestTimeout(timeout) {
                 try await self.performAuthenticatedRequest(
                     path: path, method: method, body: body, query: query,
-                    idempotencyKey: idempotencyKey, operations: operations, timeout: timeout
+                    idempotencyKey: idempotencyKey, operations: operations, timeout: timeout, credential: credential
                 )
             }
         }
         return try await performAuthenticatedRequest(
             path: path, method: method, body: body, query: query,
-            idempotencyKey: idempotencyKey, operations: operations, timeout: timeout
+            idempotencyKey: idempotencyKey, operations: operations, timeout: timeout, credential: credential
         )
     }
 
@@ -533,7 +551,7 @@ actor Session {
 
     private func performAuthenticatedRequest(path: String, method: String, body: IMHTTPPayload,
                                              query: [URLQueryItem], idempotencyKey: String?,
-                                             operations: Set<IMNativeOperation>?, timeout: TimeInterval?) async throws -> (Data, HTTPURLResponse) {
+                                             operations: Set<IMNativeOperation>?, timeout: TimeInterval?, credential: NodeCredentialRoute?) async throws -> (Data, HTTPURLResponse) {
         let expected = generation
         if stored == nil { stored = try credentials.load() }
         guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
@@ -542,12 +560,12 @@ actor Session {
         guard generation == expected else { throw CancellationError() }
         if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         request.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
-        do { return try await tracked(request, expected: expected) }
+        do { return try await tracked(request, expected: expected, credential: credential) }
         catch let error as APIError where error.status == 401 {
             _ = try await refresh()
             guard generation == expected else { throw CancellationError() }
             request.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
-            return try await tracked(request, expected: expected)
+            return try await tracked(request, expected: expected, credential: credential)
         }
     }
 
@@ -701,9 +719,10 @@ actor Session {
         requests.values.forEach { $0.cancel() }; requests.removeAll()
         ProtectedMediaCleanup.notifyRevoked(conversationID: nil)
     }
-    private func tracked(_ request: URLRequest, expected: Int) async throws -> (Data, HTTPURLResponse) {
+    private func tracked(_ request: URLRequest, expected: Int, credential: NodeCredentialRoute? = nil) async throws -> (Data, HTTPURLResponse) {
         try await verifyLANIdentity()
         guard expected == generation else { throw CancellationError() }
+        if let credential { try checkCredentialRoute(credential) }
         let id = UUID(), transport = self.transport
         let task = Task { try await Self.perform(request, transport: transport) }
         requests[id] = task

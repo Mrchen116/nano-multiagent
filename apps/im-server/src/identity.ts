@@ -1,3 +1,4 @@
+import {secretEnvelopeSchema} from '@nano/product-contracts/node-secrets';
 import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
 import {
   identityHttp,
@@ -6,6 +7,7 @@ import {
   type AuthUser,
   type CreateSoloPairingInput,
   type InviteCodeItem,
+  type OAuthClient,
   type OAuthProviderName,
   type PairRedeemInput,
   type RegistrationMode,
@@ -437,7 +439,11 @@ export class Identity {
     readonly db: DatabaseSync,
     private jwtSecret: string,
     private readonly publishWithdrawals?: (messages: ChatMessage[]) => void,
-    private readonly options: { soloMode?: boolean; queueTaskNotice?: (message:ChatMessage)=>void } = {},
+    private readonly options: {
+      soloMode?: boolean;
+      openJoinMaxMembersCeiling?: number | null;
+      queueTaskNotice?: (message:ChatMessage)=>void;
+    } = {},
   ) {
     if (!jwtSecret) throw new Error("jwt_secret must be non-empty");
   }
@@ -483,12 +489,18 @@ export class Identity {
       owner_id: row.owner_id,
       membership_status: row.membership_status,
       team_role: this.teamRole(row),
-      ...(accountEnabled(row) ? { team: {
-        ...this.teamSettings(),
-        active_member_count: Number(this.get(`SELECT count(*) n FROM users u WHERE ${humanUserSql('u')} AND membership_status='active'`)!.n),
-        invite_enabled: this.options.soloMode ? isSoloInviteEnabled(this.db) : Boolean(this.get("SELECT 1 FROM auth_invite_codes WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)", now())),
-        pending_request_count: row.is_company_admin ? this.pendingRequestCount() : 0,
-      }} : {}),
+      ...(accountEnabled(row) ? (() => {
+        const team = this.teamSettings();
+        return {
+          team: {
+            name: team.name,
+            public_application_enabled: team.public_application_enabled,
+            active_member_count: this.activeMemberCount(),
+            invite_enabled: this.options.soloMode ? isSoloInviteEnabled(this.db) : Boolean(this.get("SELECT 1 FROM auth_invite_codes WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)", now())),
+            pending_request_count: row.is_company_admin ? this.pendingRequestCount() : 0,
+          },
+        };
+      })() : {}),
       account_status: accountEnabled(row) ? "active" : row.membership_status,
       is_company_admin: Boolean(row.is_company_admin),
       owned_node_ids: owned,
@@ -508,12 +520,41 @@ export class Identity {
     return this.get('SELECT admin_id FROM company_initialization WHERE singleton=1')?.admin_id === user.id
       ? 'owner' : user.is_company_admin ? 'admin' : 'member';
   }
+  /** Count current active human team members (excludes runtime/shadow/pending/suspended accounts). */
+  activeMemberCount(): number {
+    return Number(this.get(`SELECT count(*) n FROM users u WHERE ${humanUserSql('u')} AND membership_status='active'`)!.n);
+  }
+  /** Optional deployment-level cap on auto-admitted open-join members from options or env. */
+  openJoinMaxMembersCeiling(): number | null {
+    if (this.options.soloMode) return null;
+    if (this.options.openJoinMaxMembersCeiling !== undefined) {
+      const value = this.options.openJoinMaxMembersCeiling;
+      return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+    }
+    const raw = (process.env.IM_OPEN_JOIN_MAX_MEMBERS ?? '').trim();
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  /** Resolve the effective member count ceiling for automatic no-approval admission. */
+  effectiveOpenJoinLimit(configured: number | null): number | null {
+    const ceiling = this.openJoinMaxMembersCeiling();
+    if (configured !== null && ceiling !== null) return Math.min(configured, ceiling);
+    return configured ?? ceiling;
+  }
   /** Count current human applications for administrator projections. */
   pendingRequestCount(): number {
     return Number(this.get(`SELECT count(*) n FROM users u WHERE ${humanUserSql('u')} AND membership_status='pending'`)!.n);
   }
-  /** Read the team name and admission policy, naming upgraded teams on first use. */
-  teamSettings(): { name: string; public_application_enabled: boolean } {
+  /** Read the team name, welcome copy and admission policy, naming upgraded teams on first use. */
+  teamSettings(): {
+    name: string;
+    welcome_note: string | null;
+    public_application_enabled: boolean;
+    open_join_enabled: boolean;
+    open_join_max_members: number | null;
+    open_join_max_members_ceiling: number | null;
+  } {
     const settings = this.get('SELECT * FROM team_settings WHERE singleton=1')!;
     let name = settings.name;
     if (!name) {
@@ -521,21 +562,132 @@ export class Identity {
       name = owner ? (String(owner.locale).startsWith('zh') ? `${owner.display_name}的团队` : `${owner.display_name}'s Crew`) : 'Crewden';
       if (owner) this.run('UPDATE team_settings SET name=?,updated_at=? WHERE singleton=1',name,new Date().toISOString());
     }
-    return {name, public_application_enabled:Boolean(settings.public_application_enabled)};
+    const dbWelcomeNote = typeof settings.welcome_note === 'string' && settings.welcome_note.trim() ? settings.welcome_note.trim() : null;
+    const envWelcomeNote = !this.options.soloMode && typeof process.env.IM_TEAM_WELCOME_NOTE === 'string' && process.env.IM_TEAM_WELCOME_NOTE.trim()
+      ? [...process.env.IM_TEAM_WELCOME_NOTE.trim()].slice(0, 200).join('')
+      : null;
+    const welcomeNote = dbWelcomeNote ?? envWelcomeNote;
+    const rawMax = settings.open_join_max_members;
+    const configuredMax = typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax > 0 ? rawMax : null;
+    const openJoinEnabled = !this.options.soloMode && Boolean(settings.open_join_enabled);
+    return {
+      name,
+      welcome_note: welcomeNote,
+      public_application_enabled: Boolean(settings.public_application_enabled) || openJoinEnabled,
+      open_join_enabled: openJoinEnabled,
+      open_join_max_members: this.options.soloMode ? null : configuredMax,
+      open_join_max_members_ceiling: this.openJoinMaxMembersCeiling(),
+    };
   }
-  /** Persist administrator changes to the sole team's name and application policy. */
-  updateTeamSettings(user: User, input: {name?: string; public_application_enabled?: boolean}) {
+  /** Compute the public unauthenticated admission state without leaking exact member counts. */
+  publicAdmissionState(): { admission_mode: 'invite_only' | 'approval_required' | 'open_instant'; open_join_capacity_reached: boolean } {
+    const team = this.teamSettings();
+    if (!this.options.soloMode && team.open_join_enabled) {
+      const limit = this.effectiveOpenJoinLimit(team.open_join_max_members);
+      const full = limit !== null && this.activeMemberCount() >= limit;
+      return {
+        admission_mode: full ? 'approval_required' : 'open_instant',
+        open_join_capacity_reached: full,
+      };
+    }
+    if (team.public_application_enabled) {
+      return { admission_mode: 'approval_required', open_join_capacity_reached: false };
+    }
+    return { admission_mode: 'invite_only', open_join_capacity_reached: false };
+  }
+  /** Compute a patch against the actual admission policy before authorizing a change. */
+  previewTeamSettings(
+    user: User,
+    input: {
+      name?: string;
+      welcome_note?: string | null;
+      public_application_enabled?: boolean;
+      open_join_enabled?: boolean;
+      open_join_max_members?: number | null;
+    },
+  ) {
     requireCompanyAdmin(user);
     const current = this.teamSettings();
+    const rawSettings = this.get('SELECT welcome_note FROM team_settings WHERE singleton=1');
     const name = input.name?.trim() ?? current.name;
     if (!name || [...name].length > 128) throw new IdentityError(422,'invalid team name');
-    this.run('UPDATE team_settings SET name=?,public_application_enabled=?,updated_at=? WHERE singleton=1',name,Number(input.public_application_enabled ?? current.public_application_enabled),new Date().toISOString());
+    let welcomeNote: string | null =
+      typeof rawSettings?.welcome_note === 'string' && rawSettings.welcome_note.trim()
+        ? rawSettings.welcome_note.trim()
+        : null;
+    if (input.welcome_note !== undefined) {
+      const trimmed = (input.welcome_note ?? '').trim();
+      if ([...trimmed].length > 200) throw new IdentityError(422, 'invalid team welcome note');
+      welcomeNote = trimmed || null;
+    }
+    if (input.open_join_enabled === true && this.options.soloMode) {
+      throw new IdentityError(422, 'open join is not available for local solo crews');
+    }
+    let openJoinEnabled = current.open_join_enabled;
+    let publicApplicationEnabled = current.public_application_enabled;
+    if (input.open_join_enabled !== undefined) {
+      openJoinEnabled = input.open_join_enabled;
+      if (openJoinEnabled) {
+        publicApplicationEnabled = true;
+      } else if (input.public_application_enabled !== undefined) {
+        publicApplicationEnabled = input.public_application_enabled;
+      }
+    } else if (input.public_application_enabled !== undefined) {
+      publicApplicationEnabled = input.public_application_enabled;
+      if (!publicApplicationEnabled) openJoinEnabled = false;
+    }
+    let openJoinMaxMembers = current.open_join_max_members;
+    if (input.open_join_max_members !== undefined) {
+      if (input.open_join_max_members === null) {
+        openJoinMaxMembers = null;
+      } else {
+        if (!Number.isInteger(input.open_join_max_members) || input.open_join_max_members < 1 || input.open_join_max_members > 100000) {
+          throw new IdentityError(422, 'invalid open join member limit');
+        }
+        const ceiling = this.openJoinMaxMembersCeiling();
+        if (ceiling !== null && input.open_join_max_members > ceiling) {
+          throw new IdentityError(422, `open join member limit cannot exceed ${ceiling}`);
+        }
+        openJoinMaxMembers = input.open_join_max_members;
+      }
+    }
+    return {name, welcomeNote, publicApplicationEnabled, openJoinEnabled, openJoinMaxMembers};
+  }
+
+  /** Persist only the administrator's requested patch to the current settings. */
+  updateTeamSettings(user: User, input: Parameters<Identity['previewTeamSettings']>[1]) {
+    const {name, welcomeNote, publicApplicationEnabled, openJoinEnabled, openJoinMaxMembers} = this.previewTeamSettings(user, input);
+    this.run(
+      'UPDATE team_settings SET name=?,welcome_note=?,public_application_enabled=?,open_join_enabled=?,open_join_max_members=?,updated_at=? WHERE singleton=1',
+      name,
+      welcomeNote,
+      Number(publicApplicationEnabled),
+      Number(openJoinEnabled),
+      openJoinMaxMembers,
+      new Date().toISOString(),
+    );
     return this.teamSettings();
   }
-  /** Validate the two supported registration paths before sending mail or creating an account. */
+  /** Validate the supported registration paths before sending mail or creating an account. */
   checkAdmission(inviteCode?: string | null): void {
     if (inviteCode?.trim()) this.checkInviteCode(inviteCode);
-    else if (!this.teamSettings().public_application_enabled) throw new IdentityError(403,{code:'invite_required',message:'An invitation is required to join this team.'});
+    else {
+      const team = this.teamSettings();
+      if (!team.public_application_enabled && !team.open_join_enabled) {
+        throw new IdentityError(403,{code:'invite_required',message:'An invitation is required to join this team.'});
+      }
+    }
+  }
+  /** Determine the initial membership status for an uninvited registrant atomically inside a transaction. */
+  private resolveUninvitedMembershipStatus(): 'active' | 'pending' {
+    const team = this.teamSettings();
+    if (!this.options.soloMode && team.open_join_enabled) {
+      const limit = this.effectiveOpenJoinLimit(team.open_join_max_members);
+      if (limit === null || this.activeMemberCount() < limit) {
+        return 'active';
+      }
+    }
+    return 'pending';
   }
   publicUser(user: User): AuthUser {
     // The schema projects the public fields from the database row before it crosses the boundary.
@@ -756,7 +908,7 @@ export class Identity {
       this.checkAdmission(input.inviteCode);
       const invited = Boolean(input.inviteCode?.trim());
       if (invited) this.consumeInviteCode(input.inviteCode);
-      const initialMembershipStatus = invited ? 'active' : 'pending';
+      const initialMembershipStatus = invited ? 'active' : this.resolveUninvitedMembershipStatus();
       const finalUsername = explicitUsername || this.allocateUsername(email!.split("@")[0]);
       const finalDisplayName = (input.displayName ?? "").trim() || finalUsername;
       const id = this.nextUserId();
@@ -785,6 +937,12 @@ export class Identity {
         this.run(
           "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",
           this.soloOwnerId() ?? id,
+          id,
+        );
+      } else if (initialMembershipStatus === 'active') {
+        this.run(
+          "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'open_join')",
+          id,
           id,
         );
       }
@@ -1274,7 +1432,7 @@ export class Identity {
           );
           this.run(
             "UPDATE node_binding_state SET node_epoch=node_epoch+1,runtime_token_hash=NULL WHERE owner_id=?",
-            userId,
+            target.owner_id,
           );
         }
         this.run("UPDATE auth_sessions SET revoked=1 WHERE user_id=?", userId);
@@ -1505,25 +1663,27 @@ export class Identity {
       oauth_providers: linked,
       available_oauth_providers: availableOAuthProviders,
       email_enabled: emailEnabled,
+      desktop_oauth_supported: true,
     };
   }
   /** Persist a 10-minute single-use OAuth state record and return the raw state token. */
   createOAuthState(input: {
     provider: OAuthProviderName;
     intent: "login" | "link";
-    clientType: "web" | "ios";
+    clientType: OAuthClient;
     codeVerifier: string;
     userId?: string | null;
     returnTo?: string | null;
     inviteCode?: string | null;
     locale?: string;
     nonceHash?: string | null;
+    desktopNonce?: string | null;
   }): string {
     const rawState = secret(24);
     const current = now();
     this.run("DELETE FROM auth_oauth_states WHERE expires_at<=?", current);
     this.run(
-      "INSERT INTO auth_oauth_states(state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO auth_oauth_states(state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,desktop_nonce,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       digest(rawState),
       input.provider,
       input.intent,
@@ -1534,6 +1694,7 @@ export class Identity {
       input.inviteCode?.trim() || null,
       (input.locale ?? "en").trim() || "en",
       input.nonceHash ?? null,
+      input.desktopNonce ?? null,
       current + 10 * 60,
       current,
     );
@@ -1567,7 +1728,7 @@ export class Identity {
   /** Resolve an OAuth login/signup callback into a 30-second one-time session exchange code. */
   completeOAuthLogin(input: {
     profile: OAuthProfile;
-    clientType: "web" | "ios";
+    clientType: OAuthClient;
     returnTo: string;
     inviteCode?: string | null;
     locale: string;
@@ -1620,7 +1781,7 @@ export class Identity {
             if (!(error instanceof IdentityError)) throw error;
             return {ok:false as const,errorCode: invited ? 'invite_invalid' : 'invite_required'};
           }
-          const initialMembershipStatus = invited ? 'active' : 'pending';
+          const initialMembershipStatus = invited ? 'active' : this.resolveUninvitedMembershipStatus();
           userId = this.nextUserId();
           const username = this.allocateUsername(profile.usernameHint ?? normalizedEmail.split("@")[0]);
           const displayName = (profile.displayName ?? "").trim().slice(0, 128) || username;
@@ -1641,6 +1802,12 @@ export class Identity {
             this.run(
               "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",
               this.soloOwnerId() ?? userId,
+              userId,
+            );
+          } else if (initialMembershipStatus === 'active') {
+            this.run(
+              "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'open_join')",
+              userId,
               userId,
             );
           }
@@ -1712,7 +1879,7 @@ export class Identity {
     });
   }
   /** Atomically exchange a 30-second one-time OAuth code for a session bound to the matching client_type. */
-  exchangeOAuthCode(rawCode: string, clientType: "web" | "ios") {
+  exchangeOAuthCode(rawCode: string, clientType: OAuthClient) {
     const codeHash = digest(rawCode.trim());
     const current = now();
     return this.transaction(() => {
@@ -1772,10 +1939,12 @@ export class Identity {
     if (row.revoked_at != null) status = "revoked";
     else if (row.expires_at != null && row.expires_at <= current) status = "expired";
     else if (row.max_uses != null && row.use_count >= row.max_uses) status = "exhausted";
+    const teamName = this.teamSettings().name.trim();
+    const teamSuffix = teamName ? `&team=${encodeURIComponent(teamName)}` : "";
     return {
       id: row.id,
       code: row.code,
-      invite_url: `${publicUrl.replace(/\/$/, "")}/register?invite=${encodeURIComponent(row.code)}`,
+      invite_url: `${publicUrl.replace(/\/$/, "")}/register?invite=${encodeURIComponent(row.code)}${teamSuffix}`,
       note: row.note ?? "",
       created_by: row.created_by,
       max_uses: row.max_uses ?? null,
@@ -2057,9 +2226,15 @@ export class Identity {
     if (profiles.some(p => p.space_id === "company:default") && user.membership_status !== "active")
       throw new IdentityError(409, "company agents require an active company recipient");
   }
-  devicePrepare(id: string, token: string): Row {
+  private requireChannelReader(nodeId: string, dualReader: boolean) {
+    if (!dualReader && this.get(
+      "SELECT 1 FROM agent_channels WHERE node_id=? AND json_extract(credential_envelope_json,'$.version')=2", nodeId,
+    )) throw new IdentityError(409, "请先更新这台电脑的客户端，以恢复已加密的通道配置。");
+  }
+  devicePrepare(id: string, token: string, dualReader = false): Row {
     return this.transaction(() => {
       const op = this.operation(id, token);
+      this.requireChannelReader(op.node_id,dualReader);
       if (["awaiting_proof", "cancelled"].includes(op.state))
         throw new IdentityError(409, "device proof required");
       if (op.state !== "awaiting_local_confirmation") return { state: op.state };
@@ -2086,10 +2261,11 @@ export class Identity {
       };
     });
   }
-  deviceCommit(id: string, token: string, proof: string, envelopes: Row) {
+  deviceCommit(id: string, token: string, proof: string, envelopes: Row, dualReader = false) {
     let withdrawals: ChatMessage[] = [];
     const result = this.transaction(() => {
       const op = this.operation(id, token);
+      this.requireChannelReader(op.node_id,dualReader);
       if (op.state === "committed") return { state: "committed" };
       if (op.state !== "awaiting_local_confirmation" || !op.snapshot_json)
         throw new IdentityError(409, "local confirmation required");
@@ -2113,7 +2289,7 @@ export class Identity {
         (state?.node_epoch ?? 0) !== op.expected_epoch
       )
         throw new IdentityError(409, "node ownership changed");
-      if (op.expected_owner!==user.owner_id && this.get("SELECT 1 FROM agent_deletions WHERE node_id=? AND state!='deleted'",op.node_id))
+      if (op.expected_owner!==user.owner_id && this.get("SELECT 1 FROM agent_deletions WHERE node_id=? AND state!='deleted' AND (state!='failed' OR purged=1)",op.node_id))
         throw new IdentityError(409, "Agent deletion still pending");
       const snapshot = this.snapshot(op.node_id);
       if (serializeIdentityJson(snapshot) !== op.snapshot_json)
@@ -2135,6 +2311,8 @@ export class Identity {
         if (
           !envelope ||
           typeof envelope !== "object" ||
+          envelope.version !== JSON.parse(channel.credential_envelope_json).version ||
+          (envelope.version === 2 && !secretEnvelopeSchema.safeParse(envelope).success) ||
           !["ciphertext", "nonce", "salt", "ephemeral_public_key"].every((k) => k in envelope)
         )
           throw new IdentityError(409, "invalid channel envelope");
@@ -2238,8 +2416,9 @@ export class Identity {
     this.run("UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE binding_id IN (SELECT binding_id FROM personal_agent_bindings WHERE node_id=?) AND state IN ('prepared','allowed')",node);
     this.run("UPDATE agent_config_operations SET status='rejected',error_code='node_epoch_changed',updated_at=datetime('now') WHERE node_id=? AND agent_id IN (SELECT agent_id FROM personal_agent_bindings WHERE node_id=?) AND status IN ('pending','gateway_applied')",node,node);
   }
-  deviceRecover(id: string, token: string): Row {
+  deviceRecover(id: string, token: string, dualReader = false): Row {
     const op = this.operation(id, token);
+    this.requireChannelReader(op.node_id,dualReader);
     if (op.state !== "committed") throw new IdentityError(409, "binding not committed");
     const identity = this.authenticateRuntime(op.runtime_token);
     if (!identity) throw new IdentityError(409, "binding runtime revoked");
@@ -2253,9 +2432,10 @@ export class Identity {
     this.run("UPDATE agent_deletions SET node_epoch=? WHERE node_id=? AND owner_id=? AND node_epoch=? AND state!='deleted'",
       previous+1,node,owner,previous);
   }
-  deviceRecoverDevice(id: string, token: string) {
+  deviceRecoverDevice(id: string, token: string, dualReader = false) {
     return this.transaction(() => {
       const op = this.operation(id, token);
+      this.requireChannelReader(op.node_id,dualReader);
       if (op.state !== "awaiting_account")
         throw new IdentityError(409, "fresh device proof required");
       const node = this.get(
@@ -2732,12 +2912,14 @@ export class Identity {
       };
     }
     const code = String(activeInvite.code);
+    const teamName = this.teamSettings().name.trim();
+    const teamSuffix = teamName ? `&team=${encodeURIComponent(teamName)}` : "";
     return {
       invite_enabled: inviteEnabled,
       team_hosting_enabled: teamHostingEnabled,
       invite_id: String(activeInvite.id),
       invite_code: code,
-      invite_url: shareOrigin ? `${shareOrigin}/register?invite=${encodeURIComponent(code)}` : null,
+      invite_url: shareOrigin ? `${shareOrigin}/register?invite=${encodeURIComponent(code)}${teamSuffix}` : null,
       created_at: Number(activeInvite.created_at),
     };
   }

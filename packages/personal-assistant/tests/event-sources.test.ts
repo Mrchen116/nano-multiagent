@@ -195,6 +195,13 @@ describe('ManagedEventSources', () => {
       const diagnostics = manager1.listAgentSources('pa');
       expect(diagnostics).toHaveLength(1);
       expect(JSON.stringify(diagnostics)).not.toContain('super-secret-value');
+      const broken = structuredClone(manifest);
+      broken.manifest_revision++;
+      broken.sources[0]!.source_revision++;
+      broken.sources[0]!.secret_envelope!.ciphertext = 'invalid';
+      await manager1.reconcile(broken);
+      expect(stoppedCount).toBe(0);
+      expect(manager1.sourceById('es-local-1')?.source_revision).toBe(1);
       await manager1.stop();
       expect(stoppedCount).toBe(1);
 
@@ -1190,4 +1197,70 @@ describe('EventInboxStore orthogonality from ProactiveCoordinator and Heartbeat'
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+it('only rewraps the approved installed listener, redacts its echoes, and discards caches on transfer', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'event-reseal-'));
+  const key = await ChannelKey.load(join(dir, 'test.pem'));
+  const db = join(dir, 'events.db');
+  const token = 'isolated-listener-secret';
+  const envelope = key.sealEventSource({ TOKEN: token }, {
+    owner_id: 'owner', node_id: 'node', agent_id: 'pa', source_id: 's1', source_type: 'local_plugin', secret_revision: 1,
+  });
+  const reports: unknown[] = [];
+  const used: string[] = [];
+  const create = (ownerId: string) => new ManagedEventSources(db, {
+    ownerId, nodeId: 'node', key, hasAgent: () => true, isAgentEnabled: () => true,
+    relay: { ready: true, async request(type, payload) { reports.push(payload); return { type, payload: {} }; } },
+    onEvent: async (_source, event) => { reports.push(event); return 'inbox'; },
+    onError: e => { throw e; },
+    create: (item, secret, cb) => ({
+      async start() {
+        used.push(String(item.config.command));
+        expect(secret.TOKEN).toBe(token);
+        cb.status({ state: 'error', message: 'invalid ' + token, code: 'failed' });
+        await cb.emit({ external_event_id: 'evt', title: 'title ' + token, summary: token, delivery: 'silent_inbox', payload: { key: token } });
+      },
+      async stop() {},
+    }),
+  });
+  let manager = create('owner');
+  try {
+    const manifest: EventSourceManifest = {
+      request_id: 'a', owner_id: 'owner', node_id: 'node', manifest_revision: 1, removals: [],
+      sources: [{
+        node_id: 'node', agent_id: 'pa', source_id: 's1', enabled: true, display_name: 'Test', source_type: 'local_plugin',
+        source_revision: 1, secret_revision: 1, secret_key_id: key.registration.credential_key_id, secret_envelope: envelope,
+        config: { command: 'original', args: [] },
+      }],
+    };
+    await manager.reconcile(manifest);
+    const input = {
+      source_id: 's1', agent_id: 'pa', key_id: key.registration.credential_key_id, source_revision: 1,
+      secret_revision: 1, config: { command: 'new', args: ['one'], cwd: '/test' },
+    };
+    expect(manager.reseal({ ...input, source_revision: 0 })).toEqual({});
+    const { envelope: replacement } = manager.reseal(input);
+    expect(replacement?.version).toBe(2);
+    manifest.manifest_revision++;
+    manifest.sources[0] = { ...manifest.sources[0]!, config: input.config, source_revision: 2, secret_revision: 2, secret_envelope: replacement };
+    await manager.reconcile(manifest);
+    await manager.flush();
+    expect(used).toEqual(['original', 'new']);
+    expect(JSON.stringify(reports)).not.toContain(token);
+    expect(JSON.stringify(reports)).toContain('[redacted]');
+    const invalid = structuredClone(manifest);
+    invalid.sources[0]!.config.args = ['different'];
+    invalid.manifest_revision++;
+    await manager.reconcile(invalid);
+    expect(manager.sourceById('s1')).toBeUndefined();
+    expect(used).toHaveLength(2);
+    manifest.manifest_revision++;
+    await manager.reconcile(manifest);
+    await manager.stop();
+    manager = create('different-owner');
+    await manager.start();
+    expect(manager.sourceById('s1')).toBeUndefined();
+    expect(used).toHaveLength(3);
+  } finally { await manager.stop(); await rm(dir, { recursive: true, force: true }); }
 });

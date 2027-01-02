@@ -227,6 +227,12 @@ extension ChatStore {
                 // A still-queued edit has not joined the chain yet. An already consumed newer
                 // flush is ordered after this task, so it will safely win without this guard.
                 guard self.composer.queuedDrafts[id] == nil else { continue }
+                // Hidden conversations opened in memory-only mode have no SQLite `conversations` row;
+                // retain their draft in memory without triggering FK errors or storage degradation.
+                if self.inbox.isHiddenMemoryOnly(id) {
+                    self.composer.dirtyDraftIDs.remove(id)
+                    continue
+                }
                 do {
                     guard self.repository === repository else { throw ChatRepositoryError.databaseUnavailable("storage changed before draft flush") }
                     try await write(repository, id, body, frozenReplies[id])

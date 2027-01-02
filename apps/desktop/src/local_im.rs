@@ -383,7 +383,9 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             tokio::select! {
                 _ = rx.changed() => {
                     if *rx.borrow() {
-                        crate::host_server::stop_solo_node_only(state).await;
+                        crate::host_server::stop_solo_node_only(state)
+                            .await
+                            .log_if_not_stopped(&state.paths, "solo_start_cancelled", SOLO_STORAGE_KEY);
                         stop_active_solo_im(state).await;
                         return Err(SoloStartFailure::Cancelled);
                     }
@@ -398,7 +400,9 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         let already_ready = match connect_outcome {
             Ok(ready) => ready,
             Err(err) => {
-                crate::host_server::stop_solo_node_only(state).await;
+                crate::host_server::stop_solo_node_only(state)
+                    .await
+                    .log_if_not_stopped(&state.paths, "solo_connect_failed", SOLO_STORAGE_KEY);
                 stop_active_solo_im(state).await;
                 return Err(SoloStartFailure::Error(err));
             }
@@ -406,7 +410,9 @@ pub async fn start_and_bootstrap_solo_for_bundle(
 
         let gw_state_path = state.paths.solo_connection_dir().join(".gateway-state.json");
         if let Err(failure) = readiness::wait_for_node(&gw_state_path, already_ready, &mut cancel_rx).await {
-            crate::host_server::stop_solo_node_only(state).await;
+            crate::host_server::stop_solo_node_only(state)
+                .await
+                .log_if_not_stopped(&state.paths, "solo_readiness_failed", SOLO_STORAGE_KEY);
             stop_active_solo_im(state).await;
             return Err(failure);
         }

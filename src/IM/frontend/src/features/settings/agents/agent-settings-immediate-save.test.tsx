@@ -320,10 +320,12 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
       }
     });
 
-    // Toggle reverts to OFF, shows inline 未生效 + error reason, and unlocks sibling switches.
+    // Toggle reverts to OFF, shows inline 未生效 + plain-language reason + collapsible diagnostic, and unlocks sibling switches.
     await waitFor(() => expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("未生效"));
     expect(cuToggle.checked).toBe(false);
-    expect(screen.getByTestId("feature-status-slot-computer_use")).toHaveTextContent("节点配置冲突，未应用");
+    expect(screen.getByTestId("feature-status-slot-computer_use")).toHaveTextContent("设置在别处已更新");
+    await user.click(screen.getByRole("button", { name: "查看技术详情" }));
+    expect(screen.getByTestId("feature-diagnostic-computer_use")).toHaveTextContent("节点配置冲突，未应用");
     expect(document.querySelector<HTMLInputElement>('[data-feature-key="dreaming"]')).not.toBeDisabled();
   });
 

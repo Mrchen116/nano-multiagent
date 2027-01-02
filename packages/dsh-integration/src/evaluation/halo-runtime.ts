@@ -1,3 +1,5 @@
+import { Session } from '@deepseek-ai/dsh-session-store';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
 import { evaluationApps } from './mcp-apps.js';
 import {
   capEvaluationOutput,
@@ -12,7 +14,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
-import { Session, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
+import { checkSessionLog, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence';
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -43,7 +45,7 @@ export const inject = [
   'agents',
   'nanoKnowledge',
   'nanoSessions',
-  'sessionPersistence',
+  'sessionData', 'sessionPersistence',
   'sessions',
   'tools',
   'llm',
@@ -68,6 +70,10 @@ export interface HaloRuntimeConfig {
   haloStateDir?: string;
   saveRawRequests?: boolean;
   disableScheduleTools?: boolean;
+  /** Opt-in allowance for `computer_use` inside the evaluation sandbox guard (default false). */
+  enableComputerUse?: boolean;
+  /** Opt-in allowance for `bash` inside the evaluation sandbox guard (default false). */
+  enableBash?: boolean;
 }
 
 export type { EvaluationAppServer as HaloAppServerSpec } from './mcp-apps.js';
@@ -283,6 +289,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     'send_message',
     'send_user_message',
     'personal_sources',
+    'crewden',
     'agent_creation',
     'agent_management',
     'node_management',
@@ -298,6 +305,8 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     'delegate_worker',
     'read_worker',
     'subagent',
+    ...(config.enableComputerUse ? ['computer_use'] : []),
+    ...(config.enableBash ? ['bash'] : []),
   ]);
 
   ctx.tools.guard(execution => {
@@ -403,7 +412,9 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
         const { events: prior } = await handle.read();
         if (!prior.length) return { rolledOver: false };
         const restored = snapshotSessionEvent({ type: 'session/end-seed', seq: SessionSeq(prior.length), time: timestamp, data: {} });
-        const native = Session.create(handle.id, [...prior, restored], handle.header);
+        const native = Session.fromData(new ArraySessionData(
+          checkSessionLog(handle.id, handle.header, [...prior, restored], undefined, 'snapshot'), ctx.sessionData,
+        ), {mode: 'restore'});
         const startIndex = prior[native.surface.nodes[0] ?? -1]?.type === 'system/message' ? 1 : 0;
         const nodes = native.surface.nodes.slice(startIndex);
         if (!nodes.length) return { rolledOver: false };

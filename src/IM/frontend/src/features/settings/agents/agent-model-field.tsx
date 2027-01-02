@@ -7,6 +7,9 @@ import * as Label from "@radix-ui/react-label";
 import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
 import { i18n, useTranslation } from "../../../i18n";
+import { humanizeModelLabel } from "../models/humanize-model-label";
+import { consumerRuntimeDisplayName } from "../nodes/node-runtime-status";
+import { RuntimeBrandTile } from "../shared/brand-logo";
 import type { MainAgentRuntime, ModelOption, NodeAgentCreateRequest, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { ModelReasoningField, effectiveReasoningModel, reasoningEffortAfterModelChange } from "./model-reasoning-field";
 
@@ -16,18 +19,49 @@ function availableFallbacks(models: ModelOption[], primary: string | null, taken
   return models.filter((model) => model.name !== primary && !taken.includes(model.name));
 }
 
-function modelLabel(model: ModelOption): string {
-  const provider = model.provider_display_name || model.provider;
-  const name = model.display_name || model.name;
-  return provider ? `${name} · ${provider}` : name;
+function cleanModelBaseName(model: ModelOption): string {
+  return humanizeModelLabel(model.display_name || model.name) || model.display_name || model.name;
+}
+
+function buildModelLabelFormatter(options: readonly ModelOption[]): (model: ModelOption) => string {
+  const nameCounts = new Map<string, number>();
+  const providers = new Set<string>();
+  for (const item of options) {
+    const base = cleanModelBaseName(item);
+    nameCounts.set(base, (nameCounts.get(base) ?? 0) + 1);
+    const provider = (item.provider_display_name || item.provider || "").trim();
+    if (provider) providers.add(provider);
+  }
+  const showProviderByDefault = providers.size > 1;
+  const stageOne = (model: ModelOption): string => {
+    const base = cleanModelBaseName(model);
+    const provider = (model.provider_display_name || model.provider || "").trim();
+    if (provider && (showProviderByDefault || (nameCounts.get(base) ?? 0) > 1)) {
+      return `${base} · ${provider}`;
+    }
+    return base;
+  };
+  const stageOneCounts = new Map<string, number>();
+  for (const item of options) {
+    const label = stageOne(item);
+    stageOneCounts.set(label, (stageOneCounts.get(label) ?? 0) + 1);
+  }
+  return (model: ModelOption): string => {
+    const label = stageOne(model);
+    if ((stageOneCounts.get(label) ?? 0) > 1 && model.name.trim() && label !== model.name.trim()) {
+      return `${label} (${model.name.trim()})`;
+    }
+    return label;
+  };
 }
 
 /** Use the same fallback wording in the saved overview and in the model picker. */
 export function defaultModelLabel(external: boolean, model: string | null) {
-  if (external) return model
-    ? i18n.t("agents.form.access.mainRuntimeFollowEngineDefault", { model })
+  const display = humanizeModelLabel(model) || model;
+  if (external) return display
+    ? i18n.t("agents.form.access.mainRuntimeFollowEngineDefault", { model: display })
     : i18n.t("agents.form.access.mainRuntimeFollowEngineDefaultPlain");
-  return model || "—";
+  return display || "—";
 }
 
 export function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
@@ -127,6 +161,8 @@ export function AgentModelField({
     () => (isExternalCli ? cliModelsToModelOptions(activeCliEntry, draft.default_model) : models),
     [isExternalCli, activeCliEntry, draft.default_model, models],
   );
+  const formatActiveModelLabel = useMemo(() => buildModelLabelFormatter(activeModels), [activeModels]);
+  const formatFallbackModelLabel = useMemo(() => buildModelLabelFormatter(models), [models]);
   const activeReasoningModels = isExternalCli ? activeModels : reasoningModels;
   const activeDefaultModel = isExternalCli ? (activeCliEntry?.default_model ?? null) : platformDefaultModel;
   const primary = effectiveReasoningModel(draft.default_model, activeDefaultModel);
@@ -153,21 +189,116 @@ export function AgentModelField({
     setOpen(true);
   }
 
+  const zh = i18n.language.startsWith("zh");
+  const isRuntimeFieldDisabled = mainRuntimeDisabled ?? disabled;
+  const selectMainRuntime = (next: MainAgentRuntime) => {
+    if (next === mainRuntime || isRuntimeFieldDisabled) return;
+    setOpen(false);
+    onMainRuntimeChange?.(next);
+  };
+
+  const runtimeCards: Array<{
+    rt: MainAgentRuntime;
+    title: string;
+    subtitle: string;
+    cardDisabled: boolean;
+    entry?: WorkerRuntimeCatalogItem;
+  }> = showMainRuntimeSelector
+    ? [
+        {
+          rt: "dsh",
+          title: consumerRuntimeDisplayName("dsh", zh),
+          subtitle: hasDshModels
+            ? zh
+              ? `${reasoningModels.length} 个云端模型已就绪`
+              : `${reasoningModels.length} cloud models ready`
+            : t("agents.form.access.mainRuntimeNotReady"),
+          cardDisabled: !hasDshModels && mainRuntime !== "dsh",
+        },
+        ...externalMainRuntimes.map((rt) => {
+          const entry = cliEntries.get(rt);
+          const ready = entry?.ready_for_main === true;
+          const cleanDef = entry?.default_model ? humanizeModelLabel(entry.default_model) : "";
+          const subtitle = ready
+            ? cleanDef
+              ? zh
+                ? `已就绪 · 默认 ${cleanDef}`
+                : `Ready · default ${cleanDef}`
+              : zh
+                ? "本机已就绪"
+                : "Ready on this node"
+            : entry?.unready_reason === "acp_handshake_failed"
+              ? t("agents.form.access.mainRuntimeAcpFailed")
+              : entry && entry.available === false
+                ? t("agents.form.access.mainRuntimeNotInstalled")
+                : entry && (entry.unready_reason === "not_logged_in" || entry.auth_status === "unauthenticated")
+                  ? t("agents.form.access.mainRuntimeNotLoggedIn")
+                  : t("agents.form.access.mainRuntimeNotReady");
+          return {
+            rt,
+            title: consumerRuntimeDisplayName(rt, zh, entry?.display_name),
+            subtitle,
+            cardDisabled: !ready && mainRuntime !== rt,
+            entry,
+          };
+        }),
+      ]
+    : [];
+
   const runtimeSelector = showMainRuntimeSelector ? (
     <div className="im-agent-field">
       <Label.Root htmlFor="main-runtime">{t("agents.form.access.mainRuntime")}</Label.Root>
+      <div
+        className="im-runtime-card-grid"
+        role="radiogroup"
+        aria-label={t("agents.form.access.mainRuntime")}
+        data-testid="main-runtime-card-grid"
+      >
+        {runtimeCards.map((card) => {
+          const selected = mainRuntime === card.rt;
+          const btnDisabled = isRuntimeFieldDisabled || card.cardDisabled;
+          return (
+            <button
+              key={card.rt}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={btnDisabled}
+              data-testid={`main-runtime-card-${card.rt}`}
+              className={`im-runtime-choice-card${selected ? " is-selected" : ""}`}
+              onClick={() => selectMainRuntime(card.rt)}
+            >
+              <RuntimeBrandTile
+                runtime={card.rt}
+                displayName={card.entry?.display_name}
+                command={card.entry?.acp?.command}
+                size="sm"
+                muted={btnDisabled && !selected}
+              />
+              <span className="im-runtime-choice-copy">
+                <span className="im-runtime-choice-title">{card.title}</span>
+                <span className="im-runtime-choice-sub">{card.subtitle}</span>
+              </span>
+              {selected && (
+                <span className="im-runtime-choice-check" aria-hidden="true">
+                  ✓
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
       <select
         id="main-runtime"
         aria-describedby="main-runtime-help"
         data-testid="main-runtime-select"
-        className="im-input"
+        tabIndex={-1}
+        className="im-sr-only-select"
         value={mainRuntime}
-        disabled={mainRuntimeDisabled ?? disabled}
+        disabled={isRuntimeFieldDisabled}
         onChange={(event) => {
           const next = event.target.value as MainAgentRuntime;
-          if (next === mainRuntime) return;
-          setOpen(false);
-          onMainRuntimeChange?.(next);
+          selectMainRuntime(next);
         }}
       >
         <option value="dsh" disabled={!hasDshModels && mainRuntime !== "dsh"}>
@@ -252,8 +383,8 @@ export function AgentModelField({
         {activeModels.map(model => (
           <option key={model.name} value={model.name}>
             {isExternalCli && model.name === activeDefaultModel
-              ? `${modelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}`
-              : modelLabel(model)}
+              ? `${formatActiveModelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}`
+              : formatActiveModelLabel(model)}
           </option>
         ))}
       </select>
@@ -287,7 +418,7 @@ export function AgentModelField({
                         value={model.name}
                         disabled={taken.includes(model.name) && model.name !== modelId}
                       >
-                        {modelLabel(model)}
+                        {formatFallbackModelLabel(model)}
                       </option>
                     ))}
                   </select>

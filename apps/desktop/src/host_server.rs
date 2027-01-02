@@ -20,6 +20,7 @@ use crate::local_node::{
     open_external_url, open_or_reveal_workspace_path, reconcile_ready_seed_bundle,
     reconcile_webview_ui_cache, resolve_active_bundle, resolve_active_ui_bundle,
     run_local_admin_sync, seed_error_guidance, stop_managed_node_for_storage_key,
+    StopManagedNodeOutcome,
     sync_seed_desktop_defaults, ActiveBundlePaths, LocalAdminResult,
 };
 use crate::network_proxy;
@@ -64,6 +65,7 @@ mod asset_cache;
 mod auth_routes;
 mod boot_context;
 mod diagnostics;
+mod directory_picker;
 mod history;
 mod host_control;
 mod html_preview;
@@ -74,6 +76,7 @@ mod im_websocket;
 mod local_bridge;
 mod node_admin;
 mod node_lifecycle;
+mod oauth;
 mod server_switch;
 mod sessions;
 mod sidebar;
@@ -108,7 +111,8 @@ pub(crate) use work::LocalWorkTicket;
 use asset_cache::{StaticAssetByteCache, CachedUiBundleEntry};
 use auth_routes::{
     handle_im_auth_login, handle_im_auth_register, handle_im_auth_setup,
-    handle_im_auth_pair_redeem, handle_im_auth_refresh, handle_im_auth_logout,
+    handle_im_auth_pair_redeem, handle_im_auth_oauth_exchange, handle_im_auth_refresh,
+    handle_im_auth_logout,
 };
 use diagnostics::{handle_internal_status, handle_get_context};
 use history::{
@@ -221,6 +225,7 @@ pub struct HostSharedState {
     pub boot_nonce: String,
     pub reload_token: String,
     pub host_config: RwLock<PersistedHostConfig>,
+    pub(crate) display_prefs_lock: Mutex<()>,
     pub sessions: RwLock<StoredSessionsFile>,
     read_history: Mutex<HistoryStore>,
     pub seed_status: RwLock<SeedPreparationState>,
@@ -239,6 +244,7 @@ pub struct HostSharedState {
     lan: lan::LanState,
     downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
+    pub(crate) pending_oauth_flows: Mutex<HashMap<String, oauth::PendingOAuthFlow>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
     pub(crate) work_tickets: Mutex<HashMap<String, LocalWorkTicket>>,
     pub(crate) workspace_html_tickets: Mutex<HashMap<String, LocalWorkspaceHtmlTicket>>,
@@ -248,6 +254,8 @@ pub struct HostSharedState {
     pub(crate) sidebar_events_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarEventsTicket>>,
     pub(crate) sidebar_terminal_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarTerminalTicket>>,
     pub(crate) image_viewer_store: Mutex<image_viewer::ImageViewerStore>,
+    pub(crate) directory_picker_active: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) solo_export_active: Arc<std::sync::atomic::AtomicBool>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
     pub session_epoch_tx: watch::Sender<u64>,
     pub notification_center: Arc<NotificationCenterState>,
@@ -441,6 +449,7 @@ pub async fn start_host_server_full(
         boot_nonce: boot_nonce.clone(),
         reload_token: reload_token.clone(),
         host_config: RwLock::new(host_cfg.clone()),
+        display_prefs_lock: Mutex::new(()),
         sessions: RwLock::new(sessions),
         read_history: Mutex::new(HistoryStore::new(paths.desktop_home.join("read-history"))),
         seed_status: RwLock::new(initial_seed_state),
@@ -458,6 +467,7 @@ pub async fn start_host_server_full(
         lan: lan::LanState::load(&paths),
         downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
+        pending_oauth_flows: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
         work_tickets: Mutex::new(HashMap::new()),
         workspace_html_tickets: Mutex::new(HashMap::new()),
@@ -467,6 +477,8 @@ pub async fn start_host_server_full(
         sidebar_events_tickets: Mutex::new(HashMap::new()),
         sidebar_terminal_tickets: Mutex::new(HashMap::new()),
         image_viewer_store: Mutex::new(image_viewer::ImageViewerStore::default()),
+        directory_picker_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        solo_export_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         session_tx,
         session_epoch_tx,
         notification_center: notification_center.clone(),
@@ -521,9 +533,9 @@ pub async fn start_host_server_full(
         spawn_solo_workspace_startup(state.clone());
     }
 
-    // Best-effort non-fatal extraction of bundled macOS desktop helper (CuaDriver.app)
-    // so clean Macs have it ready without blocking chat or browser readiness.
-    #[cfg(target_os = "macos")]
+    // Best-effort non-fatal extraction of bundled macOS / Windows desktop helper (Cua Driver)
+    // so clean Macs and Windows PCs have it ready without blocking chat or browser readiness.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let bg_paths = state.paths.clone();
         let bg_seed = state.seed_archives_dir.clone();
@@ -594,6 +606,10 @@ async fn checked_json_response(response: Response, valid: fn(&Value) -> bool) ->
 
 fn json_error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, Json(json!({ "detail": detail.into() }))).into_response()
+}
+
+fn json_error_code(status: StatusCode, code: &str, detail: impl Into<String>) -> Response {
+    (status, Json(json!({ "code": code, "detail": detail.into() }))).into_response()
 }
 
 fn urlencoding_segment(raw: &str) -> String {

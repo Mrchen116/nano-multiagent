@@ -20,7 +20,7 @@ export function resolveMemoryConsolidationRole(config: Pick<AgentConfiguration, 
   return config.mode === 'global' ? 'global_expert' : 'single_thread_expert';
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'runtime-context': { kind: 'runtime-context' } & ContextFormed;
   }
@@ -479,6 +479,15 @@ export class DocumentMemory {
     }
     if (latest.policyBody === body) return undefined;
     return { body, renderedTag: `<proactive-policy>\n${body}\n</proactive-policy>` };
+  }
+  /** Close and release one Agent's open document library and filesystem watcher. */
+  async closeAgent(agentId: string): Promise<void> {
+    const entry = this.libraries.get(agentId);
+    if (!entry) return;
+    this.libraries.delete(agentId);
+    try {
+      await (await entry.value).close();
+    } catch { /* Opening may have already failed. */ }
   }
   async stop() { await Promise.allSettled(this.pending); for (const library of this.libraries.values()) await (await library.value).close(); this.libraries.clear(); }
 }

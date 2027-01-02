@@ -27,7 +27,7 @@ export class HostComputerService implements HostComputerExecutor {
 
   /** Prepare one `computer_use` action and collect host-verified observation evidence before execution. */
   async prepare(
-    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
+    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown> },
     signal: AbortSignal,
   ): Promise<PreparedAction> {
     const backend = this.backendFor(args.surface);
@@ -36,7 +36,7 @@ export class HostComputerService implements HostComputerExecutor {
 
   /** Execute one `computer_use` action against the selected host surface. */
   async execute(
-    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
+    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown> },
     signal: AbortSignal,
   ): Promise<ComputerContent[]> {
     const prepared = await this.prepare(args, signal);

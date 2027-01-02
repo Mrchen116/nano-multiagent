@@ -1,7 +1,7 @@
 import { LanEntry } from "../../../desktop/desktop-lan";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ManualCopy, useClipboardWrite } from "../../../hooks/use-clipboard-write";
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   getDesktopSoloNetwork,
@@ -26,6 +26,13 @@ import { renderSafeQrSvg } from "../agents/qr-svg";
 import { SoloDockerExportDialog } from "./solo-docker-export-dialog";
 import "./remote-access-page.css";
 
+function formatPairingCountdown(totalSec: number): string {
+  const clamped = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 /** Solo multi-device QR pairing, remote access switches, and 7x24 Docker export (`/settings/remote-access`). */
 export function RemoteAccessPage() {
   useTranslation();
@@ -37,6 +44,7 @@ export function RemoteAccessPage() {
   const { isSoloHostDesktop, isSoloOwnerSession } = useSoloWorkspaceState();
 
   const [activePairing, setActivePairing] = useState<SoloPairingResponse | null>(null);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [nodeMethodTab, setNodeMethodTab] = useState<"desktop" | "cli">("cli");
   const { copyText, copiedKey, failed, reset } = useClipboardWrite();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -104,6 +112,7 @@ export function RemoteAccessPage() {
     },
     onSuccess: (created) => {
       setActionError(null);
+      setNowSec(Math.floor(Date.now() / 1000));
       setActivePairing(created);
     },
     onError: (err) => {
@@ -131,7 +140,57 @@ export function RemoteAccessPage() {
 
   const inviteState = teamHostingQuery.data;
 
-  useLayoutEffect(reset, [reset, user?.id, isSoloOwnerSession, activeShareOrigin, activePairing, nodeMethodTab, dockerExportOpen]);
+  const isPairingOriginStale = Boolean(
+    activePairing && activePairing.share_origin !== activeShareOrigin,
+  );
+  const isPairingExpired = Boolean(
+    activePairing && nowSec >= activePairing.expires_at,
+  );
+  const isPairingInvalid = isPairingOriginStale || isPairingExpired;
+  const pairingRemainingSec = activePairing
+    ? Math.max(0, activePairing.expires_at - nowSec)
+    : 0;
+
+  useEffect(() => {
+    if (!activePairing || isPairingInvalid) return;
+    const syncNow = () => setNowSec(Math.floor(Date.now() / 1000));
+    syncNow();
+    const timer = window.setInterval(syncNow, 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncNow();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [activePairing, isPairingInvalid]);
+
+  function copyActivePairingText(key: string, value: string) {
+    if (!activePairing) return;
+    const nowMs = Date.now();
+    if (
+      nowMs >= activePairing.expires_at * 1000 ||
+      activePairing.share_origin !== activeShareOrigin
+    ) {
+      setNowSec(Math.floor(nowMs / 1000));
+      return;
+    }
+    void copyText(key, value);
+  }
+
+  useLayoutEffect(reset, [
+    reset,
+    user?.id,
+    isSoloOwnerSession,
+    activeShareOrigin,
+    activePairing,
+    isPairingInvalid,
+    nodeMethodTab,
+    dockerExportOpen,
+  ]);
 
   if (!isSoloOwnerSession) {
     return (
@@ -155,7 +214,7 @@ export function RemoteAccessPage() {
     <section className="remote-access-scroll" data-testid="remote-access-scroll">
     <div className="remote-access-page" data-testid="remote-access-page">
       {isMobile && (
-        <Link to="/me" style={{ fontSize: 13.5, fontWeight: 600, color: "#5b4df5", textDecoration: "none" }}>
+        <Link to="/me" style={{ fontSize: 13.5, fontWeight: 600, color: "var(--im-action)", textDecoration: "underline", textUnderlineOffset: 3 }}>
           ← {text("返回我的", "Back")}
         </Link>
       )}
@@ -418,118 +477,157 @@ export function RemoteAccessPage() {
                     ? text("手机相机扫码免密直连", "Scan with your phone camera")
                     : text("将另一台机器绑定为新节点", "Pair another machine as a node")}
                 </strong>
-                <span className="remote-access-badge is-amber">
-                  {text("一次性 · 10 分钟有效", "Single-use · 10 min")}
+                <span className="remote-access-badge is-amber" data-testid="pairing-ttl-badge">
+                  {isPairingOriginStale
+                    ? text("地址已变更 · 已失效", "Address changed · Invalid")
+                    : isPairingExpired
+                      ? text("已过期 · 请重新生成", "Expired · Regenerate")
+                      : text(
+                          `一次性 · 剩余 ${formatPairingCountdown(pairingRemainingSec)}`,
+                          `Single-use · ${formatPairingCountdown(pairingRemainingSec)} left`,
+                        )}
                 </span>
               </div>
 
-              <div className="remote-access-qr-layout">
-                <div className="remote-access-qr-frame" data-testid="pairing-qr-svg">
-                  {renderSafeQrSvg(
-                    activePairing.qr_svg,
-                    text("一次性配对二维码", "One-time pairing QR code"),
-                    136,
-                  )}
+              {isPairingInvalid ? (
+                <div
+                  className="remote-access-hint-box"
+                  role="status"
+                  data-testid="pairing-invalid-banner"
+                >
+                  <span>
+                    {isPairingOriginStale
+                      ? text(
+                          `当前对外访问地址已变更为 ${activeShareOrigin}（原配对码绑定地址 ${activePairing.share_origin}），旧二维码和配对链接已失效，请重新生成。`,
+                          `Active access address changed to ${activeShareOrigin} (issued for ${activePairing.share_origin}). This QR code and pairing link are no longer valid — please regenerate.`,
+                        )
+                      : text(
+                          "该一次性配对码已超过 10 分钟有效期并失效，请重新生成新的配对码。",
+                          "This one-time pairing code has expired (10-minute limit). Generate a new pairing code to continue.",
+                        )}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="regenerate-pairing-btn"
+                    className="remote-access-action-btn is-primary"
+                    disabled={!activeShareOrigin || pairingMutation.isPending}
+                    onClick={() => pairingMutation.mutate(activePairing.kind)}
+                  >
+                    {text("重新生成配对码", "Regenerate pairing code")}
+                  </button>
                 </div>
-                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-                  <div>
-                    <div style={{ fontSize: 11.5, fontWeight: 700, color: "#5b5e71", marginBottom: 3 }}>
-                      {text("一次性配对码", "Pairing code")}
+              ) : (
+                <>
+                  <div className="remote-access-qr-layout">
+                    <div className="remote-access-qr-frame" data-testid="pairing-qr-svg">
+                      {renderSafeQrSvg(
+                        activePairing.qr_svg,
+                        text("一次性配对二维码", "One-time pairing QR code"),
+                        136,
+                      )}
                     </div>
-                    <div className="remote-access-code-box" data-testid="pairing-code-value">
-                      {activePairing.code}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    <button
-                      type="button"
-                      data-testid="copy-pair-url-btn"
-                      className="remote-access-action-btn"
-                      style={{ padding: "6px 11px", fontSize: 12 }}
-                      onClick={() => copyText("pair-url", activePairing.pair_url)}
-                    >
-                      {copiedKey === "pair-url"
-                        ? text("已复制配对链接", "Link copied")
-                        : text("复制配对链接", "Copy pairing link")}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="copy-pair-code-btn"
-                      className="remote-access-action-btn"
-                      style={{ padding: "6px 11px", fontSize: 12 }}
-                      onClick={() => copyText("pair-code", activePairing.code)}
-                    >
-                      {copiedKey === "pair-code"
-                        ? text("已复制配对码", "Code copied")
-                        : text("复制配对码", "Copy code")}
-                    </button>
-                  </div>
-                  {(failed?.key === "pair-code" || failed?.key === "pair-url") && <ManualCopy value={failed.value} />}
-                </div>
-              </div>
-
-              {activePairing.kind === "node" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
-                  <div className="remote-access-scope-pills" role="tablist">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={nodeMethodTab === "cli"}
-                      className={`remote-access-scope-pill${nodeMethodTab === "cli" ? " is-selected" : ""}`}
-                      onClick={() => setNodeMethodTab("cli")}
-                    >
-                      {text("命令行单行接入", "One-line terminal command")}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={nodeMethodTab === "desktop"}
-                      className={`remote-access-scope-pill${nodeMethodTab === "desktop" ? " is-selected" : ""}`}
-                      onClick={() => setNodeMethodTab("desktop")}
-                    >
-                      {text("另一台 Crewden 桌面端", "Another Crewden Desktop")}
-                    </button>
-                  </div>
-
-                  {nodeMethodTab === "cli" && activePairing.cli_command && (
-                    <div>
-                      <div className="remote-access-code-box" data-testid="pairing-cli-command">
-                        {activePairing.cli_command}
+                    <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div>
+                        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#5b5e71", marginBottom: 3 }}>
+                          {text("一次性配对码", "Pairing code")}
+                        </div>
+                        <div className="remote-access-code-box" data-testid="pairing-code-value">
+                          {activePairing.code}
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        data-testid="copy-cli-cmd-btn"
-                        className="remote-access-action-btn"
-                        style={{ marginTop: 8, padding: "6px 11px", fontSize: 12 }}
-                        onClick={() => copyText("cli-cmd", activePairing.cli_command ?? "")}
-                      >
-                        {copiedKey === "cli-cmd"
-                          ? text("已复制终端命令", "Command copied")
-                          : text("复制单行终端命令", "Copy terminal command")}
-                      </button>
-                      {failed?.key === "cli-cmd" && <ManualCopy value={failed.value} />}
-                    </div>
-                  )}
-
-                  {nodeMethodTab === "desktop" && activePairing.desktop_deep_link && (
-                    <div>
-                      <div className="remote-access-code-box" data-testid="pairing-desktop-deeplink">
-                        {activePairing.desktop_deep_link}
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                        <button
+                          type="button"
+                          data-testid="copy-pair-url-btn"
+                          className="remote-access-action-btn"
+                          style={{ padding: "6px 11px", fontSize: 12 }}
+                          onClick={() => copyActivePairingText("pair-url", activePairing.pair_url)}
+                        >
+                          {copiedKey === "pair-url"
+                            ? text("已复制配对链接", "Link copied")
+                            : text("复制配对链接", "Copy pairing link")}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="copy-pair-code-btn"
+                          className="remote-access-action-btn"
+                          style={{ padding: "6px 11px", fontSize: 12 }}
+                          onClick={() => copyActivePairingText("pair-code", activePairing.code)}
+                        >
+                          {copiedKey === "pair-code"
+                            ? text("已复制配对码", "Code copied")
+                            : text("复制配对码", "Copy code")}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="remote-access-action-btn"
-                        style={{ marginTop: 8, padding: "6px 11px", fontSize: 12 }}
-                        onClick={() => copyText("desktop-dl", activePairing.desktop_deep_link ?? "")}
-                      >
-                        {copiedKey === "desktop-dl"
-                          ? text("已复制桌面唤醒链接", "Deep link copied")
-                          : text("复制桌面配对链接", "Copy Desktop link")}
-                      </button>
-                      {failed?.key === "desktop-dl" && <ManualCopy value={failed.value} />}
+                      {(failed?.key === "pair-code" || failed?.key === "pair-url") && <ManualCopy value={failed.value} />}
+                    </div>
+                  </div>
+
+                  {activePairing.kind === "node" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
+                      <div className="remote-access-scope-pills" role="tablist">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={nodeMethodTab === "cli"}
+                          className={`remote-access-scope-pill${nodeMethodTab === "cli" ? " is-selected" : ""}`}
+                          onClick={() => setNodeMethodTab("cli")}
+                        >
+                          {text("命令行单行接入", "One-line terminal command")}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={nodeMethodTab === "desktop"}
+                          className={`remote-access-scope-pill${nodeMethodTab === "desktop" ? " is-selected" : ""}`}
+                          onClick={() => setNodeMethodTab("desktop")}
+                        >
+                          {text("另一台 Crewden 桌面端", "Another Crewden Desktop")}
+                        </button>
+                      </div>
+
+                      {nodeMethodTab === "cli" && activePairing.cli_command && (
+                        <div>
+                          <div className="remote-access-code-box" data-testid="pairing-cli-command">
+                            {activePairing.cli_command}
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="copy-cli-cmd-btn"
+                            className="remote-access-action-btn"
+                            style={{ marginTop: 8, padding: "6px 11px", fontSize: 12 }}
+                            onClick={() => copyActivePairingText("cli-cmd", activePairing.cli_command ?? "")}
+                          >
+                            {copiedKey === "cli-cmd"
+                              ? text("已复制终端命令", "Command copied")
+                              : text("复制单行终端命令", "Copy terminal command")}
+                          </button>
+                          {failed?.key === "cli-cmd" && <ManualCopy value={failed.value} />}
+                        </div>
+                      )}
+
+                      {nodeMethodTab === "desktop" && activePairing.desktop_deep_link && (
+                        <div>
+                          <div className="remote-access-code-box" data-testid="pairing-desktop-deeplink">
+                            {activePairing.desktop_deep_link}
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="copy-desktop-dl-btn"
+                            className="remote-access-action-btn"
+                            style={{ marginTop: 8, padding: "6px 11px", fontSize: 12 }}
+                            onClick={() => copyActivePairingText("desktop-dl", activePairing.desktop_deep_link ?? "")}
+                          >
+                            {copiedKey === "desktop-dl"
+                              ? text("已复制桌面唤醒链接", "Deep link copied")
+                              : text("复制桌面配对链接", "Copy Desktop link")}
+                          </button>
+                          {failed?.key === "desktop-dl" && <ManualCopy value={failed.value} />}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
+                </>
               )}
             </div>
           ) : null}

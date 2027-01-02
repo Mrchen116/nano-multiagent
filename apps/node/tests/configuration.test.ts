@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { agentConfigurationFingerprint, canonicalAgentConfiguration, workerRuntimes } from '@nano/product-contracts';
 import { definitionsForRole, validateCapabilities } from '@nano/product-contracts/capabilities';
 import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant';
+import { handleNodeAgentRoleRequest } from '../src/agent-role.js';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
 import { load } from 'js-yaml';
 
@@ -92,6 +93,35 @@ it.each([false, true])('uses the advertised workspace base for creation and conf
     expect(config.isFreshDefaultWorkspace('new')).toBe(false);
     expect((await stat(explicit.workspace_root!)).isDirectory()).toBe(true);
     expect(config.current('explicit')).toBeUndefined();
+
+    // Existing custom directory requires confirmExistingWorkspace: true when enforced by create intent.
+    await expect(
+      config.resolve(
+        canonicalAgentConfiguration({ agent_id: 'reuse-unconfirmed', features: {intelligent_ui:false,task_graph:false,dreaming:false}, workspace_root: join(home, 'explicit') }),
+        true,
+        undefined,
+        { confirmExistingWorkspace: false },
+      ),
+    ).rejects.toMatchObject({ error_code: 'workspace_confirmation_required' });
+    const confirmed = await config.resolve(
+      canonicalAgentConfiguration({ agent_id: 'reuse-confirmed', features: {intelligent_ui:false,task_graph:false,dreaming:false}, workspace_root: join(home, 'explicit') }),
+      true,
+      undefined,
+      { confirmExistingWorkspace: true },
+    );
+    expect(confirmed.workspace_root).toBe(join(home, 'explicit'));
+
+    // Existing regular file at custom path is rejected with workspace_target_not_directory.
+    const regularFile = join(home, 'not-a-dir.txt');
+    await writeFile(regularFile, 'hello');
+    await expect(
+      config.resolve(
+        canonicalAgentConfiguration({ agent_id: 'file-target', features: {intelligent_ui:false,task_graph:false,dreaming:false}, workspace_root: regularFile }),
+        true,
+        undefined,
+        { confirmExistingWorkspace: true },
+      ),
+    ).rejects.toMatchObject({ error_code: 'workspace_target_not_directory' });
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -402,4 +432,36 @@ it('migrates pre-feat-908 legacy schedule tools on NodeConfiguration.read so sta
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('initializes CLI roles under an aliased owner root without following a redirected Agent Home',async()=>{
+  const {createNodeDocumentFileSystem, initializeRoleDocument} = await import('@nano/cli-runtime');
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'nano-aliased-root-')));
+  try {
+    const root=join(dir,'owner'), alias=join(dir,'via-desktop');
+    await mkdir(root);
+    await symlink(root,alias,'junction');
+    const path=join(dir,'node.json');
+    await writeFile(path,JSON.stringify({node:{},agents:[
+      {agent_id:'editor',workspace_root:dir,skills:[],skills_selection_mode:'explicit_denylist'},
+    ],gateway:{environment:{NANO_OWNER_CONFIG_ROOT:alias}}}));
+    const config=await NodeConfiguration.read(path);
+    const home=config.runtime({agent_id:'editor',main_runtime:'codex',workspace_root:dir}).agentHome!;
+    await mkdir(home,{recursive:true});
+    const fs=createNodeDocumentFileSystem();
+    expect(await initializeRoleDocument(fs,home,'Check punctuation.')).toMatchObject({content:'Check punctuation.'});
+    expect(await readFile(join(root,'agents','editor','ROLE.md'),'utf8')).toBe('Check punctuation.');
+    const other=join(dir,'external');
+    await mkdir(other);
+    await symlink(other,join(root,'agents','redirected'),'junction');
+    const redirected=config.runtime({agent_id:'redirected',main_runtime:'codex',workspace_root:dir}).agentHome!;
+    expect(await initializeRoleDocument(fs,redirected,'Forbidden')).toEqual({error:'role_unavailable'});
+    await expect(stat(join(other,'ROLE.md'))).rejects.toMatchObject({code:'ENOENT'});
+    const read = () => handleNodeAgentRoleRequest({agent_id:'editor'},id=>config.roleHome(id));
+    expect(await read()).toMatchObject({role:{content:'Check punctuation.'}});
+    await writeFile(join(other,'ROLE.md'),'Private document');
+    await rm(home,{recursive:true});
+    await symlink(other,home,'junction');
+    expect(await read()).toEqual({error:'role_unavailable'});
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

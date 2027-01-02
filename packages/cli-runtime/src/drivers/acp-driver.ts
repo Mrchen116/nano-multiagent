@@ -10,6 +10,7 @@ import {
   ANTIGRAVITY_STARTUP_MAX_ATTEMPTS,
   ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS,
   AntigravityDegradedStartupError,
+  acpModelChange,
   assertAcpModeSupported,
   buildAcpMcpServers,
   buildAcpTurnUsage,
@@ -32,7 +33,7 @@ import {
 } from './acp-driver-helpers.js';
 import type { CliEndState, CliWorkerOptions, TurnEvents } from './drivers.js';
 
-const ANTIGRAVITY_MAX_INPUT_BYTES = 185_000;
+export const ANTIGRAVITY_MAX_INPUT_BYTES = 185_000;
 
 const tokenCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -274,6 +275,7 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
       settledToolIds.add(callId);
       if (state === 'completed') {
         events.details.toolEnd(callId, entry.name, lastAssistantText || 'Awaiting parent response', false, {
+          synthetic: true,
           args: entry.rawInput ? (sanitizeAcpToolOutput(entry.rawInput, redact) as Record<string, unknown>) : undefined,
         });
       }
@@ -483,8 +485,10 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
           .filter(Boolean);
         const target = actionTarget(rawInput);
         const path = target.Path ?? target.path ?? target.file_path;
+        const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : undefined;
         const summary = {
           kind,
+          ...(cleanTitle ? { title: cleanTitle } : {}),
           input: target,
           ...(locations.length && !(locations.length === 1 && locations[0] === path) ? { locations } : {}),
         };
@@ -525,7 +529,7 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
         }
         if (options.prohibitNativeSubagents && isNativeSubagentToolName(name)) {
           reply(reject);
-          report(false, 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.');
+          report(false, 'Native subagents are disabled for Crewden main agents. Use `delegate_worker` instead.');
           return;
         }
         const hasTarget =
@@ -618,6 +622,8 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
           const rawOut = upd.content !== undefined ? upd.content : upd.rawOutput;
           events.details.toolEnd(callId, entry.name, sanitizeAcpToolOutput(rawOut, redact), upd.status !== 'completed', {
             reason: upd.status === 'cancelled' ? 'interrupted' : undefined,
+            synthetic: upd.status === 'cancelled',
+            exitCode: (upd.rawOutput as { exitCode?: number } | undefined)?.exitCode,
             args: safeInput,
           });
           events.permissions.cancelCall(callId);
@@ -643,7 +649,7 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
       };
     }>('initialize', {
       protocolVersion: 1,
-      clientInfo: { name: 'nano_worker', title: 'Nano worker', version: '1' },
+      clientInfo: { name: 'nano_worker', title: 'Crewden worker', version: '1' },
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
@@ -694,27 +700,15 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
       assertAcpModeSupported(setup, mode, isAntigravity, displayName);
       await request('session/set_mode', { sessionId, modeId: mode });
     }
-    const { modelConfigOption, effortConfigOption, selectedModel, observedModels } = extractAcpConfigOptions(
-      setup.configOptions,
-    );
-    if (observedModels.length > 0) {
-      options.onModelsObserved?.(observedModels, typeof selectedModel === 'string' && selectedModel ? selectedModel : null);
-    }
-    let modelSwitched = false;
-    if (options.model) {
-      if (options.model !== selectedModel) {
-        const modelConfigId =
-          typeof modelConfigOption?.id === 'string' && modelConfigOption.id ? modelConfigOption.id : 'model';
-        await request('session/set_config_option', { sessionId, configId: modelConfigId, value: options.model });
-        modelSwitched = true;
-      }
-      model = options.model;
-      events.details.model = model;
-    } else if (typeof selectedModel === 'string' && selectedModel) {
-      model = selectedModel;
-      events.details.model = model;
-    }
-    if (options.reasoningEffort && (modelSwitched || options.reasoningEffort !== effortConfigOption?.currentValue)) {
+    const config = extractAcpConfigOptions(setup);
+    const { effortConfigOption, selectedModel, observedModels } = config;
+    const current = typeof selectedModel === 'string' && selectedModel ? selectedModel : undefined;
+    if (observedModels.length > 0) options.onModelsObserved?.(observedModels, current ?? null);
+    const change = acpModelChange(config, options.model);
+    if (change) await request('session/set_config_option', { sessionId, ...change });
+    model = change?.value ?? current ?? model;
+    if (model) events.details.model = model;
+    if (options.reasoningEffort && (change || options.reasoningEffort !== effortConfigOption?.currentValue)) {
       const configId =
         typeof effortConfigOption?.id === 'string' && effortConfigOption.id
           ? effortConfigOption.id

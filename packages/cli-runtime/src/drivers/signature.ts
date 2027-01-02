@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { ExternalCliMainRuntime, ResolvedAcpWorkerLaunchConfig } from '@nano/product-contracts';
 import { cliEnvironmentKey, cliSearchPath, mergeCliEnvironment, nativeCliEnvironment } from './cli-environment.js';
+import { acpModelChange, extractAcpConfigOptions, type AcpSessionSetup } from './acp-driver-helpers.js';
 import { acknowledged, CliProcess } from './cli-process.js';
 import { isWindowsBatch, resolveWorkerExecutable } from './worker-executable.js';
 
@@ -132,13 +133,11 @@ async function acpSignature(proc: CliProcess, cwd: string, input: string, model:
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') text += update.content.text;
   };
   await request('initialize', {protocolVersion:1,clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}});
-  const setup = await request<{sessionId:string;configOptions?:{id:string;category?:string;currentValue?:string}[]}>(
-    'session/new', {cwd,mcpServers:[]});
+  const setup = await request<AcpSessionSetup>('session/new', {cwd,mcpServers:[]});
+  if (!setup.sessionId) throw unavailable();
   sessionId = setup.sessionId;
-  if (!sessionId) throw unavailable();
-  const option = setup.configOptions?.find(item => item.category === 'model' || item.id === 'model');
-  if (model && model !== option?.currentValue)
-    await request('session/set_config_option', {sessionId,configId:option?.id ?? 'model',value:model});
+  const change = acpModelChange(extractAcpConfigOptions(setup), model);
+  if (change) await request('session/set_config_option', {sessionId, ...change});
   const reply = await request<{stopReason:string}>('session/prompt', {sessionId,prompt:[{type:'text',text:input}]});
   if (reply.stopReason !== 'end_turn') throw unavailable();
   return text;

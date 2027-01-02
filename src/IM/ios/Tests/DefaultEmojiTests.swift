@@ -181,4 +181,108 @@ final class DefaultEmojiTests: XCTestCase {
             "太棒了 [撒花] 代码 `[微笑]`"
         )
     }
+
+    func testComposerInlineEmojiReconcileGuardsStaleCursorAndPreservesLeadingMatches() {
+        let ph = ComposerInlineEmoji.placeholder
+        let leadingEmoji = DraftEmoji(id: "smile", token: "[微笑]", start: 0)
+
+        // Multi-char growth (delta >= 2): IME pinyin apostrophe growth after emoji with cursor at composition start.
+        let growthPrev = "\(ph) a"
+        let growthNext = "\(ph) a'g'j"
+        let afterPinyinGrowth = ComposerInlineEmoji.reconcile(
+            previousText: growthPrev,
+            nextText: growthNext,
+            emojis: [leadingEmoji],
+            nextCursor: 2
+        )
+        XCTAssertEqual(afterPinyinGrowth, [leadingEmoji])
+
+        // Multi-char growth (delta >= 2): IME candidate commit growth with cursor at composition start.
+        let afterCommitGrowth = ComposerInlineEmoji.reconcile(
+            previousText: growthPrev,
+            nextText: "\(ph) 定位一下",
+            emojis: [leadingEmoji],
+            nextCursor: 2
+        )
+        XCTAssertEqual(afterCommitGrowth, [leadingEmoji])
+
+        // Multi-char shrink (delta <= -2): IME candidate commit shrinking pinyin with stale cursor before emoji end.
+        let midEmoji = DraftEmoji(id: "smile", token: "[微笑]", start: 2)
+        let afterCommitShrink = ComposerInlineEmoji.reconcile(
+            previousText: "好的\(ph) a'g'j",
+            nextText: "好的\(ph) 定位",
+            emojis: [midEmoji],
+            nextCursor: 2
+        )
+        XCTAssertEqual(afterCommitShrink, [midEmoji])
+
+        // Multi-char shrink (delta <= -2): composition rollback with stale cursor at 0.
+        let afterRollbackShrink = ComposerInlineEmoji.reconcile(
+            previousText: growthNext,
+            nextText: growthPrev,
+            emojis: [leadingEmoji],
+            nextCursor: 0
+        )
+        XCTAssertEqual(afterRollbackShrink, [leadingEmoji])
+
+        // Leading duplicate placeholder insertion (delta > 0) with valid tail consistency shifts emoji forward.
+        let afterLeadingInsert = ComposerInlineEmoji.reconcile(
+            previousText: "\(ph)hi",
+            nextText: "\(ph) \(ph)hi",
+            emojis: [leadingEmoji],
+            nextCursor: 2
+        )
+        XCTAssertEqual(afterLeadingInsert, [DraftEmoji(id: "smile", token: "[微笑]", start: 2)])
+
+        // Leading duplicate placeholder deletion (delta < 0) with valid tail consistency shifts emoji backward.
+        let shiftedEmoji = DraftEmoji(id: "smile", token: "[微笑]", start: 1)
+        let afterLeadingDelete = ComposerInlineEmoji.reconcile(
+            previousText: "\(ph)\(ph)hi",
+            nextText: "\(ph)hi",
+            emojis: [shiftedEmoji],
+            nextCursor: 0
+        )
+        XCTAssertEqual(afterLeadingDelete, [leadingEmoji])
+    }
+
+    @MainActor
+    func testCoordinatorPassesNonCollapsedSelectionEndToEmojiReconcile() {
+        let ph = ComposerInlineEmoji.placeholder
+        let initialEmoji = DraftEmoji(id: "smile", token: "[微笑]", start: 1)
+
+        var liveText = "先\(ph)"
+        var liveLinks: [DraftTaskLink] = []
+        var liveEmojis = [initialEmoji]
+        var selection = NSRange(location: 1, length: 0)
+        var editing = true
+        var composing = false
+
+        let composer = ComposerTextView(
+            text: .init(get: { liveText }, set: { liveText = $0 }),
+            taskLinks: .init(get: { liveLinks }, set: { liveLinks = $0 }),
+            emojis: .init(get: { liveEmojis }, set: { liveEmojis = $0 }),
+            selection: .init(get: { selection }, set: { selection = $0 }),
+            editing: .init(get: { editing }, set: { editing = $0 }),
+            composing: .init(get: { composing }, set: { composing = $0 }),
+            enabled: true,
+            onUpdateRichDraft: { text, links, emojis in
+                liveText = text
+                liveLinks = links
+                liveEmojis = emojis
+            }
+        )
+        let coordinator = composer.makeCoordinator()
+        let textView = ComposerTextView.PasteTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        textView.delegate = coordinator
+        coordinator.syncFromSwiftUI(textView, text: liveText, links: liveLinks, emojis: liveEmojis, force: true)
+
+        // Insert "\(ph) " right before the tracked emoji while leaving the inserted range selected:
+        // selectedRange.location == 1, NSMaxRange == 3. Using location leaves emoji at 1; NSMaxRange shifts it to 3.
+        textView.text = "先\(ph) \(ph)"
+        textView.selectedRange = NSRange(location: 1, length: 2)
+        coordinator.textViewDidChange(textView)
+
+        XCTAssertEqual(liveText, "先\(ph) \(ph)")
+        XCTAssertEqual(liveEmojis, [DraftEmoji(id: "smile", token: "[微笑]", start: 3)])
+    }
 }

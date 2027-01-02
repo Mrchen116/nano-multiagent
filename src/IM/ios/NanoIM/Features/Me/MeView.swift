@@ -288,7 +288,7 @@ struct SettingsAccountView: View {
                                 .environment(\.avatarDirectory, AvatarDirectory())
                                 .overlay(alignment: .bottomTrailing) {
                                     Image(systemName: "camera.fill").font(.caption2)
-                                        .foregroundStyle(.white).padding(5)
+                                        .foregroundStyle(NanoTheme.accentForeground).padding(5)
                                         .background(NanoTheme.accent, in: Circle())
                                 }
                         }

@@ -488,9 +488,9 @@ impl SidebarStore {
         Ok(())
     }
 
-    /// Wipe persisted tabs, recent URLs, and rotate out the browser storage partition for `(storage_key, user_id)`.
-    /// Returns any retired partition UUIDs for platform-level data store removal.
-    pub fn forget_identity(&mut self, storage_key: &str, user_id: &str) -> Vec<Uuid> {
+    /// Wipe persisted tabs & recent URLs and record retired partition UUID(s) in `pending_cleanup_uuids`
+    /// without deleting profile directories yet (allows closing live WebView2 instances first).
+    pub fn retire_identity(&mut self, storage_key: &str, user_id: &str) -> Vec<Uuid> {
         let hash = account_scope_hash(storage_key, user_id);
         let state_file = account_state_path(&self.desktop_home, storage_key, user_id);
         let _ = fs::remove_file(state_file);
@@ -500,8 +500,65 @@ impl SidebarStore {
             if let Ok(uuid) = Uuid::parse_str(&old.partition_uuid) {
                 retired.push(uuid);
             }
-            self.partitions.pending_cleanup_uuids.push(old.partition_uuid);
+            if !self
+                .partitions
+                .pending_cleanup_uuids
+                .contains(&old.partition_uuid)
+            {
+                self.partitions.pending_cleanup_uuids.push(old.partition_uuid);
+            }
         }
+        let _ = write_private_json(&partitions_path(&self.desktop_home), &self.partitions);
+        retired
+    }
+
+    /// Retire ALL accounts belonging to a removed team/origin without deleting profile directories yet.
+    pub fn retire_origin(&mut self, storage_key: &str) -> Vec<Uuid> {
+        let matching: Vec<(String, String)> = self
+            .partitions
+            .entries
+            .values()
+            .filter(|e| e.storage_key == storage_key)
+            .map(|e| (e.storage_key.clone(), e.user_id.clone()))
+            .collect();
+        let mut retired = Vec::new();
+        for (sk, uid) in matching {
+            retired.extend(self.retire_identity(&sk, &uid));
+        }
+        retired
+    }
+
+    /// Persist retired partition UUIDs so next cold startup sweeps any still-locked profile directories.
+    pub fn record_pending_cleanup_uuids(&mut self, uuids: &[Uuid]) {
+        let mut changed = false;
+        for uuid in uuids {
+            let s = uuid.to_string();
+            if !self.partitions.pending_cleanup_uuids.contains(&s) {
+                self.partitions.pending_cleanup_uuids.push(s);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = write_private_json(&partitions_path(&self.desktop_home), &self.partitions);
+        }
+    }
+
+    /// Remove any `pending_cleanup_uuids` whose profile directories no longer exist on disk.
+    pub fn prune_cleaned_pending_uuids(&mut self) {
+        let root = profiles_root(&self.desktop_home);
+        let before = self.partitions.pending_cleanup_uuids.len();
+        self.partitions
+            .pending_cleanup_uuids
+            .retain(|uuid| root.join(uuid).exists());
+        if self.partitions.pending_cleanup_uuids.len() != before {
+            let _ = write_private_json(&partitions_path(&self.desktop_home), &self.partitions);
+        }
+    }
+
+    /// Wipe persisted tabs, recent URLs, and rotate out the browser storage partition for `(storage_key, user_id)`.
+    /// Returns any retired partition UUIDs for platform-level data store removal.
+    pub fn forget_identity(&mut self, storage_key: &str, user_id: &str) -> Vec<Uuid> {
+        let retired = self.retire_identity(storage_key, user_id);
         sweep_orphan_profile_dirs(&self.desktop_home, &mut self.partitions);
         let _ = write_private_json(&partitions_path(&self.desktop_home), &self.partitions);
         retired

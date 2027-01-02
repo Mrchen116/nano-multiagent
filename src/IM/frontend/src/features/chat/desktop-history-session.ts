@@ -42,6 +42,9 @@ export class DesktopHistorySession {
   private hidden = new Map<string, number>();
   private cacheGeneration = 0;
   private lastRetiredVisit = new Map<string,number>();
+  // Tracks verified/reconciled message fingerprints per conversation for this session.
+  // A null fingerprint means reconciled from the server without an observed DOM fingerprint yet.
+  private admitted = new Map<string, Map<string, string | null>>();
 
   private readonly reader: DesktopHistoryReader | typeof desktopHistoryApi;
   constructor(readonly userId: string, readonly origin: string, nativeReader = false) {
@@ -60,8 +63,30 @@ export class DesktopHistorySession {
   }
   visitGeneration = (id: string) => Math.max(this.cacheGeneration,this.lastRetiredVisit.get(id) ?? 0);
   private current() { return this.live && useAuthStore.getState().user?.id === this.userId; }
+  private pruneAdmitted(state: Directory | null) {
+    if (!state) {
+      this.admitted.clear();
+      return;
+    }
+    const retainedByConversation = new Map<string, Set<string>>();
+    for (const conv of state.conversations) {
+      if (!conv.suspended) retainedByConversation.set(conv.conversation_id, new Set(conv.message_ids));
+    }
+    for (const [conversationId, entries] of this.admitted) {
+      const retained = retainedByConversation.get(conversationId);
+      if (!retained) {
+        this.admitted.delete(conversationId);
+        continue;
+      }
+      for (const messageId of entries.keys()) {
+        if (!retained.has(messageId)) entries.delete(messageId);
+      }
+      if (!entries.size) this.admitted.delete(conversationId);
+    }
+  }
   private publish(state: Directory | null) {
     this.state = state;
+    this.pruneAdmitted(state);
     for (const listener of this.subscribers) listener();
   }
   private enqueue<T>(fn: () => Promise<T>) {
@@ -85,6 +110,7 @@ export class DesktopHistorySession {
   stop() {
     this.live = false;
     this.changes++;
+    this.admitted.clear();
     if (this.reader instanceof DesktopHistoryReader) this.reader.close();
     this.publish(null);
   }
@@ -112,16 +138,45 @@ export class DesktopHistorySession {
       if (!this.state) await this.refresh();
       const active = this.state?.generation;
       if (!active || (generation !== undefined && generation !== active)) return;
-      try { await desktopHistoryApi.write({...change,generation:active}); }
-      finally { await this.refresh(change.action === "touch"); }
+      let reply: DesktopReply<"readHistoryWrite"> | undefined;
+      let failed = false;
+      try {
+        reply = await desktopHistoryApi.write({...change,generation:active});
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        const current = this.state;
+        // Touch on the already most-recent conversation cannot alter the directory summary
+        // unless generation or allocated size changed (or near the 32 MB eviction boundary).
+        const skipRefresh =
+          !failed &&
+          reply !== undefined &&
+          change.action === "touch" &&
+          current !== null &&
+          reply.generation === active &&
+          reply.bytes === current.bytes &&
+          current.conversations[0]?.conversation_id === change.conversation_id &&
+          reply.bytes < 31_000_000;
+        if (!skipRefresh) {
+          await this.refresh(change.action === "touch" || change.action === "reconcile");
+        }
+      }
     }));
   }
 
   async invalidate(change: Extract<Change, {action:"forget" | "suspend"}> | {action:"clear" | "forget_origin"}) {
     const id = "conversation_id" in change ? change.conversation_id : "*";
     const mark = ++this.changes;
-    if (id === "*") this.cacheGeneration = mark;
-    else if (change.action === "forget" && !change.message_id && id === this.foreground) this.lastRetiredVisit.set(id,mark);
+    if (id === "*") {
+      this.cacheGeneration = mark;
+      this.admitted.clear();
+    } else if (change.action === "forget" && change.message_id) {
+      this.admitted.get(id)?.delete(change.message_id);
+    } else {
+      this.admitted.delete(id);
+      if (change.action === "forget" && !change.message_id && id === this.foreground) this.lastRetiredVisit.set(id,mark);
+    }
     if (id === "*" || this.visibleReader?.id === id) {
       this.visibleReader?.retire(change.action === "forget" ? change.message_id : undefined);
     }
@@ -159,18 +214,39 @@ export class DesktopHistorySession {
     return null;
   }
 
-  seen(id: string, title: string, ids: string[], visit: number) {
-    return pendingWrite(() => this.saveVisible(id,title,ids,visit));
+  seen(id: string, title: string, ids: string[], visit: number, fingerprints?: ReadonlyMap<string, string>) {
+    return pendingWrite(() => this.saveVisible(id,title,ids,visit,fingerprints));
   }
 
-  private async saveVisible(id: string, title: string, ids: string[], visit: number) {
+  private async saveVisible(id: string, title: string, ids: string[], visit: number, fingerprints?: ReadonlyMap<string, string>) {
     if (!this.current() || !this.state || this.incompatible || visit !== this.visitGeneration(id) ||
         !useAuthStore.getState().accessToken || this.hidden.has("*") || this.hidden.has(id)) return;
     const before = this.state;
     const mark = this.changes;
     const previous = before.conversations.find(c => c.conversation_id === id);
     if (previous?.suspended) return;
-    const result = await this.verify(id, ids);
+    const retained = previous && previous.title === title ? new Set(previous.message_ids) : null;
+    const known = this.admitted.get(id);
+    const pendingIds: string[] = [];
+    for (const msgId of ids) {
+      if (retained?.has(msgId) && known?.has(msgId)) {
+        const savedFp = known.get(msgId);
+        const currentFp = fingerprints?.get(msgId);
+        if (savedFp === null) {
+          if (currentFp !== undefined) known.set(msgId, currentFp);
+          continue;
+        }
+        if (currentFp === undefined || currentFp === savedFp) continue;
+      }
+      pendingIds.push(msgId);
+    }
+    if (!pendingIds.length) {
+      if (before.conversations[0]?.conversation_id !== id) {
+        await this.touch(id, ids);
+      }
+      return;
+    }
+    const result = await this.verify(id, pendingIds);
     if (!this.current()) return;
     // Invalidation can rotate the whole directory for another chat. Discard the response,
     // but let recovery recheck entries the viewport has not retired.
@@ -184,14 +260,31 @@ export class DesktopHistorySession {
       return "retry" as const;
     }
     if (!result || this.state?.generation !== before.generation) return;
-    if (result.dissolved_at || (previous && (previous.revision !== result.execution_cleanup_revision ||
+    if (result.is_hidden || result.dissolved_at || (previous && (previous.revision !== result.execution_cleanup_revision ||
         (previous.role === "member" && result.access !== "member")))) {
       await this.invalidate({action:"forget",conversation_id:id});
       return;
     }
     const messages = result.items.flatMap(item => item.message ? [item.message] : []);
-    if (messages.length) await this.write({action:"read",conversation_id:id,title,role:result.access,
-      revision:result.execution_cleanup_revision,messages}, before.generation);
+    if (messages.length) {
+      await this.write({action:"read",conversation_id:id,title,role:result.access,
+        revision:result.execution_cleanup_revision,messages}, before.generation);
+      if (this.current() && mark === this.changes) {
+        const updated = this.state?.conversations.find(c => c.conversation_id === id && !c.suspended);
+        const retainedAfter = updated ? new Set(updated.message_ids) : null;
+        if (retainedAfter?.size) {
+          let map = this.admitted.get(id);
+          if (!map) {
+            map = new Map();
+            this.admitted.set(id, map);
+          }
+          for (const msg of messages) {
+            if (retainedAfter.has(msg.id)) map.set(msg.id, fingerprints?.get(msg.id) ?? "");
+          }
+          if (!map.size) this.admitted.delete(id);
+        }
+      }
+    }
   }
 
   private async reconcile(id: string) {
@@ -201,13 +294,28 @@ export class DesktopHistorySession {
     const mark = this.changes;
     const result = await this.verify(id,item.message_ids);
     if (!result || !this.current() || this.changes !== mark || this.state?.generation !== directory.generation) return;
-    if (result.dissolved_at || item.revision !== result.execution_cleanup_revision || (item.role === "member" && result.access !== "member")) {
+    if (result.is_hidden || result.dissolved_at || item.revision !== result.execution_cleanup_revision || (item.role === "member" && result.access !== "member")) {
       await this.invalidate({action:"forget",conversation_id:id});
       return;
     }
     await this.write({action:"reconcile",conversation_id:id,role:result.access,revision:result.execution_cleanup_revision,
       dissolved:Boolean(result.dissolved_at),queried_ids:item.message_ids,
       messages:result.items.flatMap(row => row.message ? [row.message] : [])}, directory.generation);
+    if (this.current() && mark === this.changes) {
+      let map = this.admitted.get(id);
+      if (!map) {
+        map = new Map();
+        this.admitted.set(id, map);
+      }
+      for (const row of result.items) {
+        if (row.message) {
+          if (!map.has(row.message.id)) map.set(row.message.id, null);
+        } else {
+          map.delete(row.id);
+        }
+      }
+      if (!map.size) this.admitted.delete(id);
+    }
   }
 
   recover() {
@@ -233,7 +341,11 @@ export class DesktopHistorySession {
     if (typeof id !== "string") return;
     if (event.eventType === "message.discarded" && typeof event.payload.message_id === "string") {
       await this.invalidate({action:"forget",conversation_id:id,message_id:event.payload.message_id});
-    } else if (event.eventType === "conversation.deleted" || event.eventType === "conversation.execution_cleanup") {
+    } else if (
+      event.eventType === "conversation.hidden" ||
+      event.eventType === "conversation.deleted" ||
+      event.eventType === "conversation.execution_cleanup"
+    ) {
       await this.invalidate({action:"forget",conversation_id:id});
     } else if (event.eventType === "conversation.membership_changed") {
       await this.invalidate({action:"suspend",conversation_id:id});

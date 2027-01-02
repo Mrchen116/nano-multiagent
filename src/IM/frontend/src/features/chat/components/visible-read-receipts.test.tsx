@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../i18n";
 import { testAuthUser } from "../../../test/auth-user";
@@ -334,5 +334,26 @@ describe("Web/Desktop visible read receipts and read boundary", () => {
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(screen.getByText("Bob")).toBeVisible();
     expect(screen.queryByText("Removed")).not.toBeInTheDocument();
+  });
+
+  it("MessageReceipt constrains long member names without horizontal overflow", async () => {
+    const receipts = [
+      {
+        recipient_id: "u-long",
+        display_name: "A very long member display name that must be truncated",
+        status: "read" as const,
+      },
+      { recipient_id: "u-bob", display_name: "Bob", status: "sent" as const },
+    ];
+    render(<MessageReceipt receipts={receipts} />);
+    fireEvent.click(screen.getByRole("button"));
+    const panel = await screen.findByRole("dialog");
+    // The card is capped at 240px wide; it must never grow a horizontal scrollbar.
+    expect(panel).toHaveClass("overflow-x-hidden", "overflow-y-auto");
+    const list = panel.querySelector(".grid-cols-1");
+    expect(list).not.toBeNull();
+    expect(list).toHaveClass("grid", "grid-cols-1");
+    expect(within(panel).getByText(receipts[0]!.display_name)).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(within(panel).getByText("Bob")).toBeInTheDocument();
   });
 });

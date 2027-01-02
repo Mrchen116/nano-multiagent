@@ -270,6 +270,12 @@ export function apply(ctx) {
       expect(afterTurn1.workerSystemTurn1).toContain('bound owner 1:1 DM thread');
       expect(afterTurn1.workerSystemTurn1).not.toContain('Only the bound root PA queries product conversations, delivers public replies');
       expect(afterTurn1.workerSystemTurn1).toContain('Single visible identity:');
+      expect(afterTurn1.workerSystemTurn1).toContain('leave requested files in that workspace');
+      expect(afterTurn1.workerSystemTurn1).toContain('use wait_agent to receive completion or new input');
+      expect(afterTurn1.workerSystemTurn1).toContain('only the user can advance');
+      expect(afterTurn1.workerSystemTurn1).toContain('Before starting or delegating substantial work');
+      expect(afterTurn1.workerSystemTurn1).toContain('Only acknowledge it here if authorized, not silent and not already acknowledged');
+      expect(afterTurn1.workerSystemTurn1).not.toContain('and briefly acknowledge in first person via thread_reply');
       expect(afterTurn1.workerSystemTurn1).not.toContain('that the main assistant will handle it');
       // Routine worker turn completion did NOT wake root again (only turn 1 dispatch + turn 2 post-tool ack).
       expect(afterTurn1.rootTurns).toBeLessThanOrEqual(2);

@@ -1,9 +1,6 @@
-import { localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { useMentionDirectory } from "./mention-directory";
-import { memo } from "react";
-import { Pin, Volume2, VolumeX } from "lucide-react";
-import { useOptionalArtifactWorkspace, type ConversationAudioSummary } from "../artifacts/artifact-context";
-import { conversationPreview, formatConversationDate } from "./conversation-preview";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
+import { conversationPreview } from "./conversation-preview";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
 
@@ -12,15 +9,14 @@ import { classifyConversationKind, type Conversation, type ConversationKind } fr
 import type { Contact } from "../contacts-api";
 import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
 import { resolveContactStatus, type AgentDisplayStatus } from "../agent-presence";
-import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
-import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
 import { NewConversationMenu } from "./new-conversation-menu";
 import {
   getDistillConversationUnavailableKey,
   isDistillConversationEligible,
 } from "./distill-selection";
-import { hasSidebarContextActions, SidebarRowContextMenu } from "./sidebar-context-menu";
+import { hasSidebarContextActions, SidebarRowContextMenu, useSidebarRowLongPress } from "./sidebar-context-menu";
+import { ChatRowSummary, formatSearchDate, highlightMatch, SidebarRowContents } from "./sidebar-row-summary";
 import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
 
 interface SidebarAgent {
@@ -84,96 +80,10 @@ export interface ConversationSidebarProps {
   onTogglePin?(conversation: Conversation): void;
   onToggleMute?(conversation: Conversation): void;
   onMarkRead?(conversation: Conversation): void;
+  onHide?(conversation: Conversation): void;
+  hideDisabled?: boolean;
 }
 
-
-function formatSearchDate(iso: string): string {
-  const date = new Date(iso);
-  if (!Number.isNaN(date.getTime()) && date.getFullYear() !== new Date().getFullYear())
-    return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-  return formatConversationDate(iso);
-}
-
-function highlightMatch(text: string, query: string): ReactNode {
-  const index = text.toLowerCase().indexOf(query.trim().toLowerCase());
-  if (!query.trim() || index < 0) return text;
-  return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.trim().length)}</mark>{text.slice(index + query.trim().length)}</>;
-}
-
-function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, previewLeading, preview, badge }: {
-  avatar: ReactNode;
-  avatarTestId?: string;
-  title: ReactNode;
-  titleSuffix?: ReactNode;
-  detail: ReactNode;
-  previewLeading?: ReactNode;
-  preview: ReactNode;
-  badge?: ReactNode;
-}) {
-  return <>
-    <span data-testid={avatarTestId} className="chat-sidebar-row-avatar">{avatar}</span>
-    <span className="chat-sidebar-row-body">
-      <span className="chat-sidebar-row-title-line">
-        <span className="chat-sidebar-row-title">{title}</span>
-        {titleSuffix}
-        {detail}
-      </span>
-      <span className="chat-sidebar-row-preview-line">
-        {previewLeading}
-        <span className="chat-sidebar-row-preview">{preview}</span>
-        {badge}
-      </span>
-    </span>
-  </>;
-}
-
-// Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
-const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, agentDisabled = false, preview, draftPreview, query, reason, hasFailedSend, sidebarAudio}: {
-  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; agentDisabled?:boolean; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean; sidebarAudio?: ConversationAudioSummary;
-}) {
-  const {t, i18n} = useTranslation();
-  const zh = i18n.language.startsWith("zh");
-  const date = formatConversationDate(chat.last_message_at);
-  return <SidebarRowContents
-    avatar={<ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} status={agentStatus} groupLabel={t("chat.list.filters.group")} />}
-    avatarTestId={`conv-avatar-${chat.id}`}
-    title={query ? highlightMatch(chat.title,query) : chat.title}
-    titleSuffix={
-      <>
-        {agentDisabled && <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>}
-        {chat.is_pinned && <Pin size={12} className="chat-sidebar-pin-icon" aria-hidden="true" data-testid={`conv-pin-${chat.id}`} />}
-        {sidebarAudio && (sidebarAudio.playingCount > 0 || sidebarAudio.mutedCount > 0) && (
-          <span
-            className={`chat-sidebar-audio-badge${sidebarAudio.playingCount > 0 ? " is-playing" : " is-muted"}`}
-            data-testid={`conv-audio-${chat.id}`}
-            title={
-              sidebarAudio.playingCount > 0
-                ? zh
-                  ? "该会话侧边栏网页正在播放声音"
-                  : "Sidebar page playing audio in this chat"
-                : zh
-                  ? "该会话侧边栏网页已静音"
-                  : "Sidebar page muted in this chat"
-            }
-          >
-            {sidebarAudio.playingCount > 0 ? <Volume2 size={12} /> : <VolumeX size={12} />}
-          </span>
-        )}
-        <ConversationMutedIcon muted={chat.is_muted} />
-      </>
-    }
-    detail={reason ? <span className="chat-sidebar-run-state">{reason}</span>
-      : date && <span className="chat-sidebar-row-time">{date}</span>}
-    previewLeading={hasFailedSend ? <FailedSendRowIndicator /> : undefined}
-    preview={draftPreview && !query ? (
-      <>
-        <span className="chat-sidebar-draft-tag">{zh ? "[草稿]" : "[Draft]"}</span>{" "}
-        {localizeInlineEmojiPreview(draftPreview, zh ? "zh" : "en")}
-      </>
-    ) : query ? highlightMatch(preview,query) : preview}
-    badge={<ConversationUnreadBadge conversation={chat} />}
-  />;
-});
 
 export const GLOBAL_CHAT_SEARCH_EVENT = "crewden:global-search";
 
@@ -215,6 +125,8 @@ export function ConversationSidebar({
   onTogglePin,
   onToggleMute,
   onMarkRead,
+  onHide,
+  hideDisabled = false,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
   const artifactWorkspace = useOptionalArtifactWorkspace();
@@ -250,6 +162,28 @@ export function ConversationSidebar({
   };
   const workspaceLayout = useOptionalWorkspaceLayout();
   const [contextMenu, setContextMenu] = useState<{ conversationId: string; x: number; y: number } | null>(null);
+  const openRowMenu = useCallback(
+    (c: Conversation, point: { x: number; y: number }): boolean => {
+      if (
+        !hasSidebarContextActions(c, {
+          allowPin: c.id !== personalConversationId,
+          allowHide: c.id !== personalConversationId && !c.is_hidden,
+          hasPin: Boolean(onTogglePin),
+          hasMute: Boolean(onToggleMute),
+          hasMarkRead: Boolean(onMarkRead),
+          hasDistill: Boolean(onEnterDistillMode),
+          hasHide: Boolean(onHide),
+        })
+      ) {
+        setContextMenu(null);
+        return false;
+      }
+      setContextMenu({ conversationId: c.id, x: point.x, y: point.y });
+      return true;
+    },
+    [personalConversationId, onTogglePin, onToggleMute, onMarkRead, onEnterDistillMode, onHide],
+  );
+  const longPress = useSidebarRowLongPress(openRowMenu);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
 
   useEffect(() => {
@@ -605,10 +539,13 @@ export function ConversationSidebar({
             conversation={targetConversation}
             anchor={{ x: contextMenu.x, y: contextMenu.y }}
             allowPin={targetConversation.id !== personalConversationId}
+            allowHide={targetConversation.id !== personalConversationId && !targetConversation.is_hidden}
+            hideDisabled={hideDisabled}
             onTogglePin={onTogglePin}
             onToggleMute={onToggleMute}
             onMarkRead={onMarkRead}
             onEnterDistillMode={onEnterDistillMode}
+            onHide={onHide}
             onClose={() => setContextMenu(null)}
           />
         );
@@ -695,23 +632,15 @@ export function ConversationSidebar({
                     className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}${keyboardActive ? " chat-sidebar-row--keyboard-active" : ""}`}
                     data-search-item-key={itemKey}
                     aria-selected={keyboardActive ? "true" : undefined}
-                    onClick={() => onSelect(c.id)}
+                    onClick={() => { if (!longPress.consumeSuppressedClick(c.id)) onSelect(c.id); }}
+                    onTouchStart={(e) => longPress.onTouchStart(c, e)}
+                    onTouchMove={longPress.onTouchMove}
+                    onTouchEnd={longPress.onTouchEnd}
+                    onTouchCancel={longPress.onTouchCancel}
                     onContextMenu={(event) => {
-                      if (
-                        !hasSidebarContextActions(c, {
-                          allowPin: c.id !== personalConversationId,
-                          hasPin: Boolean(onTogglePin),
-                          hasMute: Boolean(onToggleMute),
-                          hasMarkRead: Boolean(onMarkRead),
-                          hasDistill: Boolean(onEnterDistillMode),
-                        })
-                      ) {
-                        setContextMenu(null);
-                        return;
-                      }
+                      if (!openRowMenu(c, { x: event.clientX, y: event.clientY })) return;
                       event.preventDefault();
                       event.stopPropagation();
-                      setContextMenu({ conversationId: c.id, x: event.clientX, y: event.clientY });
                     }}
                     aria-current={active ? "true" : undefined}
                   >

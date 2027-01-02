@@ -38,10 +38,10 @@ Mini 复用固定 detached `prod-main` 并安装锁定依赖。Air 的一次性�
 
 ## 备份轮转
 
-各机独立保留 `~/.nanoassistant/deploy-backups/` 中最近 **3 次部署备份**，另加必要的迁移前快照。已授权的正式部署包含验收后的例行轮转；失败或尚未完成的部署先保留恢复现场，不因凑满 3 份而删除回退点。此规则不扩展到其他备份根、生产数据库、会话历史或 exports。
+各机独立保留 `~/.nanoassistant/deploy-backups/` 中最近 **2 次部署备份**，另加必要的迁移前快照。已授权的正式部署包含验收后的例行轮转；失败或尚未完成的部署先保留恢复现场，不因凑满 2 份而删除回退点。此规则不扩展到其他备份根、生产数据库、会话历史或 exports。
 
 1. 按部署记录中的时间、目标 SHA 和备份清单确定顺序，不只按目录名或可变的 mtime 排序。同一次部署的演练、重试副本不重复占名额。新备份尚未完成、部署未通过验收时，不淘汰已有备份。
-2. 对需要恢复迁移前数据、身份或配置语义的快照单独保留，并在该快照的 `retention.json` 中记录迁移/unit、证据位置、保留原因和解除条件；不计入 3 次普通部署额度。后续版本的迁移后快照不能替代迁移前状态。每次轮转复核其必要性，确认迁移已无需回退或已有等价迁移前快照后才解除；不因文件名含 migration 就永久保留。
+2. 对需要恢复迁移前数据、身份或配置语义的快照单独保留，并在该快照的 `retention.json` 中记录迁移/unit、证据位置、保留原因和解除条件；不计入 2 次普通部署额度。后续版本的迁移后快照不能替代迁移前状态。每次轮转复核其必要性，确认迁移已无需回退或已有等价迁移前快照后才解除；不因文件名含 migration 就永久保留。
 3. 删除前核实保留集的数据库完整性、关键配置/密钥及附件是否齐全，确认旧目录不是 symlink、无运行进程或恢复操作引用，也没有尚未归档的独有迁移证据或用户工作。记录不清的目录暂留并说明原因，不猜测删除。
 4. 在备份根之外的受限轮转记录中保存保留/删除的精确路径、版本、保留理由、验证结果和占用；必要的轻量部署/迁移记录继续留存，不为清理再复制整份旧备份。按已核对清单逐目录删除，不用按日期批量通配删除。
 5. 清理后核对实际保留目录、释放空间和服务状态，将结果纳入部署交付。保留的迁移快照和本次暂留项须明确列出。
@@ -50,7 +50,9 @@ Mini 复用固定 detached `prod-main` 并安装锁定依赖。Air 的一次性�
 
 需要更新公网 IM 或 Tunnel 运行服务时，在停服务前用 Mini 的 `~/.nanoassistant/runtime/tunnel-venv/bin/python ~/.nanoassistant/bin/prod-tunnel.py --ready` 检查已安装的路径。目标版本包含待更新 supervisor 时，先用 `git show <目标SHA>:scripts/prod_tunnel.py` 提取到本机临时文件，再用同一独立 Python 执行该临时文件的 `--ready`；这一步不切 live checkout，检查完成后移除临时文件。常规部署须两项均通过后才允许停止服务和切换版本。旧版仅识别有线、隧道已停时见[仅修复守护脚本](#tunnel-ipv6-路径与-supervisor)；目标版本未跟踪该脚本时保留已安装版本，不用未提交文件覆盖。脚本核对显式传输协议、IPv6、受管 metrics 地址和 Mini 的有线或 Wi-Fi 网卡路由；失败先恢复出口，不继续部署。当前路径与依赖以生产舰队的「源站与隧道」为准。
 
-以下为 Mini 版本更新顺序，由 Air SSH 发起。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点；准备阶段只 fetch，不切开发主仓。更新时先停 Gateway 与 IM，再切生产 checkout 并构建，不能在 live checkout 上边运行边覆盖产物。Tunnel 已有独立 Python，普通代码更新无需重启它。
+以下为 Mini 版本更新顺序，由 Air SSH 发起。首次升级到 DSH 0.4.0-rc.2 时，先按[Node 运行时升级](#node-运行时升级)完成准备，将启动路径和自启定义的切换纳入同一次停机窗口。
+
+下面的常规流程仅适用于受管服务已使用目标 Node 的环境。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点。准备阶段只 fetch，不切开发主仓。更新时先停 Gateway 与 IM，再切生产 checkout 并构建，不能在 live checkout 上边运行边覆盖产物。Tunnel 已有独立 Python，普通代码更新无需重启它。
 
 ```bash
 ssh mini 'git -C ~/Repos/nano-multiagent fetch origin'
@@ -58,7 +60,10 @@ ssh mini 'git -C ~/Repos/nano-multiagent fetch origin'
 set -e
 : "${target:?set the reviewed deployment SHA}"
 prod_worktree="$HOME/.nanoassistant/prod-main/nano-multiagent"
-export PATH="$HOME/.local/share/nano-runtime/node-v24.22.1-darwin-arm64/bin:$PATH"
+node_bin="$HOME/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/bin"
+export PATH="$node_bin:$PATH"
+test "$(node -p 'process.execPath')" = "$node_bin/node"
+test "$(node -v)" = v24.22.3
 test -z "$(git -C "$prod_worktree" status --porcelain)" || exit 1
 if git -C "$prod_worktree" symbolic-ref -q HEAD; then exit 1; fi
 cd "$prod_worktree"
@@ -188,7 +193,7 @@ python3 .agents/skills/prod-fleet-deploy/scripts/check-install-versions.py \
 4. 经官网认证读取 `/im/v1/me`、`/im/v1/nodes`：两生产节点均 online、心跳新鲜，owner 与 config 中真人 UUID 对齐。取人类有效会话用于这些 API，不使用机器凭据冒充用户；不打印 token，不在命令历史中拼接真实密码。
 5. Mini 核对源码 Gateway 的 LaunchAgent、live process 与 state；Air 核对 Desktop 登录项、激活版本、受管 Gateway 与 state，日志无持续认证/owner/重连错误。受影响代理和既有外部通道健康；本地 200 但官网/Tunnel 失败，不能报告部署成功。
 6. 保留数据、附件、签名密钥、设备身份、成员准入；发现漂移先核实，普通更新不隐含迁移授权。验证完成后再清理旧生产 worktree。
-7. 完成本节验收后执行[备份轮转](#备份轮转)，记录保留的 3 次部署、迁移前快照及清理结果。
+7. 完成本节验收后执行[备份轮转](#备份轮转)，记录保留的 2 次部署、迁移前快照及清理结果。
 
 无凭据公网检查示例（在 Mini，显式使用业务代理；只读且不跟随重定向）：
 

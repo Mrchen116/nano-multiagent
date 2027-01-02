@@ -1,3 +1,4 @@
+import {crewdenInput} from './pa-operation.js';
 import {z} from 'zod';
 import {paPrincipal} from './pa-principal.js';
 import {isRasterImageMime} from './chat.js';
@@ -38,6 +39,8 @@ const inboxReplies = {
 // Relay-owned tool results retain their product fields for the model. Native code that reads a
 // result consumes the fields declared for that call (e.g. clipboard claims and image admission).
 export const productCalls = {
+  read_handoff:rpc(z.strictObject({target:id.optional(),ref:id.optional(),cursor:id.optional()})
+    .refine(args=>Object.keys(args).length<=1),dataObject),
   inbox:rpc(z.discriminatedUnion('action',[z.object({action:z.literal('check')}),
     z.object({action:z.literal('read'),target:id,...page})]),dataObject),
   conversations:rpc(z.object({action:z.enum(['list','info','create','join']),scope:text.optional(),target:text.optional(),
@@ -65,6 +68,7 @@ export const productCalls = {
   'schedule.guard':rpc(z.object({id}),z.object({allowed:bool,code:text.optional(),graph_id:id.optional(),node_id:id.optional(),message:text.optional()})),
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
+  crewden:rpc(crewdenInput.extend({wait_for_decision:z.boolean().optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),
   agent_management:rpc(z.object({
     action:z.enum(['list','get','update','get_role','update_role','set_enabled','reconnect']),

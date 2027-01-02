@@ -5,14 +5,19 @@
 //! and platform delegates) are encapsulated behind this module.
 
 pub(crate) mod downloads;
+mod geometry;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_bounds;
 #[cfg(target_os = "windows")]
+mod profile_cleanup;
+#[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
 pub use downloads::{unique_downloads_destination, unique_path_in_dir, DownloadCancelOutcome};
+pub use geometry::{is_oauth_popup_request, pick_lru_eviction_candidate, LogicalBounds};
+use geometry::resolve_child_bounds_on_main_thread;
 
 use crate::config::{append_host_log, DesktopPaths};
 use crate::local_node::open_external_scheme_url;
@@ -29,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 use uuid::Uuid;
 
@@ -37,59 +42,6 @@ pub const MAX_LIVE_BROWSER_WEBVIEWS: usize = 6;
 pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(120);
 pub const SIDEBAR_WEBVIEW_PREFIX: &str = "sidebar-web-";
 pub const SIDEBAR_POPUP_PREFIX: &str = "sidebar-popup-";
-
-#[derive(Debug, Clone, Copy)]
-pub struct LogicalBounds {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl LogicalBounds {
-    pub fn clamped(self) -> Self {
-        Self {
-            x: self.x.max(0.0),
-            y: self.y.max(0.0),
-            width: self.width.max(1.0),
-            height: self.height.max(1.0),
-        }
-    }
-
-    /// Shift DOM-relative `y` downward by a non-negative finite top content inset (macOS titlebar).
-    pub fn with_top_inset(self, top_inset: f64) -> Self {
-        let clamped = self.clamped();
-        let offset = if top_inset.is_finite() && top_inset > 0.0 {
-            top_inset
-        } else {
-            0.0
-        };
-        Self {
-            y: clamped.y + offset,
-            ..clamped
-        }
-    }
-
-    pub fn to_tauri_rect(self) -> Rect {
-        let c = self.clamped();
-        Rect {
-            position: LogicalPosition::new(c.x, c.y).into(),
-            size: LogicalSize::new(c.width, c.height).into(),
-        }
-    }
-}
-
-fn resolve_child_bounds_on_main_thread(app: &AppHandle, bounds: LogicalBounds) -> LogicalBounds {
-    #[cfg(target_os = "macos")]
-    {
-        macos_bounds::resolve_native_bounds(app, bounds)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        bounds.clamped()
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct LiveBrowserTab {
@@ -101,6 +53,10 @@ pub struct LiveBrowserTab {
     pub url: String,
     pub title: String,
     pub favicon_url: Option<String>,
+    /// Immutable generation token minted once when this live tab entry is inserted.
+    /// Used exclusively to pair native WebView creation / rollback without colliding with LRU bumps.
+    pub creation_gen: u64,
+    /// Monotonic LRU access counter updated on activation and `show` for eviction ordering.
     pub last_used_seq: u64,
     pub visible: bool,
     pub is_playing_audio: bool,
@@ -111,6 +67,7 @@ pub struct LiveBrowserTab {
     pub last_http_status: Option<u16>,
     pub last_nav_failed: bool,
     pub visibility_gen: u64,
+    pub last_bounds: Option<LogicalBounds>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,56 +108,6 @@ pub struct SidebarBrowserManager {
     pub(super) inner: Mutex<BrowserManagerInner>,
     seq: AtomicU64,
     store: Arc<Mutex<SidebarStore>>,
-}
-
-/// Classify whether a `window.open` / `target="_blank"` request should open in a controlled isolated OAuth popup
-/// rather than a new sidebar tab.
-pub fn is_oauth_popup_request(url: &Url, has_explicit_size: bool) -> bool {
-    if has_explicit_size {
-        return true;
-    }
-    let raw = url.as_str();
-    if raw.eq_ignore_ascii_case("about:blank") {
-        return true;
-    }
-    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let path = url.path().to_ascii_lowercase();
-    if matches!(
-        host.as_str(),
-        "accounts.google.com"
-            | "login.microsoftonline.com"
-            | "appleid.apple.com"
-            | "passport.feishu.cn"
-            | "passport.larksuite.com"
-            | "open.feishu.cn"
-            | "open.larksuite.com"
-    ) {
-        return true;
-    }
-    if host == "github.com" && path.starts_with("/login/oauth") {
-        return true;
-    }
-    path.contains("/oauth") || path.contains("/authorize") || path.contains("/login/oauth")
-}
-
-/// Select least-recently-used tab to evict when live count exceeds `MAX_LIVE_BROWSER_WEBVIEWS`.
-/// Prefers non-audible tabs before audible tabs, never evicting `protect_tab_id`.
-pub fn pick_lru_eviction_candidate(
-    tabs: &HashMap<String, LiveBrowserTab>,
-    protect_tab_id: &str,
-) -> Option<String> {
-    let non_audible = tabs
-        .values()
-        .filter(|t| t.tab_id != protect_tab_id && !t.is_playing_audio)
-        .min_by_key(|t| t.last_used_seq)
-        .map(|t| t.tab_id.clone());
-    if non_audible.is_some() {
-        return non_audible;
-    }
-    tabs.values()
-        .filter(|t| t.tab_id != protect_tab_id)
-        .min_by_key(|t| t.last_used_seq)
-        .map(|t| t.tab_id.clone())
 }
 
 impl SidebarBrowserManager {
@@ -445,25 +352,25 @@ impl SidebarBrowserManager {
         self.emit_event(event_payload);
     }
 
-    fn rollback_pending_tab(&self, tab_id: &str, expected_seq: u64) {
+    fn rollback_pending_tab(&self, tab_id: &str, expected_creation_gen: u64) {
         let mut guard = self.inner.lock().unwrap();
-        let matches_seq = guard
+        let matches_gen = guard
             .live_tabs
             .get(tab_id)
-            .is_some_and(|t| t.last_used_seq == expected_seq);
-        if matches_seq {
+            .is_some_and(|t| t.creation_gen == expected_creation_gen);
+        if matches_gen {
             guard.live_tabs.remove(tab_id);
             guard.snapshots.remove(tab_id);
         }
     }
 
-    fn is_tab_live_with_seq(&self, tab_id: &str, expected_seq: u64) -> bool {
+    fn is_tab_live_with_creation_gen(&self, tab_id: &str, expected_creation_gen: u64) -> bool {
         self.inner
             .lock()
             .unwrap()
             .live_tabs
             .get(tab_id)
-            .is_some_and(|t| t.last_used_seq == expected_seq)
+            .is_some_and(|t| t.creation_gen == expected_creation_gen)
     }
 
     pub fn open_or_activate_tab(
@@ -474,6 +381,7 @@ impl SidebarBrowserManager {
         tab_id: &str,
         parsed_url: Url,
         bounds: LogicalBounds,
+        force_navigate: bool,
     ) -> Result<Vec<String>, String> {
         let now_seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let label = format!("{SIDEBAR_WEBVIEW_PREFIX}{tab_id}");
@@ -511,10 +419,21 @@ impl SidebarBrowserManager {
                 existing.last_used_seq = now_seq;
                 existing.visible = true;
                 existing.visibility_gen = existing.visibility_gen.wrapping_add(1);
-                let retry_nav = if existing.last_nav_failed {
+                existing.last_bounds = Some(bounds.clamped());
+                let target_url = parsed_url.to_string();
+                let should_navigate =
+                    existing.last_nav_failed || (force_navigate && existing.url != target_url);
+                let nav_target = if should_navigate {
                     existing.last_nav_failed = false;
                     existing.last_http_status = None;
-                    existing.url = parsed_url.to_string();
+                    if existing.url != target_url {
+                        existing.url = target_url;
+                        existing.title = parsed_url
+                            .host_str()
+                            .unwrap_or(parsed_url.as_str())
+                            .to_string();
+                        existing.favicon_url = None;
+                    }
                     Some(parsed_url.clone())
                 } else {
                     None
@@ -526,12 +445,12 @@ impl SidebarBrowserManager {
                     "url": existing.url,
                     "title": existing.title,
                     "favicon_url": existing.favicon_url,
-                    "is_loading": retry_nav.is_some(),
+                    "is_loading": nav_target.is_some(),
                     "can_go_back": existing.can_go_back,
                     "can_go_forward": existing.can_go_forward,
                     "http_status": existing.last_http_status,
                 });
-                (app, bootstrap_port, blocked_ports, Some((snap, retry_nav)), Vec::new())
+                (app, bootstrap_port, blocked_ports, Some((snap, nav_target)), Vec::new())
             } else {
                 let mut evicted_ids = Vec::new();
                 while guard.live_tabs.len() >= MAX_LIVE_BROWSER_WEBVIEWS {
@@ -576,6 +495,7 @@ impl SidebarBrowserManager {
                         url: parsed_url.to_string(),
                         title: host_title,
                         favicon_url: None,
+                        creation_gen: now_seq,
                         last_used_seq: now_seq,
                         visible: true,
                         is_playing_audio: false,
@@ -586,6 +506,7 @@ impl SidebarBrowserManager {
                         last_http_status: None,
                         last_nav_failed: false,
                         visibility_gen: 1,
+                        last_bounds: Some(bounds.clamped()),
                     },
                 );
                 (app, bootstrap_port, blocked_ports, None, evicted_ids)
@@ -600,20 +521,20 @@ impl SidebarBrowserManager {
             return Ok(evicted);
         };
 
-        if let Some((snap, retry_nav)) = existing_activation {
+        if let Some((snap, nav_target)) = existing_activation {
             let app_c = app.clone();
             let label_c = label.clone();
             let mgr_c = self.clone();
-            // Healthy live tabs preserve SPA pushState/hash, scroll, and forms; failed tabs
-            // explicitly re-navigate to `retry_nav` so clicking Retry actually reloads the URL.
+            // Healthy live tabs preserve SPA pushState/hash, scroll, and forms on passive reactivation;
+            // explicit user navigation (`force_navigate`) and failed-tab retries navigate to `nav_target`.
             let _ = app.run_on_main_thread(move || {
-                // Emit loading state before initiating navigation so a fast failure callback never precedes it.
-                mgr_c.emit_event(snap);
                 if let Some(wv) = app_c.get_webview(&label_c) {
+                    // Emit loading state before initiating navigation so a fast failure callback never precedes it.
+                    mgr_c.emit_event(snap);
                     let rect = resolve_child_bounds_on_main_thread(&app_c, bounds).to_tauri_rect();
                     let _ = wv.set_bounds(rect);
                     let _ = wv.show();
-                    if let Some(target) = retry_nav {
+                    if let Some(target) = nav_target {
                         let _ = wv.navigate(target);
                     }
                 }
@@ -621,6 +542,7 @@ impl SidebarBrowserManager {
             return Ok(evicted);
         }
 
+        let creation_gen = now_seq;
         let partition_uuid = if user_id.is_empty() {
             Uuid::new_v4()
         } else {
@@ -632,7 +554,7 @@ impl SidebarBrowserManager {
             {
                 Ok(id) => id,
                 Err(e) => {
-                    self.rollback_pending_tab(tab_id, now_seq);
+                    self.rollback_pending_tab(tab_id, creation_gen);
                     return Err(e);
                 }
             }
@@ -665,7 +587,10 @@ impl SidebarBrowserManager {
                 blocked_ports,
             );
             // If the caller timed out and rolled back `live_tabs`, close any late-arriving view.
-            if result.is_ok() && !manager.is_tab_live_with_seq(&tab_id_owned, now_seq) {
+            // Compare immutable `creation_gen` (not LRU `last_used_seq`) so concurrent `show` or
+            // reactivation during creation never closes the live WebView.
+            if result.is_ok() && !manager.is_tab_live_with_creation_gen(&tab_id_owned, creation_gen)
+            {
                 if let Some(wv) = app_for_main.get_webview(&label) {
                     let _ = wv.close();
                 }
@@ -675,36 +600,69 @@ impl SidebarBrowserManager {
             let _ = tx.send(result);
         });
         if let Err(err) = schedule_res {
-            self.rollback_pending_tab(tab_id, now_seq);
+            self.rollback_pending_tab(tab_id, creation_gen);
             return Err(format!("无法在主线程创建侧栏浏览器: {err}"));
         }
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(evicted),
             Ok(Err(e)) => {
-                self.rollback_pending_tab(tab_id, now_seq);
+                self.rollback_pending_tab(tab_id, creation_gen);
                 Err(e)
             }
             Err(_) => {
-                self.rollback_pending_tab(tab_id, now_seq);
+                self.rollback_pending_tab(tab_id, creation_gen);
                 Err("创建侧栏浏览器视图超时".into())
             }
         }
     }
 
     pub fn set_bounds(&self, tab_id: &str, bounds: LogicalBounds) {
+        let clamped = bounds.clamped();
         let (app, label) = {
-            let guard = self.inner.lock().unwrap();
-            let Some(tab) = guard.live_tabs.get(tab_id) else {
-                return;
+            let mut guard = self.inner.lock().unwrap();
+            let label = {
+                let Some(tab) = guard.live_tabs.get_mut(tab_id) else {
+                    return;
+                };
+                tab.last_bounds = Some(clamped);
+                tab.label.clone()
             };
-            (guard.app.clone(), tab.label.clone())
+            (guard.app.clone(), label)
         };
         let Some(app) = app else { return; };
         let app_c = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(wv) = app_c.get_webview(&label) {
-                let rect = resolve_child_bounds_on_main_thread(&app_c, bounds).to_tauri_rect();
+                let rect = resolve_child_bounds_on_main_thread(&app_c, clamped).to_tauri_rect();
                 let _ = wv.set_bounds(rect);
+            }
+        });
+    }
+
+    /// Re-apply the active visible sidebar tab bounds using `scale_factor` after a Windows
+    /// mixed-DPI multi-monitor move (`WindowEvent::ScaleFactorChanged`).
+    #[cfg(target_os = "windows")]
+    pub fn resync_visible_bounds_for_scale_factor(&self, scale_factor: f64) {
+        let (app, targets) = {
+            let guard = self.inner.lock().unwrap();
+            let targets: Vec<(String, LogicalBounds)> = guard
+                .live_tabs
+                .values()
+                .filter(|t| t.visible)
+                .filter_map(|t| t.last_bounds.map(|b| (t.label.clone(), b)))
+                .collect();
+            (guard.app.clone(), targets)
+        };
+        let Some(app) = app else { return; };
+        if targets.is_empty() {
+            return;
+        }
+        let app_c = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for (label, bounds) in targets {
+                if let Some(wv) = app_c.get_webview(&label) {
+                    let _ = wv.set_bounds(bounds.to_physical_rect(scale_factor));
+                }
             }
         });
     }
@@ -1029,7 +987,7 @@ impl SidebarBrowserManager {
                 "is_muted": false,
             }));
         }
-        close_native_views(app, labels_to_close, popups_to_close, false);
+        close_native_views(app, labels_to_close, popups_to_close, false, None);
     }
 
     /// Tear down all live child webviews and OAuth popups (used on team switch & app quit).
@@ -1045,7 +1003,7 @@ impl SidebarBrowserManager {
             guard.sidebar_has_focus = false;
             (app, labels, popups)
         };
-        close_native_views(app.clone(), labels, popups, false);
+        close_native_views(app.clone(), labels, popups, false, None);
         #[cfg(target_os = "macos")]
         if let Some(app_handle) = app {
             macos::cleanup_all_tab_delegates(&app_handle);
@@ -1065,14 +1023,19 @@ impl SidebarBrowserManager {
             guard.sidebar_has_focus = false;
             (app, labels, popups)
         };
-        close_native_views(app.clone(), labels, popups, true);
+        #[cfg(target_os = "windows")]
+        let after_close = self.build_windows_profile_cleanup(retired_uuids.clone(), app.is_some());
+        #[cfg(not(target_os = "windows"))]
+        let after_close: Option<Box<dyn FnOnce() + Send + 'static>> = None;
+
+        close_native_views(app.clone(), labels, popups, true, after_close);
 
         #[cfg(target_os = "macos")]
         if let Some(app_handle) = app {
             macos::cleanup_all_tab_delegates(&app_handle);
             macos::remove_data_stores(&app_handle, retired_uuids);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = retired_uuids;
     }
 
@@ -1103,14 +1066,39 @@ impl SidebarBrowserManager {
             };
             (app, labels, popups)
         };
-        close_native_views(app.clone(), labels, popups, true);
+        #[cfg(target_os = "windows")]
+        let after_close = self.build_windows_profile_cleanup(retired_uuids.clone(), app.is_some());
+        #[cfg(not(target_os = "windows"))]
+        let after_close: Option<Box<dyn FnOnce() + Send + 'static>> = None;
+
+        close_native_views(app.clone(), labels, popups, true, after_close);
 
         #[cfg(target_os = "macos")]
         if let Some(app_handle) = app {
             macos::remove_data_stores(&app_handle, retired_uuids);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = retired_uuids;
+    }
+
+    #[cfg(target_os = "windows")]
+    fn build_windows_profile_cleanup(
+        &self,
+        retired_uuids: Vec<Uuid>,
+        run_in_background: bool,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        if retired_uuids.is_empty() {
+            return None;
+        }
+        // Persist immediately before closing views so any crash/exit leaves UUIDs queued for cold-start sweep.
+        self.store
+            .lock()
+            .unwrap()
+            .record_pending_cleanup_uuids(&retired_uuids);
+        let store = self.store.clone();
+        Some(Box::new(move || {
+            profile_cleanup::cleanup_retired_profiles(store, retired_uuids, run_in_background);
+        }))
     }
 
     pub fn track_popup(&self, label: String, conversation_id: String) {
@@ -1133,9 +1121,18 @@ fn close_native_views(
     webview_labels: Vec<String>,
     popup_labels: Vec<String>,
     clear_browsing_data: bool,
+    after_close: Option<Box<dyn FnOnce() + Send + 'static>>,
 ) {
-    let Some(app) = app else { return; };
+    let Some(app) = app else {
+        if let Some(cb) = after_close {
+            cb();
+        }
+        return;
+    };
     if webview_labels.is_empty() && popup_labels.is_empty() {
+        if let Some(cb) = after_close {
+            cb();
+        }
         return;
     }
     #[cfg(target_os = "macos")]
@@ -1166,6 +1163,9 @@ fn close_native_views(
                 }
                 let _ = win.close();
             }
+        }
+        if let Some(cb) = after_close {
+            cb();
         }
     });
 }
@@ -1391,3 +1391,5 @@ fn create_native_child_webview(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod nav_generation_tests;

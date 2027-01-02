@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import {expect, it} from 'vitest';
+import {expect, it, vi} from 'vitest';
 import type {ConfigurationResult} from '@nano/product-contracts';
 import {registerControlRoutes} from '../src/control-routes.js';
 import {registerPersonalAgentRoutes} from '../src/personal-agent.js';
@@ -166,25 +166,27 @@ it('defaults a created Agent to global mode and rejects new single_thread reques
   } finally { await app.close(); }
 });
 
-it('replays an unacknowledged edit with the original proof and expiry, outside the configuration fingerprint',async()=>{
+it('replays an unacknowledged edit with the original proof and expiry, outside the configuration fingerprint',async({onTestFinished})=>{
   const {app,ctx,db}=settings();
   db.prepare("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='a'").run();
+  const start=Date.now();
+  const clock=vi.spyOn(Date,'now').mockReturnValue(start);
+  onTestFinished(async()=>{clock.mockRestore();await app.close();});
   const attempts:Array<Record<string,any>>=[];
   ctx.gateway.request=(async (_node:string,command:string,payload:any)=>{
     if(command==='agent.config.operation.status')return {operation_id:payload.operation_id,status:'pending'};
     if(command!=='agent.config.apply')throw new Error(command);
     attempts.push(payload);
-    if(attempts.length===1)throw Object.assign(new Error('timeout'),{statusCode:504});
+    if(attempts.length===1){clock.mockReturnValue(start+1234);throw Object.assign(new Error('timeout'),{statusCode:504});}
     return {operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,status:'rejected',error_code:'runtime_verification_expired'};
   }) as typeof ctx.gateway.request;
   const proof={ticket:'one-shot',allow_unverified:true};
   const r=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Agent',profile_version:1,default_model:'candidate',runtime_verification:proof}});
   expect(r.statusCode).toBe(409);
   expect(attempts).toHaveLength(2);
-  expect(attempts[0]).toMatchObject({runtime_verification:proof,authorization_deadline:expect.any(Number)});
-  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[0]).toMatchObject({runtime_verification:proof,authorization_deadline:start+45_000,authorization_timeout_ms:45_000});
+  expect(attempts[1]).toEqual({...attempts[0],authorization_timeout_ms:45_000-1234});
   expect(attempts[1]!.agent).not.toHaveProperty('runtime_verification');
-  await app.close();
 });
 
 it.each(['agent_disabled','connection_failed','recovery_failed'])('preserves safe switch rejection %s and keeps the saved route', async code => {

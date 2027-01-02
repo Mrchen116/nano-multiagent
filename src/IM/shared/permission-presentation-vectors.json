@@ -1,0 +1,343 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "acp_write_file_pending_no_fabricated_reason",
+      "input": {
+        "tool_name": "write_file",
+        "action_kind": "edit",
+        "action_title": "Write brief.md",
+        "locations": ["/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md"],
+        "tool_input": {
+          "kind": "edit",
+          "input": {
+            "Path": "/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md"
+          }
+        },
+        "status": "pending"
+      },
+      "expected": {
+        "zh": {
+          "category": "write_file",
+          "title": "申请写入文件",
+          "target": "/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": null,
+          "statusLabel": "等待确认",
+          "statusTone": "pending",
+          "previewText": "[权限审批 · 等待确认] 申请写入文件：…/trial-event-extensions/brief.md"
+        },
+        "en": {
+          "category": "write_file",
+          "title": "Request to write file",
+          "target": "/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": null,
+          "statusLabel": "Awaiting confirmation",
+          "statusTone": "pending",
+          "previewText": "[Approval · Action needed] Request to write file: …/trial-event-extensions/brief.md"
+        }
+      }
+    },
+    {
+      "name": "acp_custom_harness_unknown_tool_uses_standard_kind_and_locations",
+      "input": {
+        "tool_name": "fs_patch_v2",
+        "action_kind": "delete",
+        "locations": ["/tmp/demo/obsolete.txt"],
+        "tool_input": {
+          "kind": "delete",
+          "locations": ["/tmp/demo/obsolete.txt"],
+          "input": {}
+        },
+        "status": "resolved",
+        "decision": "timed_out"
+      },
+      "expected": {
+        "zh": {
+          "category": "delete_file",
+          "title": "申请删除文件",
+          "target": "/tmp/demo/obsolete.txt",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "timed_out",
+          "statusLabel": "已超时 · 未执行",
+          "statusTone": "timed_out",
+          "previewText": "[权限审批 · 已超时] 申请删除文件：/tmp/demo/obsolete.txt（未执行）"
+        },
+        "en": {
+          "category": "delete_file",
+          "title": "Request to delete file",
+          "target": "/tmp/demo/obsolete.txt",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "timed_out",
+          "statusLabel": "Timed out · Not run",
+          "statusTone": "timed_out",
+          "previewText": "[Approval · Timed out] Request to delete file: /tmp/demo/obsolete.txt (not executed)"
+        }
+      }
+    },
+    {
+      "name": "legacy_persisted_antigravity_raw_json_timed_out",
+      "input": {
+        "tool_name": "write_file",
+        "question": "write_file {\"kind\":\"edit\",\"input\":{\"Path\":\"/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md\"}}",
+        "tool_input": {
+          "kind": "edit",
+          "input": {
+            "Path": "/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md"
+          }
+        },
+        "status": "resolved",
+        "decision": "timed_out"
+      },
+      "expected": {
+        "zh": {
+          "category": "write_file",
+          "title": "申请写入文件",
+          "target": "/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "timed_out",
+          "statusLabel": "已超时 · 未执行",
+          "statusTone": "timed_out",
+          "previewText": "[权限审批 · 已超时] 申请写入文件：…/trial-event-extensions/brief.md（未执行）"
+        },
+        "en": {
+          "category": "write_file",
+          "title": "Request to write file",
+          "target": "/Users/czj/.nanoassistant/design-council/trial-event-extensions/brief.md",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "timed_out",
+          "statusLabel": "Timed out · Not run",
+          "statusTone": "timed_out",
+          "previewText": "[Approval · Timed out] Request to write file: …/trial-event-extensions/brief.md (not executed)"
+        }
+      }
+    },
+    {
+      "name": "legacy_dsh_worker_json_question_denied_with_reason",
+      "input": {
+        "tool_name": "bash",
+        "question": "\"Build worker\" (codex, w-1) · bash\n{\"command\":\"git push origin main\"}\nWorker requested permission.",
+        "tool_input": {
+          "command": "git push origin main"
+        },
+        "status": "resolved",
+        "decision": "deny",
+        "decision_reason": "先别推送，等评审完"
+      },
+      "expected": {
+        "zh": {
+          "category": "execute_command",
+          "title": "申请执行命令",
+          "target": "git push origin main",
+          "contextReason": null,
+          "decisionReason": "先别推送，等评审完",
+          "terminalOutcome": "deny",
+          "statusLabel": "已拒绝 · 未执行",
+          "statusTone": "denied",
+          "previewText": "[权限审批 · 已拒绝] 申请执行命令：git push origin main（未执行）"
+        },
+        "en": {
+          "category": "execute_command",
+          "title": "Request to run command",
+          "target": "git push origin main",
+          "contextReason": null,
+          "decisionReason": "先别推送，等评审完",
+          "terminalOutcome": "deny",
+          "statusLabel": "Denied · Not run",
+          "statusTone": "denied",
+          "previewText": "[Approval · Denied] Request to run command: git push origin main (not executed)"
+        }
+      }
+    },
+    {
+      "name": "allow_once_terminal_command_with_description",
+      "input": {
+        "tool_name": "bash",
+        "tool_input": {
+          "description": "Install project dependencies",
+          "command": "pnpm install"
+        },
+        "request_reason": "Command modifies workspace lockfile",
+        "status": "resolved",
+        "decision": "allow_once"
+      },
+      "expected": {
+        "zh": {
+          "category": "execute_command",
+          "title": "申请执行命令",
+          "target": "Install project dependencies",
+          "contextReason": "Command modifies workspace lockfile",
+          "decisionReason": null,
+          "terminalOutcome": "allow_once",
+          "statusLabel": "已允许",
+          "statusTone": "allowed",
+          "previewText": "[权限审批 · 已允许] 申请执行命令：Install project dependencies"
+        },
+        "en": {
+          "category": "execute_command",
+          "title": "Request to run command",
+          "target": "Install project dependencies",
+          "contextReason": "Command modifies workspace lockfile",
+          "decisionReason": null,
+          "terminalOutcome": "allow_once",
+          "statusLabel": "Allowed",
+          "statusTone": "allowed",
+          "previewText": "[Approval · Allowed] Request to run command: Install project dependencies"
+        }
+      }
+    },
+    {
+      "name": "cancelled_computer_clipboard",
+      "input": {
+        "tool_name": "computer_use",
+        "tool_input": {
+          "surface": "desktop",
+          "action": "read_clipboard"
+        },
+        "status": "resolved",
+        "decision": "cancelled"
+      },
+      "expected": {
+        "zh": {
+          "category": "computer_use",
+          "title": "申请读取系统剪贴板",
+          "target": "desktop:read_clipboard",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "cancelled",
+          "statusLabel": "已取消 · 未执行",
+          "statusTone": "neutral",
+          "previewText": "[权限审批 · 已取消] 申请读取系统剪贴板：desktop:read_clipboard（未执行）"
+        },
+        "en": {
+          "category": "computer_use",
+          "title": "Request to read system clipboard",
+          "target": "desktop:read_clipboard",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "cancelled",
+          "statusLabel": "Cancelled · Not run",
+          "statusTone": "neutral",
+          "previewText": "[Approval · Cancelled] Request to read system clipboard: desktop:read_clipboard (not executed)"
+        }
+      }
+    },
+    {
+      "name": "unavailable_mcp_tool",
+      "input": {
+        "tool_name": "mcp__github__create_issue",
+        "tool_input": {
+          "target": "Mrchen116/nano-multiagent"
+        },
+        "status": "resolved",
+        "decision": "unavailable"
+      },
+      "expected": {
+        "zh": {
+          "category": "mcp_tool",
+          "title": "申请调用工具 github · create_issue",
+          "target": "Mrchen116/nano-multiagent",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "unavailable",
+          "statusLabel": "已失效 · 未执行",
+          "statusTone": "neutral",
+          "previewText": "[权限审批 · 已失效] 申请调用工具 github · create_issue：Mrchen116/nano-multiagent（未执行）"
+        },
+        "en": {
+          "category": "mcp_tool",
+          "title": "Request to call github · create_issue",
+          "target": "Mrchen116/nano-multiagent",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "unavailable",
+          "statusLabel": "Unavailable · Not run",
+          "statusTone": "neutral",
+          "previewText": "[Approval · Unavailable] Request to call github · create_issue: Mrchen116/nano-multiagent (not executed)"
+        }
+      }
+    },
+    {
+      "name": "allow_once_ignores_stale_decision_reason",
+      "input": {
+        "tool_name": "write_file",
+        "action_kind": "edit",
+        "locations": [
+          "/workspace/docs/plan.md"
+        ],
+        "status": "resolved",
+        "decision": "allow_once",
+        "decision_reason": "should be ignored on allow"
+      },
+      "expected": {
+        "zh": {
+          "category": "write_file",
+          "title": "申请写入文件",
+          "target": "/workspace/docs/plan.md",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "allow_once",
+          "statusLabel": "已允许",
+          "statusTone": "allowed",
+          "previewText": "[权限审批 · 已允许] 申请写入文件：/workspace/docs/plan.md"
+        },
+        "en": {
+          "category": "write_file",
+          "title": "Request to write file",
+          "target": "/workspace/docs/plan.md",
+          "contextReason": null,
+          "decisionReason": null,
+          "terminalOutcome": "allow_once",
+          "statusLabel": "Allowed",
+          "statusTone": "allowed",
+          "previewText": "[Approval · Allowed] Request to write file: /workspace/docs/plan.md"
+        }
+      }
+    },
+    {
+      "name": "submitted_deny_no_duplicate_context_reason",
+      "input": {
+        "tool_name": "run_command",
+        "action_kind": "execute",
+        "tool_input": {
+          "command": "rm -rf /tmp/old-logs"
+        },
+        "status": "submitted",
+        "decision": "deny",
+        "reason": "先保留旧日志",
+        "decision_reason": "先保留旧日志"
+      },
+      "expected": {
+        "zh": {
+          "category": "execute_command",
+          "title": "申请执行命令",
+          "target": "rm -rf /tmp/old-logs",
+          "contextReason": null,
+          "decisionReason": "先保留旧日志",
+          "terminalOutcome": null,
+          "statusLabel": "确认中",
+          "statusTone": "submitted",
+          "previewText": "[权限审批 · 确认中] 申请执行命令：rm -rf /tmp/old-logs"
+        },
+        "en": {
+          "category": "execute_command",
+          "title": "Request to run command",
+          "target": "rm -rf /tmp/old-logs",
+          "contextReason": null,
+          "decisionReason": "先保留旧日志",
+          "terminalOutcome": null,
+          "statusLabel": "Submitting",
+          "statusTone": "submitted",
+          "previewText": "[Approval · Confirming] Request to run command: rm -rf /tmp/old-logs"
+        }
+      }
+    }
+  ]
+}

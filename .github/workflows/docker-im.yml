@@ -135,11 +135,24 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
+      - name: Pin the preceding published Web assets for already open tabs
+        if: github.repository == 'Mrchen116/nano-multiagent'
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.body' |
+            grep -Eo 'ghcr.io/mrchen116/crewden-im@sha256:[0-9a-f]{64}' | sort -u)
+          [[ "$image" =~ ^ghcr.io/mrchen116/crewden-im@sha256:[0-9a-f]{64}$ ]]
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Crewden IM image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
+          build-args: PREVIOUS_IM_IMAGE=${{ steps.previous.outputs.image || 'prod-deps' }}
           platforms: ${{ (github.event_name == 'pull_request' || inputs.validation_only) && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           load: ${{ github.event_name == 'pull_request' || inputs.validation_only }}
           push: ${{ github.event_name != 'pull_request' && !inputs.validation_only }}
@@ -162,6 +175,9 @@ jobs:
           set -euo pipefail
 
           node --test tests/integration/release-im-image.test.mjs
+          if [[ "$GITHUB_REPOSITORY" == "Mrchen116/nano-multiagent" ]]; then
+            docker run --rm --entrypoint sh "$IMAGE" -ec 'test -n "$(find /app/previous-web/assets -name "*.js" -print -quit)" && test ! -e /app/previous-web/index.html'
+          fi
           test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = "$GITHUB_SHA"
           test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")" = "${IMAGE##*:}"
           PIN="ghcr.io/mrchen116/crewden-im@sha256:$(printf %064d 1)"
@@ -281,6 +297,27 @@ jobs:
           curl -fsS http://localhost:18012/setup | grep -q '<div id="root">'
           curl -fsS http://localhost:18012/trajectory/ | grep -qi '<!doctype html>\|<html'
           curl -fsS http://localhost:18012/im/v1/auth/config | grep -q '"setup_required":true'
+
+          # Old tabs load chunks by their original URLs after an IM upgrade.
+          if [[ "$GITHUB_REPOSITORY" == "Mrchen116/nano-multiagent" ]]; then
+            docker exec -i crewden-im node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { existsSync, readFileSync, readdirSync } from 'node:fs';
+          const previous = process.env.IM_PREVIOUS_FRONTEND_DIST_DIR + '/assets/';
+          const current = process.env.IM_FRONTEND_DIST_DIR + '/assets/';
+          const scripts = readdirSync(previous).filter(name => name.endsWith('.js'));
+          assert.ok(scripts.length > 0);
+          let fallback = 0;
+          for (const name of scripts) {
+            const response = await fetch('http://127.0.0.1:8011/assets/' + name);
+            assert.equal(response.status, 200, name);
+            assert.match(response.headers.get('content-type') ?? '', /javascript/, name);
+            assert.ok(readFileSync(previous + name).equals(Buffer.from(await response.arrayBuffer())), name);
+            if (!existsSync(current + name)) fallback++;
+          }
+          console.log('Previous release JS files verified:', scripts.length, 'served from fallback:', fallback);
+          JS
+          fi
 
           echo "5) Completing one-time browser /setup, verifying 409 lock and homepage unlock"
           SETUP_RES="$(curl -sS -w '\n%{http_code}' -c "$COOKIES" -X POST http://localhost:18012/im/v1/auth/setup \

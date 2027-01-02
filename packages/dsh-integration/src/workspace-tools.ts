@@ -88,6 +88,7 @@ class WorkspaceTree extends EntryTree {
 export class WorkspaceExtensions {
   packageManager?: ProfilePnpmInvocation;
   private readonly owners = new Map<string, Promise<WorkspaceOwner>>();
+  private readonly agentHomes = new Map<string, Set<string>>();
   private creating: Promise<unknown> = Promise.resolve();
   private readonly mounts = new Set<Pick<Mount, 'config' | 'canonicalAgentHome' | 'tools' | 'toolMetadata' | 'toolSchemas'>>();
   constructor(private readonly ctx: Context, private readonly changed: (agentId: string, catalogChanged: boolean) => void,
@@ -104,6 +105,11 @@ export class WorkspaceExtensions {
     }
     return pending;
   }
+  private async activeOwner(agentHome: string, workspace: string): Promise<WorkspaceOwner> {
+    let owner = await this.owner(agentHome, workspace);
+    while (owner.closed) owner = await this.owner(agentHome, workspace);
+    return owner;
+  }
   /** Mount only the trusted configured Agent Home profile, never a model-supplied scope.
    *
    * Args:
@@ -119,17 +125,20 @@ export class WorkspaceExtensions {
     }
     const workspace = await realpath(config.workspace);
     const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
-    const owner = directContext ? undefined : await this.owner(agentHome, workspace);
+    const owner = directContext ? undefined : await this.activeOwner(agentHome, workspace);
+    let knownHomes = this.agentHomes.get(config.agentId);
+    if (!knownHomes) { knownHomes = new Set(); this.agentHomes.set(config.agentId, knownHomes); }
+    knownHomes.add(agentHome);
     ctx.tools.register({
       ...PLUGIN_MANAGER_TOOL_SCHEMA,
-      execute: async (args, exec) => (owner ?? await this.owner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
+      execute: async (args, exec) => ((owner && !owner.closed) ? owner : await this.activeOwner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
     });
-    const baseline = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
+    const baseline = new Set(ctx.tools.getAll(scopeOf(ctx)).map(tool => tool.name));
     if (!owner) {
       if (directContext?.contextBundleEnabled !== false) {
         await mountContext();
       }
-      const addedSchemas = ctx.tools.schemas(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
+      const addedSchemas = ctx.tools.getAll(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
       const tools = addedSchemas.map(tool => tool.name);
       const toolSchemas = new Map<string, CatalogToolSchema>(
         addedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) }]),
@@ -160,7 +169,7 @@ export class WorkspaceExtensions {
     const workspace = await realpath(config.workspace);
     const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
     const owner = await this.owners.get(agentHome);
-    if (!owner) throw new Error('Agent plugin preset is not mounted');
+    if (!owner || owner.closed) throw new Error('Agent plugin preset is not mounted');
     return owner.manage(command, job => maintain(config.agentId, job));
   }
   /** Return active profile additions (including context tools) for ToolSelection. */
@@ -222,10 +231,46 @@ export class WorkspaceExtensions {
     }
     return [...result.values()];
   }
+  /** Close and remove the WorkspaceOwner (and its HMR config watchers) for a deleted Agent Home. */
+  async disposeAgent(agentId: string, agentHome?: string): Promise<void> {
+    await this.creating;
+    const targets = new Set<string>();
+    if (agentHome) {
+      const canonical = await canonicalAgentPath(agentHome).catch(() => undefined);
+      if (canonical) targets.add(canonical);
+    }
+    for (const recorded of this.agentHomes.get(agentId) ?? []) targets.add(recorded);
+    this.agentHomes.delete(agentId);
+    for (const mount of [...this.mounts]) {
+      if (mount.config.agentId === agentId) {
+        targets.add(mount.canonicalAgentHome);
+        this.mounts.delete(mount);
+      }
+    }
+    for (const key of targets) {
+      const pending = this.owners.get(key);
+      if (!pending) continue;
+      let owner: WorkspaceOwner;
+      try { owner = await pending; }
+      catch { if (this.owners.get(key) === pending) this.owners.delete(key); continue; }
+      for (const mount of [...owner.mounts]) {
+        if (mount.config.agentId === agentId) {
+          mount.tree.root.stop();
+          owner.mounts.delete(mount);
+        }
+      }
+      if (owner.mounts.size > 0) continue;
+      if (this.owners.get(key) === pending) this.owners.delete(key);
+      if (owner.closed) continue;
+      owner.closed = true;
+      await owner.close();
+    }
+  }
 }
 
 class WorkspaceOwner {
   readonly mounts = new Set<Mount>();
+  closed = false;
   private chain: Promise<unknown> = Promise.resolve();
   private changing = false;
   private pending?: {action: string; target: string; enabled?: boolean; phase: 'waiting' | 'applying'};
@@ -242,7 +287,7 @@ class WorkspaceOwner {
     await initializeContextProfile(dir);
     const managerRoot = new Context();
     managerRoot.provide('profileContext', { name: 'workspace', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: workspace,
-      home: dir, startedBundles: [], overlays: [], telemetryDisabledEnv: '1', ...(packageManager ? { packageManager } : {}) });
+      home: dir, startedBundles: [], overlayPaths: [], telemetryDisabledEnv: '1', ...(packageManager ? { packageManager } : {}) });
     // Each profile routes only its own files to the shared installation, never another Agent.
     const resolution = await createRuntimeResolution({ installAnchor: anchor, profile: loadProfileDirectory('nano', dir, anchor), home: dir });
     // Keep native manager auto-refresh separate: retiring fibers need the old mappings until cleanup finishes.
@@ -307,7 +352,7 @@ class WorkspaceOwner {
     for (const mount of this.mounts) {
       // Services can contribute static tools after preset construction (for example Cron previews).
       // Only names introduced by this Include update may become workspace additions.
-      for (const tool of mount.ctx.tools.schemas(scopeOf(mount.ctx))) {
+      for (const tool of mount.ctx.tools.getAll(scopeOf(mount.ctx))) {
         if (!mount.tools.includes(tool.name)) mount.baseline.add(tool.name);
       }
       const loadErrors: string[] = [];
@@ -360,7 +405,7 @@ class WorkspaceOwner {
       }
       const active = new Set([...mount.tree.entries()].filter(entry => !entry.disabled).map(entry => entry.fiber));
       await Promise.all([...retired].filter(fiber => !active.has(fiber)).map(fiber => fiber.inertia));
-      const mountedSchemas = mount.ctx.tools.schemas(scopeOf(mount.ctx)).filter(tool => !mount.baseline.has(tool.name));
+      const mountedSchemas = mount.ctx.tools.getAll(scopeOf(mount.ctx)).filter(tool => !mount.baseline.has(tool.name));
       mount.tools = mountedSchemas.map(tool => tool.name);
       mount.toolSchemas = new Map(mountedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) }]));
       await this.assignToolMetadata(mount);
@@ -431,7 +476,7 @@ class WorkspaceOwner {
     // Reads must never sit behind an operation waiting for the calling Agent to become idle.
     if (args.action === 'list_bundles') return this.managerRoot.pluginManager.listBundles().then(entries => ({profileDir: this.dir, entries: entries.filter(bundle => bundle.installed || bundle.name === agentContextBundle), diagnostics: this.diagnostics, ...(this.pending ? {pending: this.pending} : {})}));
     if (args.action === 'describe_api') return Promise.resolve(describePluginApi(this.workspace, args.topic));
-    if (this.pending) return Promise.resolve({application:'failed', error:{code:'busy',diagnostic:'A workspace plugin change is pending. Finish this turn and retry later.'}});
+    if (this.pending) return Promise.resolve({application:'failed', error:{code:'busy',diagnostic:'A plugin change for this Agent is pending. Finish this turn and retry later.'}});
     const task = this.chain.then(() => this.execute(args, callId, signal));
     this.chain = task.catch(() => {});
     return task;
@@ -466,7 +511,7 @@ class WorkspaceOwner {
           }
         } else {
           const selected = (await manager.listBundles()).find(bundle => bundle.name === args.target && (bundle.installed || bundle.name === agentContextBundle));
-          if (!selected) throw new Error('Bundle is not installed in this workspace');
+          if (!selected) throw new Error('Bundle is not installed for this Agent');
           if (args.action === 'remove_bundle' && !selected.removable) throw new Error('Shipped bundle cannot be removed; disable it instead');
           if (args.action === 'set_bundle') {
             if (args.enabled === undefined) throw new Error('enabled is required');
@@ -515,7 +560,8 @@ class WorkspaceOwner {
       } finally { signal.removeEventListener('abort', cancel); this.changing = false; }
   }
   async close(): Promise<void> {
-    await this.chain;
+    this.closed = true;
+    await this.chain.catch(() => {});
     for (const dispose of this.watches) await dispose();
     for (const mount of this.mounts) {
       const fibers = [...mount.tree.entries()].flatMap(entry => entry.fiber ? [entry.fiber] : []);

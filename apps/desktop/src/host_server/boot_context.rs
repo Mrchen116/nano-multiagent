@@ -19,6 +19,8 @@ pub(super) fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cf
         "shellProtocol": crate::updater::CURRENT_DESKTOP_SHELL_PROTOCOL,
         "capabilities": {
             "imageViewer": true,
+            "directoryPicker": true,
+            "externalOAuth": true,
         },
         "seedReady": state.is_seed_ready(),
         "seedError": state.seed_error(),

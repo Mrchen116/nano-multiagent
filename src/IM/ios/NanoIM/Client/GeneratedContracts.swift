@@ -199,7 +199,7 @@ extension IMHTTPRoute {
         "GET /im/ws/agent-trajectory": .init(required: ["ticket", "agent_id", "session_id"], optional: []),
         "GET /im/ws/node-trajectory": .init(required: ["ticket"], optional: []),
         "GET /im/v1/agents/:agent_id/event-sources/:source_id/recent": .init(required: [], optional: ["limit"]),
-        "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale"]),
+        "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale", "desktop_nonce"]),
         "GET /im/v1/auth/oauth/:provider/callback": .init(required: [], optional: ["code", "state", "error", "error_description"]),
     ]
     static let maxParamLength = 512
@@ -288,6 +288,7 @@ extension IMHTTPRoute {
         .init("/im/v1/gateway/work-sync/journals/:journal_id/events", ["POST": .json]),
         .init("/im/v1/gateway/work-sync/journals/:journal_id/events/:seq/parts/:part", ["PUT": .json]),
         .init("/im/v1/me/oauth/:provider", ["DELETE": .none]),
+        .init("/im/v1/pa/operations/:operation_ref", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/personal-agent/blocked-contacts/:actorId", ["DELETE": .none]),
         .init("/im/v1/personal-agent/incidents/:id", ["POST": .json]),
         .init("/im/v1/auth/oauth/:provider/callback", ["GET": .none, "HEAD": .none]),
@@ -295,7 +296,10 @@ extension IMHTTPRoute {
         .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .json]),
         .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
+        .init("/im/v1/pa/operations/:operation_ref/decision", ["POST": .json]),
         .init("/im/v1/solo/devices/:device_id/revoke", ["POST": .json]),
+        .init("/im/v1/pa/operations/:operation_ref/desktop/claim", ["POST": .json]),
+        .init("/im/v1/pa/operations/:operation_ref/desktop/finish", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
         .init("/im/v1/people/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
@@ -305,8 +309,9 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/capability-usage", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/channels", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/agents/:agent_id/config", ["GET": .none, "HEAD": .none, "PATCH": .json]),
-        .init("/im/v1/agents/:agent_id/deletion", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/agents/:agent_id/deletion", ["GET": .none, "HEAD": .none, "POST": .json, "DELETE": .none]),
         .init("/im/v1/agents/:agent_id/event-sources", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/event-source-proposals/:proposal_id/confirm-sealed", ["POST": .json]),
         .init("/im/v1/event-source-proposals/:proposal_id/confirm", ["POST": .json]),
         .init("/im/v1/event-source-proposals/:proposal_id/cancel", ["POST": .json]),
         .init("/im/v1/credential-requests/:request_id/submit", ["POST": .json]),
@@ -322,6 +327,7 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/commands", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/external-incoming", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/fork", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/hide", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/images", ["GET": .none, "HEAD": .none, "POST": .binary]),
         .init("/im/v1/conversations/:conversation_id/join", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/messages", ["GET": .none, "HEAD": .none, "POST": .json]),
@@ -338,13 +344,16 @@ extension IMHTTPRoute {
         .init("/im/v1/nodes/:node_id/runtime-verification", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/restart", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/runtime-settings", ["PATCH": .json]),
+        .init("/im/v1/nodes/:node_id/credential-target", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/nodes/:node_id/setup", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update", ["POST": .json]),
         .init("/im/v1/task-graphs/:graph_id/apply", ["POST": .json]),
         .init("/im/v1/task-graphs/:graph_id/runtime", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/users/:user_id/avatar", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/channels/sealed", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/cron/jobs", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/deletion/retry", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/event-sources/sealed-v2", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/lifecycle/retry", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/skills/usage", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/trajectory/authorize", ["POST": .json]),
@@ -362,8 +371,12 @@ extension IMHTTPRoute {
         .init("/im/v1/nodes/:node_id/desktop-control/ensure", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/acp-workers/probe", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/setup/sealed", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/browser/sealed", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/acp-workers/probe/sealed", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/channels/wechat/setup/sealed", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/agents/:agent_id/cron/jobs/:job_id", ["DELETE": .none]),
         .init("/im/v1/agents/:agent_id/settings/sections/:section", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/permissions/:request_id", ["POST": .json]),
@@ -384,9 +397,11 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/permissions/:request_id", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/threads/:root_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/nodes/:node_id/acp-workers/:runtime_id", ["PUT": .json, "DELETE": .none]),
+        .init("/im/v1/agents/:agent_id/channels/:channel_id/sealed", ["PATCH": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/rotate-token", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/retry", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/recent", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id/sealed-v2", ["PUT": .json]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview-url", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url", ["GET": .none, "HEAD": .none]),
@@ -397,8 +412,10 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/threads/:root_id/follow", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/threads/:root_id/title", ["PATCH": .json]),
+        .init("/im/v1/nodes/:node_id/acp-workers/:runtime_id/sealed", ["PUT": .json]),
         .init("/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start-sealed", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start", ["POST": .json]),
     ]
 }
@@ -516,6 +533,8 @@ extension IMNativeOperation {
     static let channelsRemove = Self("channels.remove", "DELETE", "/im/v1/agents/:agent_id/channels/:channel_id")
     static let channelsReconnect = Self("channels.reconnect", "POST", "/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect")
     static let channelsRetryRemoval = Self("channels.retryRemoval", "POST", "/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry")
+    static let channelsSealedCreate = Self("channels.sealedCreate", "POST", "/im/v1/agents/:agent_id/channels/sealed")
+    static let channelsSealedEdit = Self("channels.sealedEdit", "PATCH", "/im/v1/agents/:agent_id/channels/:channel_id/sealed")
     static let controlVerifyRuntime = Self("control.verifyRuntime", "POST", "/im/v1/nodes/:node_id/runtime-verification")
     static let controlRestart = Self("control.restart", "POST", "/im/v1/agents/:agent_id/restart")
     static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
@@ -548,6 +567,7 @@ extension IMNativeOperation {
     static let chatCreateConversation = Self("chat.createConversation", "POST", "/im/v1/conversations")
     static let chatUpdateConversation = Self("chat.updateConversation", "PATCH", "/im/v1/conversations/:conversation_id")
     static let chatDeleteConversation = Self("chat.deleteConversation", "DELETE", "/im/v1/conversations/:conversation_id")
+    static let chatHideConversation = Self("chat.hideConversation", "POST", "/im/v1/conversations/:conversation_id/hide")
     static let chatJoinConversation = Self("chat.joinConversation", "POST", "/im/v1/conversations/:conversation_id/join")
     static let chatAddParticipants = Self("chat.addParticipants", "POST", "/im/v1/conversations/:conversation_id/participants")
     static let chatRemoveParticipant = Self("chat.removeParticipant", "DELETE", "/im/v1/conversations/:conversation_id/participants/:user_id")
@@ -616,8 +636,12 @@ extension IMNativeOperation {
     static let mediaSetAvatar = Self("media.setAvatar", "PUT", "/im/v1/me/avatar")
     static let mediaDeleteAvatar = Self("media.deleteAvatar", "DELETE", "/im/v1/me/avatar")
     static let mediaReadAvatar = Self("media.readAvatar", "GET", "/im/v1/users/:user_id/avatar")
+    static let onboardingCredentialTarget = Self("onboarding.credentialTarget", "GET", "/im/v1/nodes/:node_id/credential-target")
+    static let onboardingSealedSetup = Self("onboarding.sealedSetup", "POST", "/im/v1/nodes/:node_id/setup/sealed")
     static let onboardingOnboarding = Self("onboarding.onboarding", "GET", "/im/v1/onboarding")
     static let onboardingSetup = Self("onboarding.setup", "POST", "/im/v1/nodes/:node_id/setup")
+    static let personalOperation = Self("personal.operation", "GET", "/im/v1/pa/operations/:operation_ref")
+    static let personalDecideOperation = Self("personal.decideOperation", "POST", "/im/v1/pa/operations/:operation_ref/decision")
     static let personalState = Self("personal.state", "GET", "/im/v1/personal-agent")
     static let personalCreate = Self("personal.create", "POST", "/im/v1/personal-agent")
     static let personalRename = Self("personal.rename", "PATCH", "/im/v1/personal-agent")
@@ -641,6 +665,7 @@ extension IMNativeOperation {
     static let settingsDeletion = Self("settings.deletion", "GET", "/im/v1/agents/:agent_id/deletion")
     static let settingsDeleteAgent = Self("settings.deleteAgent", "POST", "/im/v1/agents/:agent_id/deletion")
     static let settingsRetryDeletion = Self("settings.retryDeletion", "POST", "/im/v1/agents/:agent_id/deletion/retry")
+    static let settingsDismissDeletion = Self("settings.dismissDeletion", "DELETE", "/im/v1/agents/:agent_id/deletion")
     static let nodeUpdateBegin = Self("nodeUpdate.begin", "POST", "/im/v1/nodes/:node_id/update")
     static let nodeUpdateCancel = Self("nodeUpdate.cancel", "POST", "/im/v1/nodes/:node_id/update/cancel")
     static let tasksFocus = Self("tasks.focus", "GET", "/im/v1/task-graphs/focus")

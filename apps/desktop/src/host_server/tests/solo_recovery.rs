@@ -346,7 +346,7 @@ async fn solo_dual_key_read_history_proxy_403_refresh_auto_heal_and_r2_r2_cancel
         released_for_thread.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     locked_rx.recv().unwrap();
-    stop_solo_node_only(&host.state).await;
+    let _ = stop_solo_node_only(&host.state).await;
     assert!(
         lock_released.load(std::sync::atomic::Ordering::SeqCst),
         "stop_solo_node_only returned before in-flight node_lifecycle holder finished"

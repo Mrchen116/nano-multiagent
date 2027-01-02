@@ -94,7 +94,7 @@ export class TrajectoryObservers {
     const viewer = this.ctx.identity.user(auth.user_id);
     rejectDeletedExecution(this.ctx, viewer ?? {}, agentId, 'session', sessionId);
     const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0 AND work_mode='global'", agentId);
-    if (!profile || one(this.ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',agentId) || !canViewAgentWork(this.ctx.db, viewer, profile)) throw new Error('该执行不可访问');
+    if (!profile || one(this.ctx.db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)",agentId) || !canViewAgentWork(this.ctx.db, viewer, profile)) throw new Error('该执行不可访问');
     const selected = this.ctx.gateway.work.session(agentId, sessionId);
     this.requireNativeRuntime(agentId, sessionId, profile);
     let root = selected;
@@ -192,7 +192,7 @@ export class TrajectoryObservers {
   valid(observer: Observer): boolean {
     const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=?", observer.scope.rootAgentId);
     const viewer = this.ctx.identity.user(observer.userId);
-    if (!profile || one(this.ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',observer.scope.rootAgentId) || profile.owner_id !== observer.scope.ownerId || !canViewAgentWork(this.ctx.db, viewer, profile)) return false;
+    if (!profile || one(this.ctx.db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)",observer.scope.rootAgentId) || profile.owner_id !== observer.scope.ownerId || !canViewAgentWork(this.ctx.db, viewer, profile)) return false;
     return this.ctx.gateway.nodes.get(observer.device.node_id) === observer.device && observer.device.socket.readyState === 1
       && this.ctx.gateway.valid(observer.device) && this.ctx.gateway.browserValid(observer);
   }
@@ -225,7 +225,7 @@ export class TrajectoryObservers {
     const user = this.ctx.identity.user(auth.user_id);
     rejectDeletedExecution(this.ctx, user ?? {}, agentId, 'session', sessionId);
     const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0 AND work_mode='global'", agentId);
-    if (!profile || one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', agentId) || !canViewAgentWork(this.ctx.db, user, profile)) {
+    if (!profile || one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", agentId) || !canViewAgentWork(this.ctx.db, user, profile)) {
       fail(404, '该执行不可访问');
     }
     this.requireNativeRuntime(agentId, sessionId, profile);
@@ -250,7 +250,7 @@ export class TrajectoryObservers {
     const user = this.ctx.identity.user(userId);
     rejectDeletedExecution(this.ctx, user ?? {}, agentId, 'agent', agentId);
     const profile = one(this.ctx.db, 'SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0', agentId);
-    if (!profile || one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', agentId) || !agentAvailable(this.ctx.db, profile) || !canAccessSpace(user, profile.space_id)) {
+    if (!profile || one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", agentId) || !agentAvailable(this.ctx.db, profile) || !canAccessSpace(user, profile.space_id)) {
       fail(403, '无权访问该助手的工作区');
     }
     const personal = one(this.ctx.db, 'SELECT owner_user_id FROM personal_agent_bindings WHERE agent_id=?', agentId);
@@ -269,7 +269,7 @@ export class TrajectoryObservers {
     if (!Array.isArray(sources) || sources.length === 0) return { allowed: false };
     const user = this.ctx.identity.user(userId);
     const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0 AND work_mode='global'", agentId);
-    if (!profile || one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', agentId) || !canViewAgentWork(this.ctx.db, user, profile)) {
+    if (!profile || one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", agentId) || !canViewAgentWork(this.ctx.db, user, profile)) {
       return { allowed: false };
     }
     const allowed = sources.some(source => Boolean(source && typeof source === 'object' && this.sourceAllowedForUser(userId, source as Row)));

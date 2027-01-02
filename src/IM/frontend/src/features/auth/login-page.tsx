@@ -2,7 +2,8 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
-import { DesktopServerBar } from "../../desktop/desktop-server-bar";
+import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
+import { DesktopServerBar, DesktopSoloSwitchFooterLink } from "../../desktop/desktop-server-bar";
 import { getCurrentLanguage, useTranslation } from "../../i18n";
 import { AuthApiError, oauthStartUrl } from "./auth-api";
 import { AuthPasswordField, AuthTextField } from "./auth-form-fields";
@@ -13,8 +14,9 @@ import { accountEnabled, useAuthStore } from "./auth-store";
 import { login, logout } from "./auth-session";
 import { safeReturnPath } from "./membership-page";
 import { OAuthButtons } from "./oauth-buttons";
-import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "./use-auth-config";
+import { DEFAULT_AUTH_CONFIG, effectiveAdmissionMode, useAuthConfig } from "./use-auth-config";
 import { useAuthCooldown } from "./use-auth-cooldown";
+import { resolveOAuthClientMode, useDesktopOAuthFlow } from "./use-desktop-oauth-flow";
 
 type LoginField = "username" | "password";
 
@@ -36,6 +38,8 @@ export function LoginPage() {
   }, []);
   const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig(hydrated || signOut);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
+  const oauthMode = resolveOAuthClientMode(config.oauth_providers, config.desktop_oauth_supported);
+  const desktopOAuth = useDesktopOAuthFlow();
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -50,9 +54,10 @@ export function LoginPage() {
 
   useEffect(() => {
     if (state?.oauthError) {
+      desktopOAuth.clearPending();
       setFormError(oauthErrorToFeedbackCode(state.oauthError));
     }
-  }, [state?.oauthError]);
+  }, [desktopOAuth.clearPending, state?.oauthError]);
 
   useEffect(() => {
     if (signOut) {
@@ -78,6 +83,16 @@ export function LoginPage() {
   }
 
   function handleOAuth(provider: OAuthProviderName) {
+    if (oauthMode === "desktop_relay") {
+      setFormError(null);
+      void desktopOAuth.startLogin({
+        provider,
+        returnTo: from,
+        locale: getCurrentLanguage(),
+      });
+      return;
+    }
+    if (oauthMode !== "web") return;
     window.location.assign(
       oauthStartUrl(provider, { returnTo: from, locale: getCurrentLanguage() }),
     );
@@ -133,31 +148,43 @@ export function LoginPage() {
   }
 
   const showRegisterFooter = config.registration_mode !== "closed";
+  const admissionMode = effectiveAdmissionMode(config);
+  const canRegisterDirectly = admissionMode === "open_instant" || admissionMode === "approval_required";
+  const teamName = config.team_name?.trim() || "";
+  const loginTitle = teamName ? t("auth.login.teamTitle", { name: teamName }) : t("auth.login.title");
+  const defaultDesktopSubtitle =
+    isDesktopClient() && !isDesktopSoloMode() && teamName
+      ? t("auth.login.desktopRemoteDefaultSubtitle")
+      : t("auth.login.subtitle");
+  const loginSubtitle = config.team_welcome_note?.trim() || defaultDesktopSubtitle;
 
   return (
     <AuthPageFrame
       intent="login"
-      title={t("auth.login.title")}
-      subtitle={t("auth.login.subtitle")}
+      title={loginTitle}
+      subtitle={loginSubtitle}
       footer={
-        showRegisterFooter ? (
-          <>
-            <span>{t("auth.login.noAccount")}</span>
-            <Link
-              className="im-auth-link"
-              aria-disabled={submitting}
-              tabIndex={submitting ? -1 : undefined}
-              onClick={(event) => submitting && event.preventDefault()}
-              to="/join"
-              state={{ from }}
-            >
-              {t("teamJoin.join")}
-            </Link>
-          </>
-        ) : null
+        <>
+          {showRegisterFooter && (
+            <div className="im-auth-footer-primary">
+              <span>{t("auth.login.noAccount")}</span>
+              <Link
+                className="im-auth-link"
+                aria-disabled={submitting}
+                tabIndex={submitting ? -1 : undefined}
+                onClick={(event) => submitting && event.preventDefault()}
+                to={canRegisterDirectly ? "/register" : "/join"}
+                state={{ from }}
+              >
+                {canRegisterDirectly ? t("auth.login.registerLink") : t("auth.login.inviteJoinLink")}
+              </Link>
+            </div>
+          )}
+          <DesktopSoloSwitchFooterLink disabled={submitting} />
+        </>
       }
     >
-      <DesktopServerBar />
+      <DesktopServerBar teamName={teamName || undefined} />
       {configError && (
         <div className="im-auth-config-retry">
           <AuthAlert>{t("auth.login.configError")}</AuthAlert>
@@ -167,10 +194,16 @@ export function LoginPage() {
         </div>
       )}
       <OAuthButtons
-        providers={config.oauth_providers}
+        providers={oauthMode === "none" ? [] : config.oauth_providers}
         mode="login"
         disabled={submitting}
         onSelect={handleOAuth}
+        unsupportedMessage={oauthMode === "desktop_unsupported" ? t("auth.oauth.desktopUnsupported") : undefined}
+        pendingProvider={desktopOAuth.pending?.provider ?? null}
+        pendingBusy={Boolean(desktopOAuth.startingProvider)}
+        pendingError={desktopOAuth.error}
+        onReopen={desktopOAuth.reopen}
+        onCancel={desktopOAuth.cancel}
       />
       <form
         className="im-auth-form"

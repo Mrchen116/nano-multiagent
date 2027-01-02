@@ -335,7 +335,11 @@ struct ConversationView: View {
                         editing: $composerEditing,
                         externalCommand: $composerCommand,
                         operationError: $operationError,
-                        isOccluding: $composerOccluding
+                        isOccluding: $composerOccluding,
+                        onDidEnqueueSend: {
+                            unreadAnchor.tripUserScroll()
+                            unreadAnchor.clearBookmark()
+                        }
                     )
                     .disabled(conversation == nil)
                 }
@@ -432,7 +436,13 @@ struct ConversationView: View {
                         .accessibilityLabel(L("本会话任务", "Conversation tasks"))
                 }
                 NavigationLink {
-                    ChatInfoView(store: store, conversationID: conversationID, openChat: openChat, openInbox: openInbox)
+                    let personalConversationID = store.inbox.conversations.first {
+                        $0.type == "direct"
+                            && $0.peerAgent?.role == "personal"
+                            && $0.peerAgent?.is_deleted != true
+                            && $0.participants.contains { $0.type == "user" && $0.id == store.user.id }
+                    }?.id
+                    ChatInfoView(store: store, conversationID: conversationID, personalConversationID: personalConversationID, openChat: openChat, openInbox: openInbox)
                 } label: { Image(systemName: "ellipsis") }.tint(NanoTheme.ink).accessibilityLabel(L("聊天详情", "Conversation details"))
             }
         }
@@ -882,8 +892,13 @@ struct ConversationView: View {
                     && msg.sender.id != store.user.id
                     && !msg.isSystemMessage
             }
-            if scrollState.showLatest && !incoming.isEmpty {
-                unseenCount += incoming.count
+            if !incoming.isEmpty {
+                if scrollState.showLatest {
+                    unseenCount += incoming.count
+                }
+                if !scrollState.atBottom || phase != .active {
+                    unreadAnchor.recordLiveUnreadBookmark(incoming[0].id)
+                }
             }
         }
         seenLiveMessageIDs.formUnion(liveMessages.map(\.id))
@@ -950,6 +965,15 @@ struct ConversationView: View {
         }
     }
 
+    private func canDecideOperation(_ message: ChatMessage) -> Bool {
+        guard message.pa_operation != nil, message.conversation_id == conversationID,
+              message.thread_root_message_id == nil, history == nil, let conversation,
+              conversation.type == "direct", conversation.is_observer != true, conversation.is_member != false,
+              let peer = conversation.peerAgent, peer.id == message.sender.id,
+              peer.role == "personal", peer.is_deleted != true else { return false }
+        return conversation.participants.contains { $0.type == "user" && $0.id == store.user.id }
+    }
+
     private func timelineRow(_ message: ChatMessage, showTimestamp: Bool) -> some View {
         VStack(spacing: 12) {
             if showTimestamp, let date = nanoDate(message.created_at) {
@@ -986,6 +1010,7 @@ struct ConversationView: View {
                 contextMenuActions: { AnyView(messageActions(message)) },
                 composerEditing: composerEditing,
                 onCardFocus: { composerEditing = false },
+                operationChat: canDecideOperation(message) ? openChat : nil,
                 refreshed: { Task { await refreshMessage(message.id) } }
             )
             if !message.isSystemMessage, let thread = message.thread {
@@ -1374,6 +1399,7 @@ private struct ConversationComposerSection: View {
     @Binding var externalCommand: ComposerExternalCommand?
     @Binding var operationError: String?
     @Binding var isOccluding: Bool
+    let onDidEnqueueSend: () -> Void
 
     @Environment(\.openURL) private var openURL
     @State private var voice = VoiceDraft()
@@ -1514,7 +1540,9 @@ private struct ConversationComposerSection: View {
                     if hasSendable {
                         Button {
                             voice.clearNotice()
-                            _ = store.enqueueSend(conversationID)
+                            if store.enqueueSend(conversationID) != nil {
+                                onDidEnqueueSend()
+                            }
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.system(size: 34))
@@ -1558,7 +1586,9 @@ private struct ConversationComposerSection: View {
                 },
                 onSelectSticker: { sticker in
                     voice.clearNotice()
-                    _ = store.enqueueStickerSend(conversationID, sticker: sticker)
+                    if store.enqueueStickerSend(conversationID, sticker: sticker) != nil {
+                        onDidEnqueueSend()
+                    }
                 }
             )
             .presentationDetents([.medium, .large])
@@ -1682,7 +1712,9 @@ private struct ConversationComposerSection: View {
         if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
             Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
                 voice.clearNotice()
-                _ = store.enqueueSend(conversationID, textOnly: true)
+                if store.enqueueSend(conversationID, textOnly: true) != nil {
+                    onDidEnqueueSend()
+                }
             }.buttonStyle(.crewdenOutline)
         }
     }
@@ -2271,17 +2303,18 @@ struct ComposerTextView: UIViewRepresentable {
                 return
             }
             let nextText = textView.text ?? ""
+            let nextCursor = NSMaxRange(textView.selectedRange)
             let nextLinks = ComposerTaskLink.reconcile(
                 previousText: lastSettledText,
                 nextText: nextText,
                 links: lastSettledLinks,
-                nextCursor: textView.selectedRange.location
+                nextCursor: nextCursor
             )
             let nextEmojis = ComposerInlineEmoji.reconcile(
                 previousText: lastSettledText,
                 nextText: nextText,
                 emojis: lastSettledEmojis,
-                nextCursor: textView.selectedRange.location,
+                nextCursor: nextCursor,
                 nextTaskLinks: nextLinks
             )
             let hadRich = !lastRenderedLinks.isEmpty || !nextLinks.isEmpty || !lastRenderedEmojis.isEmpty || !nextEmojis.isEmpty

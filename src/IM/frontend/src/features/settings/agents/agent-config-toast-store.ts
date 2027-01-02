@@ -27,7 +27,7 @@ interface ActiveViewEntry {
 interface AgentConfigToastStore {
   toasts: AgentConfigToastItem[];
   activeView: ActiveViewEntry | null;
-  lastOutcomesByOp: Record<string, { status: "committed" | "rejected"; message?: string }>;
+  lastOutcomesByOp: Record<string, { status: "committed" | "rejected"; errorCode?: string; message?: string }>;
   desktopContextByAgent: Record<string, AgentDesktopToastContext>;
   setActiveView: (entry: ActiveViewEntry | null) => void;
   setDesktopContext: (agentId: string, context: { computerName: string; desktopPermissions: DesktopPermissions | null }) => void;
@@ -72,7 +72,7 @@ export const useAgentConfigToastStore = create<AgentConfigToastStore>((set, get)
     set((state) => ({
       lastOutcomesByOp: {
         ...state.lastOutcomesByOp,
-        [item.operationId]: { status: item.status, message: item.message },
+        [item.operationId]: { status: item.status, errorCode: item.errorCode, message: item.message },
       },
       desktopContextByAgent:
         item.changedKeys.includes("feature:computer_use") && state.desktopContextByAgent[item.agentId]
@@ -93,13 +93,9 @@ export const useAgentConfigToastStore = create<AgentConfigToastStore>((set, get)
       if (oldest) seenOperationIds.delete(oldest);
     }
     const active = get().activeView;
-    // Self-echo suppression: when the user is already watching this agent's Abilities/Automation
-    // page, the inline card already reflects the settled outcome without a duplicate toast.
-    if (
-      active &&
-      active.agentId === item.agentId &&
-      (active.section === "abilities" || active.section === "automation")
-    ) {
+    // Self-echo suppression: when the user is already on any settings section of this agent,
+    // the page renders the settled outcome inline without popping a duplicate floating toast.
+    if (active && active.agentId === item.agentId) {
       return;
     }
     const id = `${item.operationId}-${Date.now()}`;

@@ -216,7 +216,7 @@ describe("InitialSetupPage and setup_required routing", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/login");
     });
-    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Sign in to Test Crew" })).toBeInTheDocument();
   });
 
   it("renders localized cooldown feedback (not raw i18n keys) when setup returns 429", async () => {

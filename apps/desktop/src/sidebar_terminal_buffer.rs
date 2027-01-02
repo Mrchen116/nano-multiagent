@@ -1,9 +1,138 @@
-//! Sequenced replay ring buffer and atomic snapshot/broadcast primitives for sidebar PTY terminals.
+//! Sequenced replay ring buffer, bounded flow-control backpressure, and atomic snapshot/broadcast
+//! primitives for sidebar PTY terminals.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 pub const MAX_REPLAY_BYTES: usize = 256 * 1024;
+/// Maximum slice a PTY reader sleeps while a WS subscriber requests pause before checking again.
+/// Keeping this bounded prevents a stalled client from deadlocking a child process forever while
+/// throttling burst output by >99% until `resume`, disconnect, or teardown wakes it immediately.
+pub const PTY_PAUSE_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+
+struct FlowControlState {
+    active_subscribers: usize,
+    paused_subscribers: usize,
+    closed: bool,
+}
+
+/// Per-PTY backpressure coordinator driven by active WebSocket subscribers' `pause`/`resume`
+/// control frames. Uses an `AtomicBool` fast-path so unpaused reads take zero mutex locks, and
+/// `Condvar` wakeups so `resume`, subscriber disconnect (`Drop`), or session teardown unblock the
+/// PTY reader immediately.
+pub struct TerminalFlowControl {
+    paused_hint: AtomicBool,
+    state: Mutex<FlowControlState>,
+    cvar: Condvar,
+}
+
+impl TerminalFlowControl {
+    pub fn new() -> Self {
+        Self {
+            paused_hint: AtomicBool::new(false),
+            state: Mutex::new(FlowControlState {
+                active_subscribers: 0,
+                paused_subscribers: 0,
+                closed: false,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn update_hint(&self, st: &FlowControlState) {
+        let should_pause = !st.closed && st.active_subscribers > 0 && st.paused_subscribers > 0;
+        self.paused_hint.store(should_pause, Ordering::Release);
+    }
+
+    /// Register an active WebSocket subscriber. Dropping the returned RAII guard always decrements
+    /// both `active_subscribers` and any outstanding `paused_subscribers` vote and wakes the reader.
+    pub fn register_subscriber(self: &Arc<Self>) -> TerminalSubscriberGuard {
+        let mut st = self.state.lock().unwrap();
+        st.active_subscribers = st.active_subscribers.saturating_add(1);
+        self.update_hint(&st);
+        TerminalSubscriberGuard {
+            flow: Arc::clone(self),
+            is_paused: AtomicBool::new(false),
+        }
+    }
+
+    /// Permanently unblock any waiting PTY reader on shell exit or session termination.
+    pub fn mark_closed(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.closed = true;
+        self.paused_hint.store(false, Ordering::Release);
+        self.cvar.notify_all();
+    }
+
+    /// Pause the PTY reader thread briefly while at least one active subscriber is paused.
+    /// Returns immediately when unpaused, when no active subscribers remain, or on close.
+    pub fn wait_while_paused(&self, max_wait: Duration) {
+        if !self.paused_hint.load(Ordering::Acquire) {
+            return;
+        }
+        let deadline = Instant::now() + max_wait;
+        let mut st = self.state.lock().unwrap();
+        while !st.closed && st.active_subscribers > 0 && st.paused_subscribers > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (next_st, wait_res) = self.cvar.wait_timeout(st, deadline - now).unwrap();
+            st = next_st;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn counts(&self) -> (usize, usize) {
+        let st = self.state.lock().unwrap();
+        (st.active_subscribers, st.paused_subscribers)
+    }
+}
+
+/// RAII handle representing one attached WebSocket subscriber on a PTY session.
+pub struct TerminalSubscriberGuard {
+    flow: Arc<TerminalFlowControl>,
+    is_paused: AtomicBool,
+}
+
+impl TerminalSubscriberGuard {
+    /// Toggle this subscriber's backpressure vote idempotently.
+    pub fn set_paused(&self, paused: bool) {
+        let prev = self.is_paused.swap(paused, Ordering::SeqCst);
+        if prev == paused {
+            return;
+        }
+        let mut st = self.flow.state.lock().unwrap();
+        if paused {
+            st.paused_subscribers = st.paused_subscribers.saturating_add(1);
+        } else {
+            st.paused_subscribers = st.paused_subscribers.saturating_sub(1);
+        }
+        self.flow.update_hint(&st);
+        if !paused {
+            self.flow.cvar.notify_all();
+        }
+    }
+}
+
+impl Drop for TerminalSubscriberGuard {
+    fn drop(&mut self) {
+        let was_paused = self.is_paused.swap(false, Ordering::SeqCst);
+        let mut st = self.flow.state.lock().unwrap();
+        st.active_subscribers = st.active_subscribers.saturating_sub(1);
+        if was_paused {
+            st.paused_subscribers = st.paused_subscribers.saturating_sub(1);
+        }
+        self.flow.update_hint(&st);
+        self.flow.cvar.notify_all();
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum TerminalStreamEvent {
@@ -26,11 +155,13 @@ pub struct TerminalSubscriptionSnapshot {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub is_reattach: bool,
+    pub truncated_bytes: u64,
 }
 
 pub(crate) struct ReplayBuffer {
     chunks: VecDeque<String>,
     total_bytes: usize,
+    dropped_bytes: u64,
 }
 
 impl ReplayBuffer {
@@ -38,6 +169,7 @@ impl ReplayBuffer {
         Self {
             chunks: VecDeque::new(),
             total_bytes: 0,
+            dropped_bytes: 0,
         }
     }
 
@@ -51,6 +183,7 @@ impl ReplayBuffer {
         while self.total_bytes > MAX_REPLAY_BYTES && self.chunks.len() > 1 {
             if let Some(front) = self.chunks.pop_front() {
                 self.total_bytes = self.total_bytes.saturating_sub(front.len());
+                self.dropped_bytes = self.dropped_bytes.saturating_add(front.len() as u64);
             }
         }
         if self.total_bytes > MAX_REPLAY_BYTES {
@@ -60,10 +193,15 @@ impl ReplayBuffer {
                 while split_at < only.len() && !only.is_char_boundary(split_at) {
                     split_at += 1;
                 }
+                self.dropped_bytes = self.dropped_bytes.saturating_add(split_at as u64);
                 *only = only[split_at..].to_string();
                 self.total_bytes = only.len();
             }
         }
+    }
+
+    pub(crate) fn dropped_bytes(&self) -> u64 {
+        self.dropped_bytes
     }
 
     pub(crate) fn snapshot(&self) -> String {
@@ -139,6 +277,7 @@ impl TerminalRuntimeState {
                 running: self.running,
                 exit_code: self.exit_code,
                 is_reattach,
+                truncated_bytes: self.replay.dropped_bytes(),
             },
             rx,
         )
@@ -235,5 +374,50 @@ mod tests {
             exit_ev,
             TerminalStreamEvent::Exit { exit_code: Some(0), .. }
         ));
+    }
+
+    #[test]
+    fn flow_control_pauses_reader_and_unblocks_on_resume_or_subscriber_drop() {
+        let flow = Arc::new(TerminalFlowControl::new());
+
+        // With zero subscribers, wait returns immediately.
+        let t0 = Instant::now();
+        flow.wait_while_paused(Duration::from_millis(400));
+        assert!(t0.elapsed() < Duration::from_millis(100));
+
+        // Pausing an active subscriber holds the reader until resume wakes it.
+        let guard = flow.register_subscriber();
+        guard.set_paused(true);
+        guard.set_paused(true); // idempotent duplicate pause
+        assert_eq!(flow.counts(), (1, 1));
+
+        let flow_bg = Arc::clone(&flow);
+        let handle = std::thread::spawn(move || {
+            let start = Instant::now();
+            flow_bg.wait_while_paused(Duration::from_secs(2));
+            start.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        guard.set_paused(false);
+        assert_eq!(flow.counts(), (1, 0));
+        let elapsed = handle.join().unwrap();
+        assert!(elapsed >= Duration::from_millis(30));
+        assert!(elapsed < Duration::from_millis(500));
+
+        // Dropping a paused subscriber automatically releases its pause vote and wakes waiters.
+        guard.set_paused(true);
+        assert_eq!(flow.counts(), (1, 1));
+        let flow_bg2 = Arc::clone(&flow);
+        let handle2 = std::thread::spawn(move || {
+            let start = Instant::now();
+            flow_bg2.wait_while_paused(Duration::from_secs(2));
+            start.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        drop(guard);
+        assert_eq!(flow.counts(), (0, 0));
+        let elapsed2 = handle2.join().unwrap();
+        assert!(elapsed2 >= Duration::from_millis(30));
+        assert!(elapsed2 < Duration::from_millis(500));
     }
 }

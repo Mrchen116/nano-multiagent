@@ -1,3 +1,4 @@
+import { humanizeModelLabel } from "../models/humanize-model-label";
 import { defaultModelLabel } from "./agent-model-field";
 import type { GuardrailStatus, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { PersonalAgentPrivacyNote } from "../../personal-agent/personal-agent-privacy-note";
@@ -153,13 +154,14 @@ export function AgentOverviewPanel({
   const fallback = external
     ? (runtimes.find((entry) => entry.runtime === config.main_runtime)?.default_model ?? null)
     : model;
-  const savedModel = config.default_model || defaultModelLabel(external, fallback);
+  const savedModel = config.default_model ? humanizeModelLabel(config.default_model) : defaultModelLabel(external, fallback);
   const status = deviceStatusLabel(resolveDeviceStatus(nodeState), zh);
   const offline = resolveDeviceStatus(nodeState) === "offline";
+  const guardrailModelLabel = humanizeModelLabel(guardrail?.model_display_name || guardrail?.model);
   const guardrailSummary = guardrail?.enabled
     ? zh
-      ? `AI 安全把关（${guardrail.model_display_name || guardrail.model || "默认模型"}）${offline ? " · 离线缓存" : ""}`
-      : `AI safety review (${guardrail.model_display_name || guardrail.model || "default"})${offline ? " · last known" : ""}`
+      ? `AI 安全把关（${guardrailModelLabel || "默认模型"}）${offline ? " · 离线缓存" : ""}`
+      : `AI safety review (${guardrailModelLabel || "default"})${offline ? " · last known" : ""}`
     : !external
       ? zh
         ? "AI 安全把关（跟随助手模型）"

@@ -8,11 +8,12 @@ import {
   type HistoryScrollAnchor,
   type ViewportReadingAnchor,
   captureViewportReadingAnchor,
+  collapsedApprovalAnchor,
   historyAnchorAt,
   restoredScrollTop,
   viewportReadingAnchorDelta,
 } from "./message-scroll-geometry";
-import { useMessageReadBoundary } from "./use-message-read-boundary";
+import { isForegroundAndFocused, useMessageReadBoundary } from "./use-message-read-boundary";
 import {
   countUnreadBelowViewport,
   isScrollerAtTrueBottom,
@@ -303,15 +304,20 @@ export function useMessageScroll({
     state.jumpTimer = setTimeout(() => settleJumpToBottomRef.current(), SCROLL_TO_BOTTOM_SETTLE_MS);
   }
 
-  const interruptToBrowsingRef = useRef<() => void>(() => {});
-  interruptToBrowsingRef.current = () => {
+  const interruptToBrowsingRef = useRef<(intent?: "navigation") => void>(() => {});
+  interruptToBrowsingRef.current = intent => {
     unreadAnchor.tripUserScroll();
     const el = messagesContainerRef.current;
     const state = scrollStateRef.current;
     if (!el || el.scrollHeight <= el.clientHeight) return;
     cancelJumpTracking();
     state.pendingProgrammaticScroll = null;
-    if (state.mode === "browsing") return;
+    if (state.mode === "browsing") {
+      // Revealing a quoted member changes the list height before smooth scrolling.
+      // Discard the pre-navigation anchor so resize compensation cannot undo the jump.
+      if (intent === "navigation") recordScrollGeometry(el);
+      return;
+    }
     const pendingUnseen = state.unseenDuringJump;
     state.unseenDuringJump = 0;
     state.mode = "browsing";
@@ -325,7 +331,7 @@ export function useMessageScroll({
   useEffect(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
-    return listenForMessageBrowsing(el, () => interruptToBrowsingRef.current());
+    return listenForMessageBrowsing(el, intent => interruptToBrowsingRef.current(intent));
   }, [conversation.id]);
 
   function scrollToLatestBottom() {
@@ -594,12 +600,15 @@ export function useMessageScroll({
     messages,
     selfUserId,
     isHistoryContext,
-    (incomingCount) => {
+    (incomingCount, firstIncomingId) => {
       const state = scrollStateRef.current;
       if (state.mode === "browsing") {
         setUnseenWhileScrolledUp((prev) => prev + incomingCount);
       } else if (state.mode === "jumping") {
         state.unseenDuringJump += incomingCount;
+      }
+      if (firstIncomingId && (state.mode !== "following" || (Boolean(onReadMessage) && !isForegroundAndFocused()))) {
+        unreadAnchor.recordLiveBookmark(firstIncomingId);
       }
     },
     () => refreshRemainingUnreadRef.current(),
@@ -641,6 +650,7 @@ export function useMessageScroll({
     if (forceSendFollow) {
       // Sending a message always overrides in-flight history anchors, returnPosition, and skipNextAutoScroll.
       unreadAnchor.tripUserScroll();
+      unreadAnchor.clearBookmark();
       cancelJumpTracking();
       invalidateHistoryAnchor();
       lastMessageIdRef.current = lastMessageId;
@@ -667,7 +677,7 @@ export function useMessageScroll({
       } else {
         const saved = returnPosition.current;
         if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
-          const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
+          const row = messageRows().find(item => item.dataset.messageId === saved.anchorId) ?? collapsedApprovalAnchor(el, saved.anchorId);
           if (row) {
             writeScrollTop(el, el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset);
             lastMessageIdRef.current = saved.latestId;

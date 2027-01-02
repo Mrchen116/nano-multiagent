@@ -75,8 +75,29 @@ def test_origin_and_release_base_security_rules() -> None:
 
 
 def test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge() -> None:
+    import subprocess
+
     bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
     bwa = _load_module("build_windows_archives", "scripts/build-windows-archives.py")
+
+    # Exercise the published profile catalog so new CLI-only bundles cannot slip into installers.
+    alternate = set(
+        json.loads(
+            subprocess.check_output(
+                [
+                    "node",
+                    "-e",
+                    """
+                    const {PROFILE_TEMPLATES, OPTIONAL_BUNDLES} = require('@deepseek-ai/dsh-official-bundles');
+                    const profiles = Object.values(PROFILE_TEMPLATES).flatMap(p => p.bundles);
+                    console.log(JSON.stringify([...profiles, ...OPTIONAL_BUNDLES]));
+                    """,
+                ],
+                cwd=ROOT / "node_modules/@deepseek-ai/dsh",
+            )
+        )
+    ) - {"@deepseek-ai/dsh-base"}
+    alternate.add("@deepseek-ai/dsh-session-persistence-sqlite")
 
     for graph_fn in (lambda: bda.build_graph(set()), bwa.build_graph):
         _app, runtime, groups = graph_fn()
@@ -88,6 +109,14 @@ def test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge() -> None:
         ]
         assert missing_hoists == [], f"Missing fallback hoists: {missing_hoists}"
         assert "p/node_modules/zod" in deps
+        assert {
+            "@deepseek-ai/dsh-base",
+            "@deepseek-ai/dsh-llm-deepseek-api-key",
+            "@deepseek-ai/dsh-session-persistence-jsonl",
+            "@deepseek-ai/dsh-tool-registry-ptc",
+        } <= visited_pkg_names
+        cli = deps["p/node_modules/@deepseek-ai/dsh"]
+        assert not {name for name in alternate if f"{cli}/node_modules/{name}" in deps}
 
         dsh_web_prefixes = [
             prefix
@@ -108,6 +137,9 @@ def test_inno_setup_manifest_defines_default_checked_desktop_shortcut_and_close_
     assert "CloseApplications=yes" in iss_text
     assert "AppMutex=" not in iss_text
     assert "function PrepareToInstall" in iss_text
+    assert "--prepare-seed" not in iss_text
+    assert "PrepareFailed" not in iss_text
+    assert "RedirectionGuard=no" not in iss_text
     assert '#include "WindowsHostArgs.generated.iss"' in iss_text
     assert "PrepareOverwriteHostArgs(InstalledExe, DesktopHome(''))" in iss_text
     host_args = (
@@ -121,9 +153,13 @@ def test_inno_setup_manifest_defines_default_checked_desktop_shortcut_and_close_
     ]
     assert len(task_lines) == 1
     assert "unchecked" not in task_lines[0].lower()
-    assert 'Name: "{userdesktop}\\Crewden Desktop"' in iss_text
+    assert "AppName=Crewden\n" in iss_text
+    assert 'Name: "{userdesktop}\\Crewden"' in iss_text
     assert "Tasks: desktopicon" in iss_text
-    assert 'Name: "{userprograms}\\Crewden Desktop"' in iss_text
+    assert 'Name: "{userprograms}\\Crewden"' in iss_text
+    assert 'Type: files; Name: "{userprograms}\\Crewden Desktop.lnk"' in iss_text
+    assert 'Type: files; Name: "{userdesktop}\\Crewden Desktop.lnk"' in iss_text
+    assert 'ValueData: "URL:Crewden"' in iss_text
     assert not any(
         "postinstall" in line.lower()
         for line in iss_text.splitlines()
@@ -181,8 +217,8 @@ def test_desktop_shell_protocol_versions() -> None:
     )
     mac_proto = spec["platforms"]["desktop-darwin-arm64"]["shell_protocol"]
     win_proto = spec["platforms"]["desktop-win32-x64"]["shell_protocol"]
-    assert mac_proto == 8
-    assert win_proto == 9
+    assert mac_proto == 16
+    assert win_proto == 17
     assert (
         builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == mac_proto
     )
@@ -264,8 +300,17 @@ def test_windows_desktop_offers_location_only_for_first_install():
     )
     assert "DisableDirPage=auto" in setup
     assert "UsePreviousAppDir=yes" in setup
+    assert "AppendDefaultDirName=no" in setup
+    assert "MinVersion=10.0.17763" in setup
     assert "DefaultDirName={localappdata}\\CrewdenDesktop\\bin" in setup
     assert "PrepareInstallHostArgs(" in setup
+    assert "if FileExists(HostExe) then begin" in setup
+    assert "ssPostInstall" not in setup
+    assert setup.index("function IsWebView2Installed()") < setup.index(
+        "function PrepareToInstall("
+    )
+    prepare_body = setup[setup.index("function PrepareToInstall(") :]
+    assert "if not IsWebView2Installed() then begin" in prepare_body
     assert "uninsdeletevalue" in setup
     assert "if ExitCode = 2 then begin" in setup
     assert "Result := CustomMessage('PathTooLong');" in setup
@@ -626,3 +671,33 @@ def test_desktop_layout_verify_enforces_private_git_for_desktop_only(
         check=False,
     )
     assert ok.returncode == 0, ok.stderr + ok.stdout
+
+
+def test_cua_driver_087_macos_and_windows_bundling_contracts(tmp_path: Path) -> None:
+    bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    assert bda.CUA_DRIVER_VERSION == "0.87.0"
+    assert len(bda.CUA_DRIVER_DARWIN_ARM64_SHA256) == 64
+    assert len(bda.CUA_DRIVER_WIN32_X64_SHA256) == 64
+    assert bda.CUA_DRIVER_WIN32_X64_ARCHIVE == "desktop-cua-driver-win32-x64.zip"
+    assert bda.CUA_DRIVER_WIN32_X64_DESCRIPTOR == "desktop-cua-driver-win32-x64.json"
+
+    fake_zip = tmp_path / "cua-win.zip"
+    fake_zip.write_bytes(b"PK\x03\x04fixture")
+    resolved, sha = bda.ensure_official_cua_driver(
+        tmp_path / "cache", explicit_archive=fake_zip, platform="desktop-win32-x64"
+    )
+    assert resolved == fake_zip.resolve()
+    assert len(sha) == 64
+
+    iss = (ROOT / "packaging/desktop/windows/CrewdenDesktop.iss").read_text(
+        encoding="utf-8"
+    )
+    assert "desktop-cua-driver-win32-x64.json" in iss
+    assert (
+        'desktop-cua-driver-win32-x64.zip"; DestDir: "{app}\\seed-archives"; Flags: ignoreversion nocompression skipifsourcedoesntexist'
+        in iss
+    )
+
+    ps1 = (ROOT / "scripts/build-desktop-windows.ps1").read_text(encoding="utf-8")
+    assert "desktop-cua-driver-win32-x64.zip" in ps1
+    assert "desktop-cua-driver-win32-x64.json" in ps1

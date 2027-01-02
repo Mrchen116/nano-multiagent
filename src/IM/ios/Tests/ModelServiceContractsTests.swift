@@ -3,6 +3,116 @@ import Testing
 @testable import NanoIM
 
 struct ModelServiceContractsTests {
+    @Test func officialReplyLimitEncodesOnlyEditsAndNeverFollowsAnIDChange() throws {
+        let raw = #"""
+        {"revision":"r1","supports_reply_limit":true,"services":[{"provider":"deepseek","source":"deepseek-official",
+         "display_name":"Direct","native":true,"credential_stored":true,"models":[
+           {"id":"v4-pro","max_tokens":512,"reply_limit":512,"legacy_reasoning":true},
+           {"id":"flash","max_tokens":256000,"reply_limit":null}]}],
+         "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[]}]}
+        """#
+        let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
+        #expect(status.supports_reply_limit == true)
+        var draft = ModelServiceDraft(service: status.services[0], revision: status.revision)
+        let saved = draft.savedModels[0]
+        #expect(saved.legacy_reasoning == true)
+        #expect(saved.reply_limit == 512)
+        #expect(draft.savedModels[1].reply_limit == nil)
+        func encodedModels() throws -> [[String: Any]] {
+            let data = try JSONEncoder().encode(draft.payload)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try #require(body["models"] as? [[String: Any]])
+        }
+        draft.display_name = "Renamed"
+        let untouched = try encodedModels()
+        #expect(untouched[0].keys.sorted() == ["id"])
+        #expect(untouched[1].keys.sorted() == ["id"])
+        draft.models[0].replyLimitEdit = "1024"
+        let changed = try encodedModels()
+        #expect(changed[0]["reply_limit"] as? Int == 1024)
+        #expect(changed[1]["reply_limit"] == nil)
+        draft.models[0].replyLimitEdit = ""
+        let cleared = try encodedModels()
+        #expect(cleared[0]["reply_limit"] is NSNull)
+        for invalid in ["0", "1.5", "-1", "9007199254740992"] {
+            draft.models[0].replyLimitEdit = invalid
+            #expect(draft.validationError != nil)
+        }
+        draft.models[0].replyLimitEdit = "1024"
+        draft.models[0].editID("manual", catalog: status.catalog[0])
+        let switched = try encodedModels()
+        #expect(switched[0]["reply_limit"] == nil)
+    }
+
+    @MainActor @Test func builtInReasoningIsReadOnlyAndOldDeepSeekUsesTheReportedSource() throws {
+        let raw = #"""
+        {"revision":"r1","services":[{"provider":"deepseek","source":"deepseek-official","display_name":"Direct",
+          "native":true,"credential_stored":true,"models":[{"id":"v4-pro",
+          "context_window":1048576,"max_tokens":512,"input":["text"],"legacy_capabilities":true,
+          "reasoning":{"kind":"selectable","default":"high","levels":["off","low","high","max"]}}]}],
+          "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[
+            {"id":"auto","reasoning":{"kind":"fixed"}},{"id":"legacy"},
+            {"id":"v4-pro","reasoning":{"kind":"selectable","default":"low","levels":["low","high"]}}]}]}
+        """#
+        let status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(raw.utf8))
+        #expect(status.supports_reply_limit == nil)
+        let state = ModelServicesState(client: IMClient(baseURL: URL(string: "https://im.example.test")!), nodeID: "node")
+        state.status = status
+        #expect(state.availableCatalog.isEmpty)
+        var draft = ModelServiceDraft(service: status.services[0], revision: status.revision)
+        #expect(draft.payload.provider == "deepseek")
+        #expect(draft.payload.source == "deepseek-official")
+        #expect(!draft.allowsURLOverride)
+        AppLocaleOverride.$current.withValue("zh") {
+            #expect(draft.models[0].reasoningSummary == "推理强度 · 关闭 / 低 / 高（默认） / 最高")
+        }
+        AppLocaleOverride.$current.withValue("en") {
+            #expect(draft.models[0].reasoningSummary == "Reasoning · Off / Low / High (default) / Maximum")
+        }
+        let body = try JSONEncoder().encode(draft.payload)
+        #expect(!String(decoding: body, as: UTF8.self).contains("reasoning"))
+        #expect(draft.models[0].legacy_capabilities == true)
+        #expect(draft.payload.models?.first?.context_window == nil)
+        #expect(draft.payload.models?.first?.max_tokens == nil)
+        #expect(draft.payload.models?.first?.input == nil)
+        #expect(!String(decoding: body, as: UTF8.self).contains("legacy_capabilities"))
+        let catalog = status.catalog[0]
+        #expect(catalog.models[0].draft.reasoning?.kind == "fixed")
+        #expect(catalog.models[1].draft.reasoning == nil)
+        AppLocaleOverride.$current.withValue("en") {
+            #expect(catalog.models[1].draft.reasoningSummary == "Reasoning · Level information unavailable")
+        }
+        draft.models[0] = catalog.models[2].draft
+        #expect(draft.models[0].reasoning?.default == "low")
+        #expect(draft.reasoningModel(for: draft.models[0]).reasoning?.default == "high")
+        draft.models[0].editID("auto", catalog: catalog)
+        #expect(draft.reasoningModel(for: draft.models[0]).reasoning?.kind == "fixed")
+        #expect(draft.models[0].reasoning?.kind == "fixed")
+        draft.models[0].editID("manual", catalog: catalog)
+        #expect(draft.models[0].reasoning == nil)
+
+        let proxy = raw.replacingOccurrences(of: #""source":"deepseek-official""#, with: #""source":"deepseek","base_url":"https://proxy.example/v1""#)
+        state.status = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(proxy.utf8))
+        #expect(state.availableCatalog.map(\.provider) == ["deepseek-official"])
+        state.open(try #require(state.status?.services.first))
+        #expect(state.draft?.allowsURLOverride == true)
+        #expect(state.draft?.payload.base_url == "https://proxy.example/v1")
+        #expect(state.draft?.payload.models?.first?.max_tokens == 512)
+        #expect(state.draft?.payload.models?.first?.context_window == 1048576)
+        #expect(state.draft?.payload.models?.first?.input == ["text"])
+    }
+
+    @Test func malformedCapabilitiesDoNotSubmitNewKey() async throws {
+        let origin = URL(string: "https://\(UUID().uuidString).example.test")!
+        let transport = ModelServiceTestTransport(responses: [try snapshotData(revision: "r1")], authConfig: "{}")
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let client = IMClient(baseURL: origin, session: session)
+        let input = ModelServiceSetupInput(action: .discover, protocolName: "openai-responses", base_url: "https://example.test/v1", api_key: "marker")
+        await #expect(throws: (any Error).self) { try await client.modelServices(nodeID: "node", input: input) }
+        #expect(await transport.paths.isEmpty)
+    }
+
     @Test func editingSnapshotPreservesModelMetadataAndOmitsBlankStoredKey() throws {
         let status = try snapshot(revision: "original")
         var draft = ModelServiceDraft(service: try #require(status.services.first), revision: status.revision)
@@ -376,6 +486,8 @@ struct ModelServiceContractsTests {
         let actions = await transport.actions
         #expect(actions == ["discover"])
 
+        let inUse = ModelServiceSetupError(code: "reasoning_effort_in_use", message: "raw")
+        #expect(formatModelServiceError(inUse).contains(L("推理强度", "reasoning effort")))
         let v1Err = ModelServiceSetupError(code: "anthropic_base_url_v1", message: "raw", http_status: 401)
         #expect(formatModelServiceError(v1Err).contains("/v1"))
         let timeout = ModelServiceSetupError(code: "verification_timeout", message: "raw", http_status: 408, failed_model: "model-b")
@@ -469,7 +581,9 @@ private actor ModelServiceTestTransport: HTTPTransport {
     private var operationID: String?
     let status: Int
     let delayNanoseconds: UInt64
-    init(responses: [Data], status: Int = 200, delayNanoseconds: UInt64 = 0) {
+    let authConfig: String
+    init(responses: [Data], status: Int = 200, delayNanoseconds: UInt64 = 0, authConfig: String = #"{"registration_mode":"invite","email_enabled":false,"email_verification_required":false,"password_reset_mode":"admin","oauth_providers":[],"team_name":"Crewden","public_application_enabled":false}"#) {
+        self.authConfig = authConfig
         self.responses = responses
         self.status = status
         self.delayNanoseconds = delayNanoseconds
@@ -478,6 +592,8 @@ private actor ModelServiceTestTransport: HTTPTransport {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
             data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
+        } else if request.url?.path == "/im/v1/auth/config" {
+            data = Data(authConfig.utf8)
         } else {
             if delayNanoseconds > 0 {
                 try await Task.sleep(nanoseconds: delayNanoseconds)

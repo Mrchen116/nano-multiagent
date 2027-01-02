@@ -89,7 +89,7 @@ describe('CLI-3a: windowsHide: true on CliProcess, spawnWindowsSafe, and browser
       );
       execFileSpy.mockImplementation(
         (file: string, args: readonly string[], opts: Record<string, unknown>, cb?: (err: Error | null, stdout: string, stderr: string) => void) => {
-          if (file !== 'powershell.exe') {
+          if (!/[/\\]WindowsPowerShell[/\\]v1\.0[/\\]powershell\.exe$/i.test(file)) {
             return (actualChildProcess.execFile as (...a: unknown[]) => unknown)(file, args, opts, cb);
           }
           if (typeof cb === 'function') cb(new Error('not running'), '', '');
@@ -137,8 +137,10 @@ describe('CLI-3a: windowsHide: true on CliProcess, spawnWindowsSafe, and browser
         const browserMod = await import('../src/computer/browser-connection.js');
         await expect(browserMod.dailyPrerequisites('Default')).rejects.toThrow(/Open daily Chrome on the node/);
         expect(execFileSpy).toHaveBeenCalledWith(
-          'powershell.exe', expect.any(Array),
-          expect.objectContaining({ windowsHide: true }), expect.any(Function),
+          expect.stringMatching(/[/\\]WindowsPowerShell[/\\]v1\.0[/\\]powershell\.exe$/i),
+          expect.any(Array),
+          expect.objectContaining({ windowsHide: true, timeout: 10_000 }),
+          expect.any(Function),
         );
       } finally {
         if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
@@ -264,6 +266,27 @@ describe('CLI-5: case-insensitive SystemRoot fallback & exited-PID tolerance in 
         kill: () => true,
       }),
     ).rejects.toThrow('Access is denied.');
+  });
+
+  it('skips defunct process groups while reaping independent tools of a frozen gateway', async () => {
+    const signals: [number, unknown][] = [];
+    await terminateRuntimeTree(4242, 3000, {
+      platform: 'darwin',
+      execute: async () => ({
+        stdout: [
+          '4242 1 4242 T', '4243 4242 4243 Z', '4244 4242 4244 Ss', '4245 1 4245 S',
+          // The group leader exited, but a reparented tool still belongs to its group.
+          '4246 4242 4246 Z', '4247 1 4246 S',
+        ].join('\n'),
+        stderr: '',
+      }),
+      kill: (target, signal) => {
+        if (Math.abs(target) === 4243) throw Object.assign(new Error('defunct group'), {code: 'EPERM'});
+        signals.push([target, signal]);
+        return true;
+      },
+    });
+    expect(signals).toEqual([[4242, 'SIGSTOP'], [-4244, 'SIGKILL'], [-4246, 'SIGKILL'], [4244, 'SIGKILL'], [-4242, 'SIGKILL']]);
   });
 
   it('closes CliProcess cleanly when subprocess exits concurrently with close()', async () => {

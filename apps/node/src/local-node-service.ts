@@ -1,18 +1,61 @@
 import { type AgentDeletionLedger } from './agent-deletion.js';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import { resolve } from 'node:path';
 import { isPrivateLanHttpOrigin } from './bootstrap.js';
-import { type NodeConfiguration } from './configuration.js';
+import { inspectDailyBrowserStatus } from './browser-pairing.js';
+import { NodeConfiguration } from './configuration.js';
+import { browserPairingFile, gatewayState, manageGateway } from './lifecycle.js';
+import {
+  annotateRestartRequiredWorkers,
+  catalogToDesktopProbeItems,
+  desktopActiveFilePath,
+  probeDesktopWorkers,
+  readLogTail,
+} from './local-admin.js';
 import { type ModelSetup } from './model-setup.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { stitchLocalLongTurnItems } from './local-work-projection.js';
 import { type WorkItem, type WorkTurnPage, type WorkView } from '@nano/product-contracts/im-work-http';
 import { createDaemonModelImporter } from './solo-bridge.js';
-import { type WorkerModelCatalogManager } from './worker-models.js';
+import { configuredWorkerPath } from './service-path.js';
+import { buildWorkerRuntimeCatalog, readWorkerModelsCache, type WorkerModelCatalogManager } from './worker-models.js';
 import { type NodeStore, type InboxStore } from '@nano/personal-assistant';
 import { type AgentConfiguration } from '@nano/product-contracts';
+import {
+  extractDesktopProxySettings,
+  mergeDesktopEnvironment,
+  type DesktopLocalInspectResponse,
+} from '@nano/product-contracts/desktop-local';
 import { type WorkerCatalog } from './worker-catalog-service.js';
 import { type RelaySession } from './relay-session.js';
 import { type RuntimeHosts } from './runtime-hosts.js';
+
+const AUTOSTART_STATUS_CACHE_TTL_MS = 60_000;
+const CHROME_RUNNING_CACHE_TTL_MS = 20_000;
+const WORKER_PROBE_CACHE_TTL_MS = 30_000;
+
+function sameEnvironmentMap(
+  left: Record<string, string> | undefined,
+  right: Record<string, string> | undefined,
+): boolean {
+  const a = left ?? {};
+  const b = right ?? {};
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key]);
+}
+
+async function sameCanonicalPath(left: string, right: string): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    realpath(left).catch(() => resolve(left)),
+    realpath(right).catch(() => resolve(right)),
+  ]);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 interface LocalOptions {
   configPath: string;
@@ -34,6 +77,11 @@ interface LocalOptions {
   resumeChange(operationId: string): Promise<void>;
   reportError(error: unknown): void;
   activeProductTasks(): number;
+  inspectDeps?: {
+    probeDesktopWorkers?: typeof probeDesktopWorkers;
+    inspectDailyBrowserStatus?: typeof inspectDailyBrowserStatus;
+    readLogTail?: typeof readLogTail;
+  };
 }
 
 /** Serve local IPC from the live Node configuration, journal and admission barrier. */
@@ -62,6 +110,245 @@ export function createLocalNodeService(options: LocalOptions) {
     refreshWorkerCatalogAndBroadcast,
   } = options.workers;
   const config = configuration.value;
+  const activeTasksCount = () => {
+    let runningSessions = 0;
+    for (const set of runningSessionsByPartition.values()) runningSessions += set.size;
+    return Math.max(runningSessions, options.activeProductTasks());
+  };
+  const diagnosticsSnapshot = () => ({
+    pid: process.pid,
+    relay: options.connection.health.relay,
+    work: options.connection.workSync.diagnostic,
+    quarantined: inbox.quarantinedCount,
+    inspections: options.connection.health.inspections,
+  });
+
+  // Track config.yaml mtime+size so out-of-band `autostart-on/off` CLI edits sync cleanly without self-invalidating on daemon writes.
+  let lastConfigStamp: string | undefined;
+  let scheduledAtLoginEpoch = 0;
+  let scheduledAtLoginCache: { value: boolean; checkedAtMs: number } | undefined;
+  let scheduledAtLoginInFlight: Promise<boolean> | undefined;
+  let chromeRunningCache: { value: { running: boolean; versionOk: boolean }; checkedAtMs: number } | undefined;
+  let chromeProbeInFlight: Promise<void> | undefined;
+  let workerProbeCache:
+    | {
+        key: string;
+        value: Awaited<ReturnType<typeof probeDesktopWorkers>>;
+        checkedAtMs: number;
+      }
+    | undefined;
+  const probeWorkers = options.inspectDeps?.probeDesktopWorkers ?? probeDesktopWorkers;
+  const inspectBrowser = options.inspectDeps?.inspectDailyBrowserStatus ?? inspectDailyBrowserStatus;
+  const readLogs = options.inspectDeps?.readLogTail ?? readLogTail;
+
+  async function recordOwnConfigMtime(): Promise<void> {
+    const info = await stat(configPath).catch(() => undefined);
+    if (info) lastConfigStamp = `${info.mtimeMs}:${info.size}`;
+  }
+
+  async function syncExternalAutostartFromDisk(): Promise<void> {
+    const info = await stat(configPath).catch(() => undefined);
+    if (!info) return;
+    const stamp = `${info.mtimeMs}:${info.size}`;
+    if (lastConfigStamp !== undefined && stamp === lastConfigStamp) return;
+    try {
+      const disk = await NodeConfiguration.read(configPath);
+      const diskAutostart = disk.value.gateway?.autostart;
+      if (diskAutostart !== config.gateway?.autostart) {
+        if (!config.gateway) config.gateway = {};
+        if (diskAutostart === undefined) delete config.gateway.autostart;
+        else config.gateway.autostart = diskAutostart;
+      }
+      // Only advance stamp after read succeeds so transient file-lock failures retry cleanly.
+      lastConfigStamp = stamp;
+      // Bump epoch and drop any in-flight pre-edit probe so stale results cannot poison the cache.
+      scheduledAtLoginEpoch += 1;
+      scheduledAtLoginCache = undefined;
+      scheduledAtLoginInFlight = undefined;
+      workerProbeCache = undefined;
+    } catch {
+      // Keep live in-memory config and retry mtime sync on the next call.
+    }
+  }
+
+  function refreshScheduledAtLogin(): Promise<boolean> {
+    if (process.platform !== 'win32' || options.stopping() || !existsSync(desktopActiveFilePath(configPath))) {
+      return Promise.resolve(false);
+    }
+    if (!scheduledAtLoginInFlight) {
+      const runEpoch = scheduledAtLoginEpoch;
+      const run = manageGateway(configPath, config, 'autostart-status')
+        .then((res) => {
+          const enabled = res.text === 'enabled';
+          if (!options.stopping() && runEpoch === scheduledAtLoginEpoch) {
+            scheduledAtLoginCache = { value: enabled, checkedAtMs: Date.now() };
+          }
+          return enabled;
+        })
+        .catch(() => scheduledAtLoginCache?.value ?? false)
+        .finally(() => {
+          if (scheduledAtLoginInFlight === run) scheduledAtLoginInFlight = undefined;
+        });
+      scheduledAtLoginInFlight = run;
+    }
+    return scheduledAtLoginInFlight;
+  }
+
+  async function resolveScheduledAtLogin(): Promise<boolean> {
+    if (process.platform !== 'win32' || !existsSync(desktopActiveFilePath(configPath))) return false;
+    if (scheduledAtLoginCache && Date.now() - scheduledAtLoginCache.checkedAtMs < AUTOSTART_STATUS_CACHE_TTL_MS) {
+      return scheduledAtLoginCache.value;
+    }
+    return refreshScheduledAtLogin();
+  }
+
+  function triggerChromeRunningProbe(): void {
+    if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+    if (options.stopping() || chromeProbeInFlight) return;
+    const pairingFile = browserPairingFile(configPath, config.node);
+    const run = inspectBrowser(pairingFile)
+      .then((status) => {
+        if (!options.stopping()) {
+          chromeRunningCache = {
+            value: { running: status.chrome_running, versionOk: status.chrome_version_ok },
+            checkedAtMs: Date.now(),
+          };
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (chromeProbeInFlight === run) chromeProbeInFlight = undefined;
+      });
+    chromeProbeInFlight = run;
+  }
+
+  async function resolveLiveWorkerProbes(
+    workerPath: string | undefined,
+    acpLaunches: Awaited<ReturnType<NodeConfiguration['resolveAcpWorkerLaunchConfigs']>>,
+    force = false,
+  ) {
+    const key = JSON.stringify([
+      workerPath ?? '',
+      acpLaunches.map((item) => [item.id, item.command, item.env ?? null]),
+    ]);
+    if (
+      !force &&
+      workerProbeCache &&
+      workerProbeCache.key === key &&
+      Date.now() - workerProbeCache.checkedAtMs < WORKER_PROBE_CACHE_TTL_MS
+    ) {
+      return workerProbeCache.value;
+    }
+    const probed = await probeWorkers(workerPath, acpLaunches);
+    workerProbeCache = { key, value: probed, checkedAtMs: Date.now() };
+    return probed;
+  }
+
+  async function annotateLiveWorkers(workerRuntimes: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>) {
+    const workerPath = configuredWorkerPath(config.gateway?.environment);
+    const acpLaunches = await configuration.resolveAcpWorkerLaunchConfigs();
+    const localProbes = await resolveLiveWorkerProbes(workerPath, acpLaunches, true);
+    return annotateRestartRequiredWorkers(workerRuntimes, localProbes);
+  }
+
+  async function inspectLiveLocalNode(input: {
+    logQuery?: string;
+    includeLogs?: boolean;
+    includeBrowser?: boolean;
+    probeChrome?: boolean;
+    includeWorkers?: boolean;
+  }): Promise<DesktopLocalInspectResponse> {
+    const desktopManaged = existsSync(desktopActiveFilePath(configPath));
+    if (!desktopManaged) {
+      throw Object.assign(new Error('Local node is not desktop-managed'), { error_code: 'not_desktop_managed' });
+    }
+    const rawState = await gatewayState(configPath);
+    if (
+      rawState &&
+      (rawState.pid !== process.pid ||
+        !rawState.config_path ||
+        !(await sameCanonicalPath(rawState.config_path, configPath)))
+    ) {
+      throw Object.assign(new Error('Gateway state belongs to another process or config'), {
+        error_code: 'state_mismatch',
+      });
+    }
+    const includeLogs = input.includeLogs !== false;
+    const includeBrowser = input.includeBrowser !== false;
+    const probeChrome = includeBrowser && input.probeChrome !== false;
+    const includeWorkers = input.includeWorkers !== false;
+
+    await syncExternalAutostartFromDisk();
+    if (
+      probeChrome &&
+      (!chromeRunningCache || Date.now() - chromeRunningCache.checkedAtMs >= CHROME_RUNNING_CACHE_TTL_MS)
+    ) {
+      triggerChromeRunningProbe();
+    }
+    const workerPath = configuredWorkerPath(config.gateway?.environment);
+    const acpLaunches = includeWorkers ? await configuration.resolveAcpWorkerLaunchConfigs() : [];
+    const { proxy, userEnvironment } = extractDesktopProxySettings(config.gateway?.environment);
+    const [scheduledAtLogin, liveCatalog, rawWorkers, cache, browser, logs] = await Promise.all([
+      resolveScheduledAtLogin(),
+      includeWorkers ? workerModelCatalog.cachedSnapshot().catch(() => undefined) : Promise.resolve(undefined),
+      includeWorkers ? resolveLiveWorkerProbes(workerPath, acpLaunches) : Promise.resolve(undefined),
+      includeWorkers ? readWorkerModelsCache(configuration.ownerRoot) : Promise.resolve(undefined),
+      includeBrowser
+        ? inspectBrowser(browserPairingFile(configPath, config.node), undefined, {
+            chromeRunning: chromeRunningCache?.value ?? { running: false, versionOk: false },
+          })
+        : Promise.resolve(undefined),
+      includeLogs ? readLogs(configPath, input.logQuery) : Promise.resolve([]),
+    ]);
+    const workerRuntimesList = configuration.enabledWorkerRuntimes();
+    const workers =
+      includeWorkers && rawWorkers && cache
+        ? liveCatalog
+          ? annotateRestartRequiredWorkers(liveCatalog, rawWorkers)
+          : catalogToDesktopProbeItems(
+              buildWorkerRuntimeCatalog(config, rawWorkers, cache, new Set(), new Set(), acpLaunches),
+            )
+        : undefined;
+    return {
+      ownership: 'managed_online',
+      node_name: config.node.node_name ?? config.node.node_id ?? hostname(),
+      version: rawState?.release?.version ?? 'source',
+      autostart: config.gateway?.autostart !== false,
+      scheduled_at_login: scheduledAtLogin,
+      ...(rawState?.desktop_proxy_generation ? { desktop_proxy_generation: rawState.desktop_proxy_generation } : {}),
+      diagnostics: diagnosticsSnapshot(),
+      node_id: config.node.node_id,
+      owner_id: config.node.user_id,
+      desktop_managed: true,
+      running: true,
+      ready: rawState ? Boolean(rawState.ready) : !options.stopping(),
+      connected: relay.ready,
+      active_tasks: activeTasksCount(),
+      pid: process.pid,
+      ...(rawState?.runtime_pid ? { runtime_pid: rawState.runtime_pid } : {}),
+      worker_runtime: workerRuntimesList[0] ?? 'dsh',
+      worker_runtimes: workerRuntimesList,
+      ...(workers !== undefined ? { workers } : {}),
+      ...(browser !== undefined ? { browser } : {}),
+      proxy,
+      tool_approval_model: config.llm.tool_approval_model ?? null,
+      guardrail: configuration.guardrailStatus(),
+      registered_models: config.llm.providers.flatMap((provider) =>
+        provider.models.map((model) => ({
+          name: model.name,
+          display_name: model.display_name ?? model.id ?? model.name,
+        })),
+      ),
+      environment: userEnvironment,
+      agents: config.agents.map((agent) => ({
+        agent_id: agent.agent_id,
+        display_name: String(agent.title ?? agent.display_name ?? agent.agent_id),
+        workspace_root: agent.workspace_root,
+      })),
+      logs,
+    };
+  }
+
   function readableAgent(agentId: string, ownerId: string) {
     if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return;
     return agents.find((item) => item.agentId === agentId && item.mode === 'global');
@@ -81,17 +368,39 @@ export function createLocalNodeService(options: LocalOptions) {
     connected: () => relay.ready,
     bindings: () => store.bindings(),
     runtime,
-    diagnostics: () => ({
-      pid: process.pid,
-      relay: options.connection.health.relay,
-      work: options.connection.workSync.diagnostic,
-      quarantined: inbox.quarantinedCount,
-      inspections: options.connection.health.inspections,
-    }),
+    diagnostics: diagnosticsSnapshot,
+    inspect: inspectLiveLocalNode,
     workerSnapshot: () => workerModelCatalog.snapshot(),
-    refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
+    refreshWorkers: async () => {
+      const worker_runtimes = await refreshWorkerCatalogAndBroadcast('always');
+      return { worker_runtimes, workers: await annotateLiveWorkers(worker_runtimes) };
+    },
     updateHolding: () => options.updating(),
-    updateRuntimeSettings: applyNodeRuntimeSettings,
+    updateRuntimeSettings: async (patch) => {
+      await syncExternalAutostartFromDisk();
+      if (patch.environment !== undefined) {
+        let mergedEnvironment: Record<string, string>;
+        try {
+          mergedEnvironment = mergeDesktopEnvironment(config.gateway?.environment, undefined, patch.environment);
+        } catch (error) {
+          throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), {
+            error_code: 'invalid_env_var',
+          });
+        }
+        if (!sameEnvironmentMap(config.gateway?.environment, mergedEnvironment)) {
+          throw Object.assign(new Error('Environment variables changed; restart required'), {
+            error_code: 'restart_required',
+          });
+        }
+      }
+      const result = await applyNodeRuntimeSettings({
+        ...(patch.worker_runtimes !== undefined ? { worker_runtimes: patch.worker_runtimes } : {}),
+        ...(patch.tool_approval_model !== undefined ? { tool_approval_model: patch.tool_approval_model } : {}),
+      });
+      workerProbeCache = undefined;
+      await recordOwnConfigMtime();
+      return result;
+    },
     importModels: async (input) => {
       if (options.updating() || modelSetup.busy) {
         throw Object.assign(new Error('节点正在执行模型变更或更新，请稍后重试'), { error_code: 'node_busy' });
@@ -107,8 +416,18 @@ export function createLocalNodeService(options: LocalOptions) {
       return { synced: true };
     },
     probeAcpWorker: probeNodeAcpWorker,
-    upsertAcpWorker: applyNodeAcpWorkerUpsert,
-    deleteAcpWorker: applyNodeAcpWorkerDelete,
+    upsertAcpWorker: async (runtimeId, input) => {
+      await syncExternalAutostartFromDisk();
+      const result = await applyNodeAcpWorkerUpsert(runtimeId, input);
+      await recordOwnConfigMtime();
+      return { ...result, workers: await annotateLiveWorkers(result.worker_runtimes) };
+    },
+    deleteAcpWorker: async (runtimeId) => {
+      await syncExternalAutostartFromDisk();
+      const result = await applyNodeAcpWorkerDelete(runtimeId);
+      await recordOwnConfigMtime();
+      return { ...result, workers: await annotateLiveWorkers(result.worker_runtimes) };
+    },
     work: {
       check: (agentId, ownerId) => {
         const agent = readableAgent(agentId, ownerId);
@@ -259,5 +578,17 @@ export function createLocalNodeService(options: LocalOptions) {
       return Math.max(runningSessions, options.activeProductTasks());
     },
   });
+  const origStart = localBridge.start.bind(localBridge);
+  localBridge.start = async () => {
+    await origStart();
+    // Warm mtime and Windows autostart-status asynchronously after the bridge starts.
+    // Chrome running status is probed lazily only when an inspect explicitly requests probeChrome.
+    if (!options.stopping()) {
+      void recordOwnConfigMtime();
+      if (process.platform === 'win32' && existsSync(desktopActiveFilePath(configPath))) {
+        void refreshScheduledAtLogin();
+      }
+    }
+  };
   return localBridge;
 }

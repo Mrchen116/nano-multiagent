@@ -283,6 +283,7 @@ pub(super) async fn save(
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
             identity,
             modified: file.modified,
+            size: Some(file.size),
         };
         let remembered = write_private_json(&index, &record).is_ok();
         if remembered {
@@ -306,6 +307,7 @@ struct Staged {
     temp: TempPath,
     identity: Handle,
     modified: SystemTime,
+    size: u64,
 }
 
 fn download_dir(paths: &DesktopPaths) -> Option<PathBuf> {
@@ -354,7 +356,8 @@ async fn transfer(
     let dir = download_dir(&state.paths)
         .filter(|p| p.is_absolute() && p.to_str().is_some())
         .ok_or_else(|| error("download_write"))?;
-    let (file, temp) = NamedTempFile::new_in(dir).map_err(write)?.into_parts();
+    tokio::fs::create_dir_all(&dir).await.map_err(write)?;
+    let (file, temp) = NamedTempFile::new_in(&dir).map_err(write)?.into_parts();
     let mut file = tokio::fs::File::from_std(file);
     let expected = res.content_length();
     let mut total = 0u64;
@@ -382,23 +385,43 @@ async fn transfer(
         return Err(error("download_write"));
     }
     // Windows finalizes the modification time when the last writer closes.
-    let modified = identity
-        .as_file()
-        .metadata()
-        .and_then(|m| m.modified())
-        .map_err(write)?;
+    let meta = identity.as_file().metadata().map_err(write)?;
+    let modified = meta.modified().map_err(write)?;
+    let size = meta.len();
     Ok(Staged {
         temp,
         identity,
         modified,
+        size,
     })
+}
+
+fn persist_noclobber_with_retry(
+    mut temp: TempPath,
+    path: &Path,
+) -> Result<(), tempfile::PathPersistError> {
+    let mut result = temp.persist_noclobber(path);
+    if cfg!(windows) {
+        for delay_ms in [25, 50, 100, 200, 400] {
+            match result {
+                Ok(()) => return Ok(()),
+                Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    temp = e.path;
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    result = temp.persist_noclobber(path);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    result
 }
 
 fn publish(mut temp: TempPath, name: &str) -> std::io::Result<PathBuf> {
     let original = temp.with_file_name(name);
     let mut path = original.clone();
     for i in 1..=1000 {
-        match temp.persist_noclobber(&path) {
+        match persist_noclobber_with_retry(temp, &path) {
             Ok(()) => return Ok(path),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.path,
             Err(e) => return Err(e.error),
@@ -419,6 +442,8 @@ struct Record {
     name: String,
     identity: (u64, u64),
     modified: SystemTime,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 fn record_path(paths: &DesktopPaths, session: &Session, key: &str) -> PathBuf {
@@ -481,10 +506,20 @@ impl Receipt {
                 return None;
             }
         }
-        if !meta.is_file() || meta.modified().ok()? != record.modified {
+        if !meta.is_file()
+            || meta.modified().ok()? != record.modified
+            || record.size.is_some_and(|expected| meta.len() != expected)
+        {
             return None;
         }
         let identity = Handle::from_path(&path).ok()?;
+        if !identity
+            .as_file()
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == meta.len())
+        {
+            return None;
+        }
         if file_identity(identity.as_file()).ok()? != record.identity {
             return None;
         }
@@ -707,13 +742,17 @@ fn mark(_: &fs::File, path: &Path) {
 }
 
 #[cfg(windows)]
-fn marked(_: &fs::File, path: &Path) -> bool {
-    use std::io::Read;
-    let mut data = [0u8; ZONE.len()];
-    fs::File::open(format!("{}:Zone.Identifier", path.display()))
-        .and_then(|mut f| f.read_exact(&mut data))
-        .is_ok()
-        && data == ZONE
+fn marked(file: &fs::File, path: &Path) -> bool {
+    // DEC-W05: keep best-effort `:Zone.Identifier` tagging on download, but do not block opening
+    // tracked files when ADS is absent or modified (exFAT/FAT32/SMB/AV/Unblock). Ownership,
+    // tracked record identity, mtime, size, non-reparse/symlink, and safe extension are verified.
+    use std::os::windows::fs::MetadataExt;
+    let Ok(link_meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    link_meta.is_file()
+        && (link_meta.file_attributes() & 0x400) == 0
+        && file.metadata().is_ok_and(|m| m.is_file())
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -812,23 +851,7 @@ fn launch(target: &str, reveal: bool) -> Reply {
     let accepted = if reveal {
         crate::local_node::open_or_reveal_windows_path(Path::new(target), true).is_ok()
     } else {
-        use windows::{
-            core::{w, HSTRING, PCWSTR},
-            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-        };
-        let file = HSTRING::from(target);
-        let params = HSTRING::new();
-        let instance = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &file,
-                &params,
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        instance.0 as isize > 32
+        crate::local_node::shell_execute_windows_sta(target, None).is_ok()
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let accepted = false;
@@ -839,88 +862,5 @@ fn launch(target: &str, reveal: bool) -> Reply {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn local_records_follow_team_and_account_across_sessions() {
-        let root = tempfile::tempdir().unwrap();
-        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
-            isolated_root: Some(root.path().to_owned()),
-            ..Default::default()
-        })
-        .unwrap();
-        let mut session = Session {
-            key: "team-a".into(),
-            user: "person".into(),
-            epoch: 1,
-            origin: "localhost".into(),
-        };
-        let original = record_path(&paths, &session, "resource");
-        session.epoch += 1;
-        assert_eq!(record_path(&paths, &session, "resource"), original);
-        session.user = "other".into();
-        assert_ne!(record_path(&paths, &session, "resource"), original);
-        session.user = "person".into();
-        session.key = "team-b".into();
-        assert_ne!(record_path(&paths, &session, "resource"), original);
-    }
-
-    #[test]
-    fn only_original_im_resources_and_safe_basenames() {
-        assert!(valid_source("/im/v1/conversations/c-1/images/i_2"));
-        assert!(valid_source("/im/v1/conversations/c-1/attachments/file2"));
-        for path in [
-            "https://elsewhere.invalid/im/v1/conversations/c/images/i",
-            "/im/v1/conversations/c/images/..",
-            "/im/v1/conversations/c/images/i?x=1",
-            "/im/v1/conversations/c/attachments/a/video-stream",
-            "/im/v1/conversations/%2e/images/i",
-            "/im/v1/auth/me",
-        ] {
-            assert!(!valid_source(path), "{path}");
-        }
-        for name in [
-            "../a",
-            "a\\b",
-            "data:stream",
-            "a*",
-            "CON.txt",
-            "con .txt",
-            "COM1",
-            "NUL",
-            "LPT².ini",
-            "a.",
-            "..",
-            ".hidden",
-            "a\u{202e}exe.pdf",
-        ] {
-            assert!(!valid_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn only_mail_composition_fields_are_forwarded() {
-        let normal = "mailto:team+docs@example.org?subject=Draft%20review&body=A%26B";
-        assert_eq!(mail_url(normal).as_deref(), Some(normal));
-        assert_eq!(
-            mail_url("MAILTO:a%40example.org?Subject=你好").unwrap(),
-            "mailto:a@example.org?subject=%E4%BD%A0%E5%A5%BD"
-        );
-        for url in [
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "mailto://a@b.com",
-            "mailto:a",
-            "mailto:a@b.com?bcc=x@y.com",
-            "mailto:a@b.com?attach=file:///x",
-            "mailto:a@b.com?subject=A%0Ab",
-            "mailto:a@b.com?body=A%250db",
-            "mailto:a@b.com?subject=a&subject=b",
-            "mailto:%22a@b.com",
-            "mailto:a@b.com\0",
-        ] {
-            assert_eq!(mail_url(url), None, "{url}");
-        }
-    }
-}
+#[path = "system_actions_tests.rs"]
+mod tests;

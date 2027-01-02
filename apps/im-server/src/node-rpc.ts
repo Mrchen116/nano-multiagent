@@ -14,12 +14,18 @@ export interface LateReplyEvent {
   timeoutMs: number;
 }
 
+export interface UncorrelatedReplyEvent {
+  responseType: string;
+  requestId: string;
+}
+
 interface Transport<Connection> {
   current(nodeId: string): Connection | undefined;
   send(nodeId: string, frame: {type: NodeCommand; payload: object} | {type: 'node.request.cancel'; payload: {target_request_id: string}}): boolean;
   updating(nodeId: string): boolean;
   windows(nodeId: string): boolean;
   onLateReply?(event: LateReplyEvent): void;
+  onUncorrelatedReply?(connection: Connection, event: UncorrelatedReplyEvent): void;
 }
 interface Pending<Connection> {
   connection: Connection | undefined;
@@ -129,7 +135,7 @@ export class NodeRpc<Connection> {
         stop,
       });
       if (abortable) signal?.addEventListener('abort',abort,{once:true});
-      if (!this.transport.send(nodeId, {type:command, payload:{...payload,request_id:requestId,...(carriesDeadline ? {deadline_at:Date.now()+timeoutMs} : {})}})) {
+      if (!this.transport.send(nodeId, {type:command, payload:{...payload,request_id:requestId,...(carriesDeadline ? {deadline_at:Date.now()+timeoutMs, timeout_ms:timeoutMs} : {})}})) {
         cleanup();
         reject(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
       }
@@ -164,7 +170,11 @@ export class NodeRpc<Connection> {
         });
         return true;
       }
-      return uncorrelatedReplies.has(type);
+      if (uncorrelatedReplies.has(type)) {
+        this.transport.onUncorrelatedReply?.(connection, { responseType: type, requestId });
+        return true;
+      }
+      return false;
     }
     if (waiter.connection !== connection || waiter.responseType !== type) return false;
     waiter.complete(payload);

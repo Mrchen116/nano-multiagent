@@ -143,9 +143,10 @@ describe('IM Server Windows NTFS :memory: paths, Usage worker close, loopback IP
       });
       expect(rootRes.statusCode).toBe(200);
       const csp = String(rootRes.headers['content-security-policy'] ?? '');
-      expect(csp).toContain('ws://[::1]:18300');
+      expect(csp).toContain("connect-src 'self'");
       expect(csp).toContain('ws://127.0.0.1:18300');
       expect(csp).toContain('ws://localhost:18300');
+      expect(csp).not.toContain('[::1]');
 
       const corsPreflight = await app.inject({
         method: 'OPTIONS',
