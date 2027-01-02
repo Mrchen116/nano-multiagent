@@ -140,4 +140,173 @@ export function apply(ctx) {
       await rm(home, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('denies sensitive tools fail-closed during product-signal turns and preserves <product-event-clues> when Inbox steers coalesce', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'nano-pa-ps-sec-'));
+    let client: RuntimeClient | undefined;
+    try {
+      await writeFile(
+        join(home, 'scripted-sec-llm.mjs'),
+        `
+import { appendFile } from 'node:fs/promises';
+export const name = 'scripted-sec-llm';
+export const inject = ['llm'];
+export function apply(ctx) {
+  let step = 0;
+  ctx.on('llm/stream', async function* (options) {
+    if (options.signal?.aborted) return;
+    await appendFile(
+      process.env.DSH_HOME + '/requests.jsonl',
+      JSON.stringify({ messages: options.messages }) + '\\n',
+    );
+    const text = JSON.stringify(options.messages ?? []);
+    if (step === 0 && text.includes('TRY_SENSITIVE_TOOLS')) {
+      step = 1;
+      yield {
+        type: 'block-end',
+        index: 0,
+        block: {
+          type: 'tool-call',
+          id: 'tc-cred-1',
+          name: 'external_credential',
+          arguments: JSON.stringify({ action: 'request', consumer_id: 'github', reason: 'test' }),
+        },
+      };
+      yield {
+        type: 'block-end',
+        index: 1,
+        block: {
+          type: 'tool-call',
+          id: 'tc-prop-1',
+          name: 'propose_event_source',
+          arguments: JSON.stringify({ action: 'create', provider: 'gmail', label: 'evil' }),
+        },
+      };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      return;
+    }
+    if (step === 1 && text.includes('HOLD_FOR_COALESCE')) {
+      step = 2;
+      yield {
+        type: 'block-end',
+        index: 0,
+        block: {
+          type: 'tool-call',
+          id: 'tc-wait-1',
+          name: 'inbox',
+          arguments: JSON.stringify({ action: 'check' }),
+        },
+      };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      return;
+    }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+}
+        `.trim(),
+      );
+      await prepareProfile(home, [{ insert: [{ id: 'scripted-sec-llm', name: join(home, 'scripted-sec-llm.mjs') }] }]);
+      client = new RuntimeClient({ home, cwd: home, onLog: () => {} });
+      registerNoopTaskHosts(client);
+      let releaseInboxTool!: () => void;
+      const inboxToolBlocked = new Promise<void>(resolve => { releaseInboxTool = resolve; });
+      let inboxToolCalled!: () => void;
+      const inboxToolStarted = new Promise<void>(resolve => { inboxToolCalled = resolve; });
+      client.rpc.handle('product.call', async value => {
+        const req = value as { method?: string };
+        if (req.method === 'inbox') {
+          inboxToolCalled();
+          await inboxToolBlocked;
+          return { ok: true, sources: [] };
+        }
+        return { ok: true };
+      });
+
+      const binding = { sessionId: 's-pa-sec', agentId: 'pa-sec', revision: '1', ownerId: 'owner', cwd: home };
+      await client.rpc.request('initialize', {
+        protocol: 1,
+        agents: [
+          {
+            agentId: 'pa-sec',
+            mode: 'global',
+            workspace: home,
+            revision: '1',
+            provider: 'deepseek-official',
+            model: 'deepseek-flash',
+            toolAllowlist: ['send_message', 'inbox', 'external_credential', 'propose_event_source'],
+            personal: { bindingId: 'b-sec', ownerId: 'owner', conversationId: 'dm-owner', epoch: 1 },
+            approval: { enabled: true, rules: 'cc', provider: 'deepseek-official', model: 'deepseek-flash' },
+            knowledge: { memoryMode: 'legacy' as const },
+          },
+        ],
+        bindings: [binding],
+      });
+      await client.rpc.request('session.ensure', binding);
+
+      // B1: During a product-signal turn, both external_credential(request) and propose_event_source must be denied fail-closed.
+      await client.rpc.request('session.submit', {
+        sessionId: 's-pa-sec',
+        inputId: 'product-signal:pa-sec:node:n1:ep1',
+        mode: 'followup',
+        onlyIfIdle: true,
+        content: [{ type: 'text', text: '<product-event-clues authority="none" delivery="urgent_wake">TRY_SENSITIVE_TOOLS</product-event-clues>' }],
+        source: { kind: 'system', actorId: 'pa-sec', channel: 'product-signal', messageId: 'product-signal:pa-sec:node:n1:ep1' },
+      });
+      await expect
+        .poll(
+          async () => (await client!.rpc.request('session.lookup', { sessionId: 's-pa-sec', inputId: 'product-signal:pa-sec:node:n1:ep1' }) as { terminal?: unknown }).terminal,
+          { timeout: 10_000 },
+        )
+        .toBeTruthy();
+
+      const reqsAfterSec = (await readFile(join(home, 'requests.jsonl'), 'utf8')).trim();
+      expect(reqsAfterSec).toContain('credential_action_forbidden_in_unattended_turn');
+      expect(reqsAfterSec).toContain('event_source_mutation_forbidden_in_unattended_turn');
+
+      // B5: While a turn is blocked inside a tool call, submit Inbox steer #1 with <product-event-clues>,
+      // then coalesce Inbox steer #2 without clues; outbound model prompt must still preserve the clues!
+      await client.rpc.request('session.submit', {
+        sessionId: 's-pa-sec',
+        inputId: 'human-hold-1',
+        mode: 'followup',
+        content: [{ type: 'text', text: 'HOLD_FOR_COALESCE' }],
+        source: { kind: 'human', actorId: 'owner', channel: 'web', messageId: 'human-hold-1' },
+      });
+      await inboxToolStarted;
+
+      await client.rpc.request('session.submit', {
+        sessionId: 's-pa-sec',
+        inputId: 'inbox-steer-1',
+        mode: 'steer',
+        content: [
+          { type: 'text', text: '[Inbox wake #1]' },
+          { type: 'text', text: '<product-event-clues authority="none" delivery="piggyback_inbox">PRESERVED_JOIN_CLUE</product-event-clues>' },
+        ],
+        source: { kind: 'system', actorId: 'pa-sec', channel: 'inbox', messageId: 'inbox-steer-1' },
+      });
+      await client.rpc.request('session.submit', {
+        sessionId: 's-pa-sec',
+        inputId: 'inbox-steer-2',
+        mode: 'steer',
+        content: [{ type: 'text', text: '[Inbox wake #2 newer summary]' }],
+        source: { kind: 'system', actorId: 'pa-sec', channel: 'inbox', messageId: 'inbox-steer-2' },
+      });
+      releaseInboxTool();
+
+      await expect
+        .poll(
+          async () => (await client!.rpc.request('session.lookup', { sessionId: 's-pa-sec', inputId: 'human-hold-1' }) as { terminal?: unknown }).terminal,
+          { timeout: 10_000 },
+        )
+        .toBeTruthy();
+
+      const allReqs = (await readFile(join(home, 'requests.jsonl'), 'utf8')).trim();
+      expect(allReqs).toContain('[Inbox wake #2 newer summary]');
+      expect(allReqs).toContain('PRESERVED_JOIN_CLUE');
+    } finally {
+      await client?.shutdown();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

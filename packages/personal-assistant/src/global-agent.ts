@@ -1023,7 +1023,7 @@ export class GlobalAgent {
   async collectProductClues(
     config: AgentConfiguration,
     delivery: Exclude<ProductClueDeliveryMode, 'urgent_wake'>,
-  ): Promise<{ text: string; receipts: ProductSignalReceipt[] } | undefined> {
+  ): Promise<{ text: string; receipts: ProductSignalReceipt[]; wokenEpisodes: Map<string, string> } | undefined> {
     if (!config.personal || this.stopped || !this.options.store.lifecycle.allowed(config.agentId)) return undefined;
     try {
       await this.syncProductSignals(config);
@@ -1031,7 +1031,9 @@ export class GlobalAgent {
       this.options.onError(error);
     }
     const nowMs = this.clockNow();
-    const pending = this.options.store.productSignals.pendingPiggyback(config.agentId, nowMs);
+    const pending = this.options.store.productSignals.pendingPiggyback(config.agentId, nowMs, {
+      excludeUrgentOffline: delivery === 'piggyback_proactive_nightly',
+    });
     if (!pending.length) return undefined;
     const timeZone = resolveEffectiveTimeZone(this.options.store.ownerTimezone);
     const text = renderProductEventClues({
@@ -1046,7 +1048,13 @@ export class GlobalAgent {
       object_key: signal.object_key,
       signal_version: signal.signal_version,
     }));
-    return { text, receipts };
+    const wokenEpisodes = new Map<string, string>();
+    for (const signal of pending) {
+      if (signal.signal_type === 'node.offline') {
+        wokenEpisodes.set(signal.object_key, signal.episode_id);
+      }
+    }
+    return { text, receipts, wokenEpisodes };
   }
 
   /** Monotonically mark delivered product clues locally and on IM after durable turn admission. */
@@ -1076,11 +1084,13 @@ export class GlobalAgent {
         const primary = dueUrgent[0]!;
         const inputId = `product-signal:${config.agentId}:${primary.object_key}:${primary.episode_id}`;
         const binding = await this.main(config);
-        const receipts: ProductSignalReceipt[] = dueUrgent.map(signal => ({
-          object_key: signal.object_key,
-          signal_version: signal.signal_version,
-        }));
-        const wokenEpisodes = new Map(dueUrgent.map(signal => [signal.object_key, signal.episode_id]));
+        // Scope each urgent wake & crash-recovery lookup strictly to `primary` so a recovered
+        // submission for computer #1 can never falsely acknowledge an unsubmitted computer #2.
+        const receipts: ProductSignalReceipt[] = [{
+          object_key: primary.object_key,
+          signal_version: primary.signal_version,
+        }];
+        const wokenEpisodes = new Map([[primary.object_key, primary.episode_id]]);
         const prior = await this.options.runtime.request('session.lookup', { sessionId: binding.sessionId, inputId });
         if (prior.accepted) {
           await this.ackProductClues(config, receipts, wokenEpisodes).catch(this.options.onError);
@@ -1089,7 +1099,7 @@ export class GlobalAgent {
         const timeZone = resolveEffectiveTimeZone(this.options.store.ownerTimezone);
         const ownerTarget = this.options.store.toolReferences.conversationRef(config.agentId, config.personal!.conversationId);
         const text = renderProductEventClues({
-          signals: dueUrgent,
+          signals: [primary],
           delivery: 'urgent_wake',
           localTime: formatZonedIso(nowMs, timeZone),
           timeZone,
@@ -1152,7 +1162,7 @@ export class GlobalAgent {
       content,source:{kind:'system',actorId:config.agentId,channel:'inbox',messageId:inputId}});
     if(result.accepted===false || !result.durable)throw new Error('Inbox notification has no durable admission ACK');
     if (clues?.receipts.length) {
-      await this.ackProductClues(config, clues.receipts).catch(this.options.onError);
+      await this.ackProductClues(config, clues.receipts, clues.wokenEpisodes).catch(this.options.onError);
     }
     return result;
   }

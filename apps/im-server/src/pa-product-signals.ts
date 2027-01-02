@@ -6,6 +6,7 @@ import type { PersonalAgents } from './personal-agent.js';
 
 export const DEFAULT_NODE_OFFLINE_GRACE_MS = 5 * 60_000;
 export const DEFAULT_URGENT_DEADLINE_HORIZON_MS = 24 * 60 * 60_000;
+const DUE_NOTIFY_THROTTLE_MS = 5 * 60_000;
 
 export interface ProductSignalsOptions {
   nodeOfflineGraceMs?: number;
@@ -40,6 +41,7 @@ function impactedTaskSignature(tasks: readonly ProductSignalImpactedTask[]): str
 export class PaProductSignals {
   nodeOfflineGraceMs: number;
   urgentDeadlineHorizonMs: number;
+  private readonly lastDueNotifiedAtMs = new Map<string, number>();
 
   constructor(private readonly pa: PersonalAgents, options: ProductSignalsOptions = {}) {
     this.nodeOfflineGraceMs = options.nodeOfflineGraceMs ?? DEFAULT_NODE_OFFLINE_GRACE_MS;
@@ -487,9 +489,13 @@ export class PaProductSignals {
       const acked = Number(row.acked_version);
       const eligibleMs = parseIsoMs(row.eligible_at);
       const unseen = version > notified;
-      const dueUnacked = eligibleMs !== null && eligibleMs <= currentMs && acked < version;
+      const key = String(row.object_key);
+      const throttleKey = `${String(binding.binding_id)}:${key}`;
+      const lastDueAt = this.lastDueNotifiedAtMs.get(throttleKey);
+      const dueThrottled = lastDueAt !== undefined && currentMs - lastDueAt < DUE_NOTIFY_THROTTLE_MS;
+      const dueUnacked = eligibleMs !== null && eligibleMs <= currentMs && acked < version && !dueThrottled;
       if (unseen || dueUnacked) {
-        keys.push({ object_key: String(row.object_key), signal_version: version });
+        keys.push({ object_key: key, signal_version: version });
       }
     }
     return keys;
@@ -498,12 +504,14 @@ export class PaProductSignals {
   /** Advance notified_version only after IM actually delivered a wakeup frame to an online PA node. */
   markNotified(binding: Row, entries: ReadonlyArray<{ object_key: string; signal_version: number }>): void {
     if (!entries.length) return;
+    const nowMs = this.nowMs();
     transaction(this.pa.db, () => {
       const stmt = this.pa.db.prepare(
         'UPDATE pa_product_signals SET notified_version=max(notified_version, ?) WHERE binding_id=? AND object_key=?',
       );
       for (const entry of entries) {
         stmt.run(entry.signal_version, binding.binding_id, entry.object_key);
+        this.lastDueNotifiedAtMs.set(`${String(binding.binding_id)}:${entry.object_key}`, nowMs);
       }
     });
   }
@@ -670,12 +678,15 @@ export class PaProductSignals {
             continue;
           }
           if (effectiveVersion > acked) {
+            const episodeId = String(row.episode_id);
+            const episodeAlreadyAcked =
+              typeof row.acked_episode_id === 'string' && row.acked_episode_id === episodeId;
             signals.push({
               object_key: objectKey,
               signal_type: 'node.offline',
               signal_version: effectiveVersion,
-              wake_policy: 'urgent',
-              episode_id: String(row.episode_id),
+              wake_policy: episodeAlreadyAcked ? 'piggyback' : 'urgent',
+              episode_id: episodeId,
               offline_since: String(row.episode_started_at ?? row.latest_event_at),
               eligible_at: String(row.eligible_at ?? row.latest_event_at),
               computer_node_id: nodeId,

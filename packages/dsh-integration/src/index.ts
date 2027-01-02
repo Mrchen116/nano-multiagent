@@ -2580,15 +2580,35 @@ export default class NanoRuntime {
       } else if (input.mode === 'followup') agent.followup(message);
       else if (input.mode === 'steer') {
         if (message.source.kind === 'nano-system' && message.source.channel === 'inbox') {
-          // Keep one summary for the model, but transfer every replaced wake's receipt ownership.
+          // Keep one summary for the model, but transfer every replaced wake's receipt ownership
+          // and preserve any already-acknowledged `<product-event-clues>` block if the replacement omits one.
           const coalescedInboxIds:string[] = [];
+          const hasProductClues = message.content.some(
+            block => block.type === 'text' && block.text.includes('<product-event-clues'),
+          );
+          let preservedClueBlock: (typeof message.content)[number] | undefined;
           for (const pending of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
             if (pending.source.kind !== 'nano-system' || pending.source.channel !== 'inbox') continue;
             const prior = pending.source as {coalescedInboxIds?:string[]};
             coalescedInboxIds.push(...(prior.coalescedInboxIds ?? []),pending.id);
+            if (!hasProductClues) {
+              const clue = pending.content.find(
+                block => block.type === 'text' && block.text.includes('<product-event-clues'),
+              );
+              if (clue) preservedClueBlock = clue;
+            }
             agent.inbox.remove(pending.id);
           }
-          agent.steer(coalescedInboxIds.length ? freezeMessage({...message,source:{...message.source,coalescedInboxIds}}) : message);
+          const nextContent = preservedClueBlock ? [...message.content, preservedClueBlock] : message.content;
+          agent.steer(
+            coalescedInboxIds.length || preservedClueBlock
+              ? freezeMessage({
+                ...message,
+                content: nextContent,
+                ...(coalescedInboxIds.length ? { source: { ...message.source, coalescedInboxIds } } : {}),
+              })
+              : message,
+          );
         } else agent.steer(message);
       }
       else if (input.mode === 'inject') agent.inject(message);

@@ -30,8 +30,12 @@ export interface ProactiveCoordinatorOptions {
   collectProductClues?(
     agent: AgentConfiguration,
     mode: 'piggyback_proactive_review' | 'piggyback_proactive_nightly' | 'piggyback_schedule',
-  ): Promise<{ text: string; receipts: ProductSignalReceipt[] } | undefined>;
-  ackProductClues?(agent: AgentConfiguration, receipts: readonly ProductSignalReceipt[]): Promise<void>;
+  ): Promise<{ text: string; receipts: ProductSignalReceipt[]; wokenEpisodes?: ReadonlyMap<string, string> } | undefined>;
+  ackProductClues?(
+    agent: AgentConfiguration,
+    receipts: readonly ProductSignalReceipt[],
+    wokenEpisodes?: ReadonlyMap<string, string>,
+  ): Promise<void>;
   onError(error: unknown): void;
   reviewQuietMs?: number;
   nightlyQuietMs?: number;
@@ -296,6 +300,7 @@ export class ProactiveCoordinator {
           }),
           extraText: clues?.text,
           clueReceipts: clues?.receipts,
+          clueWokenEpisodes: clues?.wokenEpisodes,
           onAccepted: () => this.options.store.advanceProactiveNightly(config.agentId, state.lastActivitySeq, cycleKey),
         });
         return;
@@ -314,6 +319,7 @@ export class ProactiveCoordinator {
           text: renderProactiveReviewWake({ localTime, quietMinutes, quietHours, personal: Boolean(config.personal) }),
           extraText: clues?.text,
           clueReceipts: clues?.receipts,
+          clueWokenEpisodes: clues?.wokenEpisodes,
           onAccepted: () => this.options.store.advanceProactiveReviewed(config.agentId, state.lastActivitySeq),
         });
       }
@@ -332,6 +338,7 @@ export class ProactiveCoordinator {
       text: string;
       extraText?: string;
       clueReceipts?: ProductSignalReceipt[];
+      clueWokenEpisodes?: ReadonlyMap<string, string>;
       onAccepted: () => void;
     },
   ): Promise<void> {
@@ -344,7 +351,7 @@ export class ProactiveCoordinator {
         if (prior.accepted) {
           wake.onAccepted();
           if (wake.clueReceipts?.length && this.options.ackProductClues) {
-            await this.options.ackProductClues(config, wake.clueReceipts).catch(this.options.onError);
+            await this.options.ackProductClues(config, wake.clueReceipts, wake.clueWokenEpisodes).catch(this.options.onError);
           }
           return;
         }
@@ -361,7 +368,7 @@ export class ProactiveCoordinator {
         if (submitted.accepted && (submitted as { durable?: boolean }).durable !== false) {
           wake.onAccepted();
           if (wake.clueReceipts?.length && this.options.ackProductClues) {
-            await this.options.ackProductClues(config, wake.clueReceipts).catch(this.options.onError);
+            await this.options.ackProductClues(config, wake.clueReceipts, wake.clueWokenEpisodes).catch(this.options.onError);
           }
         }
       });
@@ -395,7 +402,7 @@ export class ProactiveCoordinator {
       if (clues) {
         productCluesText = clues.text;
         if (clues.receipts.length && this.options.ackProductClues) {
-          await this.options.ackProductClues(config, clues.receipts).catch(this.options.onError);
+          await this.options.ackProductClues(config, clues.receipts, clues.wokenEpisodes).catch(this.options.onError);
         }
       }
     }

@@ -202,7 +202,7 @@ export function assemblePersonalAssistantRuntime(
       available: options.proactive.available,
       syncObservations: (agent, binding) => globalAgent.syncProactiveObservations(agent, binding),
       collectProductClues: (agent, mode) => globalAgent.collectProductClues(agent, mode),
-      ackProductClues: (agent, receipts) => globalAgent.ackProductClues(agent, receipts),
+      ackProductClues: (agent, receipts, wokenEpisodes) => globalAgent.ackProductClues(agent, receipts, wokenEpisodes),
       onError: options.proactive.onError ?? options.onError,
       ...(options.proactive.reviewQuietMs !== undefined ? { reviewQuietMs: options.proactive.reviewQuietMs } : {}),
       ...(options.proactive.nightlyQuietMs !== undefined ? { nightlyQuietMs: options.proactive.nightlyQuietMs } : {}),

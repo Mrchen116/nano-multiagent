@@ -338,8 +338,10 @@ describe('PaProductSignals (IM server)', () => {
     f.insertTask('g1', 't2', { title: '交稿2', status: 'doing' });
     f.service.productSignals.onTasksChanged(['a_worker']);
     expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(false);
-    // v2 is still available for piggyback reads!
-    expect((await f.readSignals()).signals).toHaveLength(1);
+    // v2 is still available for piggyback reads, downgraded to wake_policy='piggyback' since ep-1 was already acked!
+    const v2Read = await f.readSignals();
+    expect(v2Read.signals).toHaveLength(1);
+    expect(v2Read.signals[0]!.wake_policy).toBe('piggyback');
 
     // Revoking an already-offline node resolves open signal immediately, and resolved key is echoed only once.
     // First verify G4-R2-W1: a late out-of-order ack from ep-1 after online -> ep-2 cannot suppress ep-2's urgent wake!
@@ -349,6 +351,13 @@ describe('PaProductSignals (IM server)', () => {
     f.setNodeStatus('n_worker', 'offline');
     await f.ackSignals([{ object_key: 'node:n_worker', signal_version: first.signals[0]!.signal_version }]);
     f.advance(6 * 60_000);
+    expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(true);
+    // S4: After markNotified, immediate heartbeat polls within 5 minutes are throttled; after 5 minutes it re-enables.
+    const dueKeys = f.service.productSignals.pendingUrgentWakeKeys(binding);
+    expect(dueKeys).toHaveLength(1);
+    f.service.productSignals.markNotified(binding, dueKeys);
+    expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(false);
+    f.advance(5 * 60_000 + 1_000);
     expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(true);
 
     f.db.prepare("UPDATE nodes SET revoked_at=datetime('now') WHERE node_id='n_worker'").run();

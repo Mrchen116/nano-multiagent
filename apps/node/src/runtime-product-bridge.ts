@@ -112,7 +112,7 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
         && (submitted as { accepted?: boolean; durable?: boolean })?.accepted !== false
         && (submitted as { durable?: boolean })?.durable !== false
       ) {
-        await options.globalProduct.ackProductClues(agent, clues.receipts).catch((error) => reportError(error));
+        await options.globalProduct.ackProductClues(agent, clues.receipts, clues.wokenEpisodes).catch((error) => reportError(error));
       }
       return { accepted: true, targetSessionId: binding.sessionId };
     },

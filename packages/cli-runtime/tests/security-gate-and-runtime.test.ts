@@ -9,6 +9,7 @@ import {
   HostToolSecurityGate,
   type ActiveTurnContext,
 } from '../src/index.js';
+import { classifyInputSource } from '../src/runtime/cli-main-runtime.js';
 
 const tempDirs: string[] = [];
 
@@ -135,6 +136,19 @@ describe('HostToolSecurityGate fail-closed & interactive approval matrix', () =>
     expect(gate.evaluate('external_credential', { action: 'clear' }, unattendedAllowTurn).allow).toBe(false);
     expect(gate.evaluate('dynamic_mcp', { action: 'mount' }, unattendedAllowTurn).allow).toBe(false);
     expect(gate.evaluate('dynamic_mcp', { action: 'unmount' }, unattendedAllowTurn).allow).toBe(false);
+    expect(gate.evaluate('propose_event_source', { action: 'create' }, unattendedAllowTurn)).toMatchObject({
+      allow: false,
+      code: 'fail_closed',
+    });
+    const classified = classifyInputSource({ kind: 'system', channel: 'product-signal', messageId: 'ps-1' }, true);
+    expect(classified).toMatchObject({ route: 'unattended', interactive: false, isExternalEvent: false });
+    expect(
+      gate.evaluate('propose_event_source', { action: 'create' }, {
+        ...unattendedAllowTurn,
+        inputSource: classified.inputSource,
+        route: classified.route,
+      }),
+    ).toMatchObject({ allow: false, code: 'fail_closed' });
   });
 
   it('routes interactive mutating tools to human approval and enforces owner source_message_id on agent_management', () => {
