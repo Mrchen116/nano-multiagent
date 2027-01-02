@@ -2,9 +2,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Context } from '@deepseek-ai/cordis';
+import { approvalDefaults } from '@nano/product-contracts';
 import { assertCliInvocationMatchesBinding, assertSafeCliBinding } from '@nano/cli-runtime';
 import { canonicalizeGuardPath } from '../src/credentials/guard.js';
+import { evaluationEndpoint } from '../src/evaluation/control.js';
 import { apply as applyHaloRuntime } from '../src/evaluation/halo-runtime.js';
+import { NanoApproval } from '../src/policy/approval.js';
 import { isOrdinaryWorkspaceFile } from '../src/policy/file-approval.js';
 import { DocumentMemory } from '../src/knowledge/document-memory.js';
 import { KnowledgeFiles } from '../src/knowledge/files.js';
@@ -217,9 +221,12 @@ describe('Unit 4: Windows security guards, interpreter bindings, skill boundarie
       tokenMeter: {},
       fs: {},
     };
+    const endpoint = evaluationEndpoint(root);
+    const prevPipeToken = process.env.NANO_EVAL_PIPE_TOKEN;
+    if (endpoint.token) process.env.NANO_EVAL_PIPE_TOKEN = endpoint.token;
     try {
-      applyHaloRuntime(mockHaloCtx as never, {
-        socket: join(root, 'control.sock'),
+      await applyHaloRuntime(mockHaloCtx as never, {
+        socket: endpoint.path,
         workspace,
         agentId: 'agent-1',
         ownerId: 'owner-1',
@@ -237,6 +244,8 @@ describe('Unit 4: Windows security guards, interpreter bindings, skill boundarie
       }
       expect(haloGuard!({ name: 'glob', arguments: { pattern: '*.md' }, agent: { id: 'session-1' } })).toBeUndefined();
     } finally {
+      if (prevPipeToken === undefined) delete process.env.NANO_EVAL_PIPE_TOKEN;
+      else process.env.NANO_EVAL_PIPE_TOKEN = prevPipeToken;
       for (const dispose of disposers) await dispose();
     }
 
@@ -271,5 +280,79 @@ describe('Unit 4: Windows security guards, interpreter bindings, skill boundarie
         async () => 'allowed',
       ),
     ).rejects.toThrow(/proactivity-signals\.md/);
+  });
+
+  it('never fast-allows Windows shell tool pwsh via alwaysAllowTools in NanoApproval', async () => {
+    const ctx = new Context();
+    const rows = new Map<string, unknown>();
+    ctx.provide('tools' as never, { get: () => undefined });
+    ctx.provide('approval' as never, {});
+    ctx.provide('permissionPresets' as never, { registerAuto: () => {} });
+    ctx.provide('llm' as never, {});
+    ctx.provide('agents' as never, {});
+    ctx.provide('workingDirectory' as never, { get: () => tmpdir() });
+    ctx.provide('ccApproval' as never, { review: async () => ({ outcome: 'deny' }) });
+    ctx.provide('codexApproval' as never, { review: async () => ({ outcome: 'deny' }), release: () => {} });
+    ctx.provide('nanoProduct' as never, { call: async () => ({}) });
+    ctx.provide('storageDomain' as never, {
+      open: async () => ({
+        table: (name: string) => ({
+          get: (k: string) => rows.get(`${name}:${k}`),
+          put: async (k: string, v: unknown) => { rows.set(`${name}:${k}`, v); },
+          update: async (k: string, fn: (cur: unknown[]) => unknown[]) => {
+            rows.set(`${name}:${k}`, fn((rows.get(`${name}:${k}`) as unknown[]) ?? []));
+          },
+          delete: async (k: string) => { rows.delete(`${name}:${k}`); },
+          entries: () => rows.entries(),
+        }),
+        close: async () => {},
+      }),
+    });
+    let preExecuteHook:
+      | ((exec: Record<string, unknown>, next: () => Promise<{ kind: string }>) => Promise<{ kind: string; reason?: string }>)
+      | undefined;
+    const origOn = ctx.on.bind(ctx);
+    ctx.on = ((event: string, listener: unknown, options?: unknown) => {
+      if (event === 'tools/pre-execute') preExecuteHook = listener as typeof preExecuteHook;
+      return origOn(event as never, listener as never, options as never);
+    }) as typeof ctx.on;
+    const fiber = ctx.plugin(NanoApproval, () => ({
+      agentId: 'agent-win',
+      revision: '1',
+      workspace: tmpdir(),
+      mode: 'single_thread',
+      provider: 'fixture',
+      model: 'fixture',
+      approval: { ...approvalDefaults, enabled: false, rules: 'codex', alwaysAllowTools: ['pwsh', 'write'], globalRoot: tmpdir() },
+    }) as never);
+    try {
+      await fiber.await();
+      expect(preExecuteHook).toBeTypeOf('function');
+      const agent = {
+        id: 'agent-win',
+        session: {
+          id: 'sess-win',
+          header: { origin: 'user', cwd: tmpdir() },
+          snapshotEvents: () => [
+            { seq: 1, type: 'turn/start', data: { turn: 1 } },
+            { seq: 2, type: 'user/message', data: { source: { kind: 'user', actorId: 'owner-1', channel: 'web', messageId: 'm1' } } },
+          ],
+        },
+      };
+      const allowNext = async () => ({ kind: 'allow' as const });
+      const pwshDecision = await preExecuteHook!(
+        { agent, callId: 'c1', signal: new AbortController().signal, name: 'pwsh', arguments: { command: 'whoami' } },
+        allowNext,
+      );
+      expect(pwshDecision.kind).toBe('ask');
+      expect(pwshDecision.reason).toContain('pwsh');
+      const writeDecision = await preExecuteHook!(
+        { agent, callId: 'c2', signal: new AbortController().signal, name: 'write', arguments: { file_path: 'a.txt', content: 'ok' } },
+        allowNext,
+      );
+      expect(writeDecision.kind).toBe('allow');
+    } finally {
+      await fiber.dispose();
+    }
   });
 });

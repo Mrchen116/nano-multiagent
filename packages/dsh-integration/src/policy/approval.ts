@@ -385,7 +385,7 @@ export class NanoApproval extends Service {
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)
+        || !['bash', 'pwsh', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)
           && !exec.name.startsWith('mcp__')
           && exec.name !== 'computer_use'
           && policy.alwaysAllowTools.includes(exec.name)

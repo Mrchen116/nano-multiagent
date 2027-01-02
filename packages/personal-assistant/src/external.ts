@@ -28,6 +28,34 @@ import {
 import { controlText } from './attention.js';
 import { NodeStore } from './store.js';
 
+const WINDOWS_DEVICE_NAMESPACE_RE = /^(?:\\\\|\/\/)\.(?:\\|\/)/;
+const WINDOWS_NT_PIPE_OR_GLOBAL_RE = /^(?:\\\\|\/\/)\?(?:\\|\/)(?:pipe|globalroot)(?:\\|\/|$)/i;
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/** Reject Windows device/named-pipe paths before `open()` where `O_NONBLOCK` is unavailable.
+ *
+ * Args:
+ *   filePath: Absolute local path supplied for outbound external media/file staging.
+ *   platform: Platform override for deterministic cross-platform tests.
+ * Returns:
+ *   The validated path when it does not target a Windows device or named pipe.
+ */
+export function assertSafeLocalOutboundPath(filePath: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return filePath;
+  if (WINDOWS_DEVICE_NAMESPACE_RE.test(filePath) || WINDOWS_NT_PIPE_OR_GLOBAL_RE.test(filePath)) {
+    throw new Error('Use a regular local file path, not a Windows device or named pipe');
+  }
+  const withoutVerbatim = filePath.replace(/^(?:\\\\|\/\/)\?(?:\\|\/)(?:UNC(?:\\|\/))?/i, '');
+  const normalized = withoutVerbatim.replace(/\\/g, '/');
+  const leaf = normalized.split('/').filter(Boolean).at(-1) ?? '';
+  const withoutStream = leaf.split(':')[0] ?? '';
+  const firstSegment = (withoutStream.split('.')[0] ?? '').trim();
+  if (WINDOWS_RESERVED_DEVICE_RE.test(firstSegment)) {
+    throw new Error('Use a regular local file path, not a Windows reserved device name');
+  }
+  return filePath;
+}
+
 type CompletedMessage = Extract<ChatStreamFact, { kind: 'message_completed' }>;
 
 interface Connection {
@@ -667,7 +695,7 @@ export class ExternalChannels {
       return { url, content_type: existing.mediaType, file_name: existing.fileName ?? name };
     }
 
-    const file = await open(input.path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const file = await open(assertSafeLocalOutboundPath(input.path), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     let bytes: Buffer;
     try {
       const stat = await file.stat();
@@ -716,7 +744,7 @@ export class ExternalChannels {
     const mime = nativeAttachmentMimeType(extname(name));
     const isImage = isRasterImageMime(mime);
     const maxBytes = isImage ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
-    const file = await open(input.path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const file = await open(assertSafeLocalOutboundPath(input.path), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     let bytes: Buffer;
     try {
       const stat = await file.stat();
