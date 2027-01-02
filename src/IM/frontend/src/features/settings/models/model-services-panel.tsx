@@ -348,6 +348,7 @@ export function ModelServicesPanel({ node, embedded = false, initialAdd = false,
         if (draft.source === 'deepseek-official') {
           return {
             id: m.id.trim(), display_name: m.display_name?.trim() || undefined,
+            ...(m.original_name ? { original_name: m.original_name } : {}),
             ...(data?.supports_reply_limit && m.reply_limit !== undefined && { reply_limit: m.reply_limit }),
           };
         }

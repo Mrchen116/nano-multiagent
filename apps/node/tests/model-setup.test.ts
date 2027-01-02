@@ -1088,3 +1088,41 @@ it('keeps the active authenticated directory when a same-key verifier sees only 
   const status = await f.setup.handle({action:'status'});
   expect(status.catalog.find(c=>c.provider===official)?.models.map(m=>m.id)).toEqual(active.map(m=>m.id));
 }));
+
+it('clears stale observed_reasoning on in-place native ID rename and blocks reasoning_effort loss before commit', async () => fixture(async f => {
+  f.config.value.llm = {
+    default_model: 'openai/chat-latest',
+    providers: [{
+      name: 'openai', native: true, credential_stored: true,
+      models: [
+        { name: 'openai/chat-latest', id: 'chat-latest', observed_reasoning: { version: BUILTIN_MODEL_CATALOG_VERSION, default: 'medium', levels: ['low', 'medium', 'high'] } },
+        { name: 'openai/gpt-4.1', id: 'gpt-4.1' },
+      ],
+    }],
+  };
+  f.config.value.agents.push({ agent_id: 'alice', title: 'Alice', workspace_root: f.home, default_model: 'openai/chat-latest', reasoning_effort: 'high', skills_selection_mode: 'explicit_denylist' });
+  const status = await f.setup.handle({ action: 'status' });
+  // (a) In-place rename to a non-reasoning model must drop stale observed_reasoning and reject with reasoning_effort_in_use before probing.
+  const renameRes = await f.save({
+    provider: 'openai', source: 'openai', api_key: '', usage_revision: status.usage_revision,
+    models: [{ id: 'gpt-4.1-mini', original_name: 'openai/chat-latest' }, { id: 'gpt-4.1', original_name: 'openai/gpt-4.1' }],
+  });
+  expect(renameRes.error?.code).toBe('reasoning_effort_in_use');
+  // (b) Replacing into a non-reasoning model must reject with invalid before probing.
+  const replaceRes = await f.save({
+    provider: 'openai', source: 'openai', api_key: '', usage_revision: status.usage_revision,
+    models: [{ id: 'gpt-4.1', original_name: 'openai/gpt-4.1' }],
+    replacements: [{ from: 'openai/chat-latest', to: 'openai/gpt-4.1' }],
+  });
+  expect(replaceRes.error?.code).toBe('invalid');
+  // (c) Without saved reasoning_effort, in-place rename succeeds and clears stale observed_reasoning.
+  delete f.config.value.agents[0]!.reasoning_effort;
+  const fresh = await f.setup.handle({ action: 'status' });
+  const okRes = await f.save({
+    provider: 'openai', source: 'openai', api_key: 'sk-test', base_url: '', usage_revision: fresh.usage_revision,
+    models: [{ id: 'gpt-4.1-mini', original_name: 'openai/chat-latest' }, { id: 'gpt-4.1', original_name: 'openai/gpt-4.1' }],
+  });
+  expect(okRes.error).toBeUndefined();
+  await f.done();
+  expect(f.config.value.llm.providers[0]!.models[0]!.observed_reasoning).toBeUndefined();
+}));

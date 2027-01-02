@@ -46,7 +46,7 @@ function registered(llm:ModelConfiguration) {
 function checkEffort(model:ModelDefinition, provider:ModelProvider, effort:string | null | undefined) {
   if (!effort) return;
   const reasoning = resolveModelReasoning(model, provider);
-  if (reasoning && (reasoning.kind === 'fixed' || !reasoning.levels.some(level=>(level === 'none' ? 'off' : level) === (effort === 'none' ? 'off' : effort)))) {
+  if (!reasoning || reasoning.kind === 'fixed' || !reasoning.levels.some(level=>(level === 'none' ? 'off' : level) === (effort === 'none' ? 'off' : effort))) {
     invalid('The new model does not support a saved reasoning effort. Choose a compatible model.');
   }
 }
@@ -93,7 +93,7 @@ export function projectModelEdit(config:NodeConfiguration, candidate:ModelConfig
     const beforeEntry = before.get(oldName);
     if (!afterEntry || beforeEntry?.model === afterEntry.model) return false;
     const levels = supportedReasoningLevels(afterEntry.model, afterEntry.provider);
-    if (!levels) return Boolean(beforeEntry?.model.reasoning_efforts);
+    if (!levels) return Boolean(beforeEntry && supportedReasoningLevels(beforeEntry.model, beforeEntry.provider)?.length);
     const effort = current.reasoning_effort === 'none' ? 'off' : current.reasoning_effort;
     return !levels.includes(effort) && !levels.includes(current.reasoning_effort);
   });

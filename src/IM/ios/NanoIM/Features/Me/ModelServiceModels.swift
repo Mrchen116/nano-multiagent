@@ -532,6 +532,7 @@ struct ModelServiceDraft: Equatable {
                 if value.display_name?.isEmpty == true { value.display_name = nil }
                 if source == "deepseek-official" {
                     var request = ModelServiceModel(id: value.id, display_name: value.display_name)
+                    request.original_name = value.original_name
                     request.replyLimitEdit = model.replyLimitEdit
                     return request
                 }

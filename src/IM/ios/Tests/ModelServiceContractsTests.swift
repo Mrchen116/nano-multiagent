@@ -123,6 +123,20 @@ struct ModelServiceContractsTests {
         draft.models[0].editID("manual", catalog: status.catalog[0])
         let switched = try encodedModels()
         #expect(switched[0]["reply_limit"] == nil)
+
+        let withUsage = #"""
+        {"revision":"r1","usage_revision":"u1","supports_reply_limit":true,"services":[{"provider":"deepseek","source":"deepseek-official",
+         "display_name":"Direct","native":true,"credential_stored":true,"models":[
+           {"name":"deepseek/v4-pro","id":"v4-pro","max_tokens":512,"reply_limit":512}]}],
+         "catalog":[{"provider":"deepseek-official","display_name":"DeepSeek","models":[]}]}
+        """#
+        let usageStatus = try JSONDecoder().decode(ModelServiceSetupStatus.self, from: Data(withUsage.utf8))
+        var officialDraft = ModelServiceDraft(service: usageStatus.services[0], revision: usageStatus.revision, usageRevision: usageStatus.usage_revision)
+        officialDraft.models[0].editID("deepseek-flash", catalog: usageStatus.catalog[0])
+        let officialBody = try #require(JSONSerialization.jsonObject(with: try JSONEncoder().encode(officialDraft.payload)) as? [String: Any])
+        let officialModels = try #require(officialBody["models"] as? [[String: Any]])
+        #expect(officialModels[0]["original_name"] as? String == "deepseek/v4-pro")
+        #expect(officialModels[0]["id"] as? String == "deepseek-flash")
     }
 
     @MainActor @Test func builtInReasoningIsReadOnlyAndOldDeepSeekUsesTheReportedSource() throws {

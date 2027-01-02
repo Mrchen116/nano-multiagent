@@ -445,7 +445,8 @@ export class ModelSetup {
           id,
           display_name: model.display_name?.trim() || undefined,
         };
-        if (isLegacyNativeProbe(nextModel, previous)) delete nextModel.reasoning;
+        if (old && (old.id ?? old.name) !== id) delete nextModel.observed_reasoning;
+        if ((old && isLegacyNativeProbe(old, previous)) || isLegacyNativeProbe(nextModel, previous)) delete nextModel.reasoning;
         if (source === DEEPSEEK_OFFICIAL) {
           const facts = this.currentDeepSeekModels()?.find(item => item.id === id) ?? bundledOfficial.models.find(item => item.id === id);
           // Older forms echo prefilled values. Omission keeps stored limits;
