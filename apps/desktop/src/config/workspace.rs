@@ -16,6 +16,65 @@ pub enum WorkspaceMode {
 
 pub type DesktopWorkspaceMode = WorkspaceMode;
 
+/// Machine-local Desktop OS notification popup policy.
+///
+/// Controls whether eligible background events submit native OS banners/toasts.
+/// Unread counts, Windows tray red dot / taskbar highlight, and macOS Dock badge /
+/// menu bar red dot remain active regardless of popup mode.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopNotificationPopupMode {
+    #[default]
+    All,
+    Important,
+    None,
+}
+
+impl DesktopNotificationPopupMode {
+    /// Return the canonical wire representation (`all`, `important`, or `none`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Important => "important",
+            Self::None => "none",
+        }
+    }
+
+    /// Parse a canonical wire mode string strictly without silently defaulting unknown values.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "all" => Some(Self::All),
+            "important" => Some(Self::Important),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// Return whether OS popups are currently paused (`none`).
+    pub fn is_paused(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// Normalize a persisted last-active mode so unpausing can never restore `none`.
+    pub fn normalize_last_active(self) -> Self {
+        match self {
+            Self::None => Self::All,
+            other => other,
+        }
+    }
+
+    /// Return whether an eligible Desktop notification `kind` may submit an OS banner/toast.
+    ///
+    /// Unknown kinds fail quiet under `Important` so future routine events never surprise users.
+    pub fn allows_os_popup(self, kind: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Important => matches!(kind, "mention" | "chat_permission"),
+            Self::None => false,
+        }
+    }
+}
+
 impl WorkspaceMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -78,6 +137,10 @@ pub struct PersistedHostConfig {
     pub display_zoom_percent: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_locale: Option<String>,
+    #[serde(default)]
+    pub notification_popup_mode: DesktopNotificationPopupMode,
+    #[serde(default)]
+    pub last_active_notification_popup_mode: DesktopNotificationPopupMode,
 }
 
 pub(crate) fn is_lan_uuid(id: &str) -> bool {
@@ -429,6 +492,8 @@ impl Default for PersistedHostConfig {
             saved_workspaces: Vec::new(),
             display_zoom_percent: default_display_zoom_percent(),
             display_locale: None,
+            notification_popup_mode: DesktopNotificationPopupMode::All,
+            last_active_notification_popup_mode: DesktopNotificationPopupMode::All,
         }
     }
 }
@@ -477,6 +542,8 @@ mod tests {
             saved_workspaces: Vec::new(),
             display_zoom_percent: 100,
             display_locale: None,
+            notification_popup_mode: DesktopNotificationPopupMode::All,
+            last_active_notification_popup_mode: DesktopNotificationPopupMode::All,
         };
 
         assert!(cfg.ensure_workspaces_initialized(true, true, &sessions, 300));

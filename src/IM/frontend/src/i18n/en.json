@@ -389,6 +389,27 @@
         "zoomReset": "Reset",
         "zoomSaveError": "Failed to save display zoom. Please try again."
       },
+      "notifications": {
+        "heading": "Desktop notifications",
+        "subtitle": "Choose when this computer shows OS notification banners; tray, menu bar, and icon unread indicators stay active.",
+        "modes": {
+          "all": {
+            "label": "All new messages",
+            "description": "Show desktop banners for new messages, @mentions, pending tool approvals, and join requests."
+          },
+          "important": {
+            "label": "Important alerts only",
+            "description": "Show banners only for @mentions and pending tool approvals; regular messages update status bar and icon indicators only."
+          },
+          "none": {
+            "label": "Off (status bar & icon only)",
+            "description": "Never show OS banners or toasts; keep tray/menu bar red dot, badge count, and taskbar highlight."
+          }
+        },
+        "osHint": "Banner style and Focus / Do Not Disturb also follow your OS notification settings. You can also toggle pause from the tray or menu bar.",
+        "upgradeHint": "Install the latest Crewden Desktop package to configure desktop notification popup modes in-app.",
+        "saveError": "Failed to save desktop notification settings. Please try again."
+      },
       "actions": {
         "save": "Save",
         "saveAccount": "Save account",

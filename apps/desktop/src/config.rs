@@ -37,8 +37,9 @@ pub use storage::{
 };
 pub(crate) use workspace::{is_lan_uuid, lan_id};
 pub use workspace::{
-    DesktopWorkspaceMode, PendingServerSwitch, PersistedHostConfig, SavedWorkspaceEntry,
-    WorkspaceMode, DEFAULT_SOLO_IM_PORT, DEFAULT_SOLO_WORKSPACE_LABEL, SOLO_STORAGE_KEY,
+    DesktopNotificationPopupMode, DesktopWorkspaceMode, PendingServerSwitch, PersistedHostConfig,
+    SavedWorkspaceEntry, WorkspaceMode, DEFAULT_SOLO_IM_PORT, DEFAULT_SOLO_WORKSPACE_LABEL,
+    SOLO_STORAGE_KEY,
 };
 
 #[derive(Debug, Clone, Default)]

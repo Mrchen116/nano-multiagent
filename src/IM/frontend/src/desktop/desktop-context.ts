@@ -151,6 +151,7 @@ function normalizeBootContext(
     soloStartupError: raw.soloStartupError ?? null,
     lastRemoteImOrigin: raw.lastRemoteImOrigin ?? null,
     ...(raw.displayZoomPercent !== undefined ? { displayZoomPercent: raw.displayZoomPercent } : {}),
+    ...(raw.notificationPopupMode !== undefined ? { notificationPopupMode: raw.notificationPopupMode } : {}),
   };
 }
 

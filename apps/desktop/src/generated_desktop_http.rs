@@ -11,6 +11,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
         .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
         .route("/desktop/v1/display/preferences", put(handle_put_display_preferences).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_display_update_prefs_reply))))
+        .route("/desktop/v1/notifications/preferences", put(handle_put_notification_preferences).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_notification_update_prefs_reply))))
         .route("/desktop/v1/network-proxy", get(network_proxy::get_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
         .route("/desktop/v1/network-proxy", put(network_proxy::put_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
         .route("/desktop/v1/usage/preference", get(usage::preference).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
@@ -107,7 +108,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!((request.method().as_str(), request.uri().path()),
-                ("GET", "/desktop/internal/status") | ("POST", "/desktop/internal/reload-assets") | ("POST", "/desktop/internal/deep-link") | ("POST", "/desktop/internal/window-attention") | ("POST", "/desktop/internal/shutdown") | ("GET", "/desktop/v1/context") | ("PUT", "/desktop/v1/display/preferences") | ("GET", "/desktop/v1/network-proxy") | ("PUT", "/desktop/v1/network-proxy") | ("GET", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/event") | ("GET", "/desktop/ws/read-history") | ("GET", "/desktop/v1/read-history/state") | ("POST", "/desktop/v1/read-history/read") | ("POST", "/desktop/v1/read-history/write") | ("POST", "/desktop/v1/attention") | ("GET", "/desktop/v1/updater") | ("POST", "/desktop/v1/updater/check") | ("PUT", "/desktop/v1/updater/preferences") | ("POST", "/desktop/v1/updater/apply") | ("POST", "/desktop/v1/updater/cancel") | ("POST", "/desktop/v1/updater/open-installer") | ("POST", "/desktop/v1/updater/dismiss") | ("PUT", "/desktop/v1/server") | ("GET", "/desktop/v1/workspaces") | ("POST", "/desktop/v1/workspaces/manage") | ("POST", "/desktop/v1/server/pending/dismiss") | ("POST", "/desktop/v1/seed/retry") | ("POST", "/desktop/v1/solo/retry") | ("GET", "/desktop/v1/lan/status") | ("POST", "/desktop/v1/lan/notice") | ("POST", "/desktop/v1/lan/acknowledge") | ("POST", "/desktop/v1/lan/retry") | ("POST", "/desktop/v1/lan/verify") | ("POST", "/desktop/v1/lan/commit") | ("GET", "/desktop/v1/solo/network") | ("PUT", "/desktop/v1/solo/network") | ("POST", "/desktop/v1/solo/docker-export") | ("POST", "/desktop/v1/solo/docker-export/reveal") | ("POST", "/desktop/v1/open-external") | ("POST", "/desktop/v1/system/open-desktop-permissions") | ("POST", "/desktop/v1/open-mail") | ("POST", "/desktop/v1/attachment/save") | ("POST", "/desktop/v1/attachment/status") | ("POST", "/desktop/v1/attachment/preview") | ("POST", "/desktop/v1/attachment/cancel") | ("POST", "/desktop/v1/attachment/action") | ("POST", "/desktop/v1/image-viewer/open") | ("POST", "/desktop/v1/image-viewer/invalidate") | ("GET", "/desktop/v1/local-node/solo-assets") | ("POST", "/desktop/v1/local-node/import-solo-models") | ("POST", "/desktop/v1/local-node/clone-solo-agent") | ("POST", "/desktop/v1/local-node/probe-workers") | ("POST", "/desktop/v1/local-node/refresh-workers") | ("POST", "/desktop/v1/local-node/acp-workers/probe") | ("POST", "/desktop/v1/local-node/acp-workers/upsert") | ("POST", "/desktop/v1/local-node/acp-workers/delete") | ("POST", "/desktop/v1/local-node/browser") | ("POST", "/desktop/v1/local-node/connect") | ("POST", "/desktop/v1/local-node/lifecycle") | ("PUT", "/desktop/v1/local-node/config") | ("POST", "/desktop/v1/workspace/open") | ("POST", "/desktop/v1/workspace/pick-directory") | ("POST", "/desktop/v1/workspace/file-meta") | ("POST", "/desktop/v1/workspace/file-read") | ("POST", "/desktop/v1/trajectory/prepare") | ("POST", "/desktop/v1/work/prepare") | ("GET", "/desktop/v1/sidebar/state") | ("PUT", "/desktop/v1/sidebar/preferences") | ("POST", "/desktop/v1/sidebar/events/prepare") | ("POST", "/desktop/v1/sidebar/browser/open") | ("POST", "/desktop/v1/sidebar/browser/action") | ("POST", "/desktop/v1/sidebar/browser/snapshot") | ("POST", "/desktop/v1/sidebar/browser/download/action") | ("POST", "/desktop/v1/sidebar/recent/delete") | ("POST", "/desktop/v1/sidebar/conversation/close") | ("POST", "/desktop/v1/sidebar/terminal/create") | ("POST", "/desktop/v1/sidebar/terminal/close") | ("POST", "/desktop/v1/auth/oauth/start") | ("POST", "/desktop/v1/auth/oauth/link") | ("POST", "/desktop/v1/auth/oauth/cancel") | ("POST", "/im/v1/auth/login") | ("POST", "/im/v1/auth/register") | ("POST", "/im/v1/auth/setup") | ("POST", "/im/v1/auth/pair-redeem") | ("POST", "/im/v1/auth/oauth/exchange") | ("POST", "/im/v1/auth/refresh") | ("POST", "/im/v1/auth/logout")) {
+                ("GET", "/desktop/internal/status") | ("POST", "/desktop/internal/reload-assets") | ("POST", "/desktop/internal/deep-link") | ("POST", "/desktop/internal/window-attention") | ("POST", "/desktop/internal/shutdown") | ("GET", "/desktop/v1/context") | ("PUT", "/desktop/v1/display/preferences") | ("PUT", "/desktop/v1/notifications/preferences") | ("GET", "/desktop/v1/network-proxy") | ("PUT", "/desktop/v1/network-proxy") | ("GET", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/event") | ("GET", "/desktop/ws/read-history") | ("GET", "/desktop/v1/read-history/state") | ("POST", "/desktop/v1/read-history/read") | ("POST", "/desktop/v1/read-history/write") | ("POST", "/desktop/v1/attention") | ("GET", "/desktop/v1/updater") | ("POST", "/desktop/v1/updater/check") | ("PUT", "/desktop/v1/updater/preferences") | ("POST", "/desktop/v1/updater/apply") | ("POST", "/desktop/v1/updater/cancel") | ("POST", "/desktop/v1/updater/open-installer") | ("POST", "/desktop/v1/updater/dismiss") | ("PUT", "/desktop/v1/server") | ("GET", "/desktop/v1/workspaces") | ("POST", "/desktop/v1/workspaces/manage") | ("POST", "/desktop/v1/server/pending/dismiss") | ("POST", "/desktop/v1/seed/retry") | ("POST", "/desktop/v1/solo/retry") | ("GET", "/desktop/v1/lan/status") | ("POST", "/desktop/v1/lan/notice") | ("POST", "/desktop/v1/lan/acknowledge") | ("POST", "/desktop/v1/lan/retry") | ("POST", "/desktop/v1/lan/verify") | ("POST", "/desktop/v1/lan/commit") | ("GET", "/desktop/v1/solo/network") | ("PUT", "/desktop/v1/solo/network") | ("POST", "/desktop/v1/solo/docker-export") | ("POST", "/desktop/v1/solo/docker-export/reveal") | ("POST", "/desktop/v1/open-external") | ("POST", "/desktop/v1/system/open-desktop-permissions") | ("POST", "/desktop/v1/open-mail") | ("POST", "/desktop/v1/attachment/save") | ("POST", "/desktop/v1/attachment/status") | ("POST", "/desktop/v1/attachment/preview") | ("POST", "/desktop/v1/attachment/cancel") | ("POST", "/desktop/v1/attachment/action") | ("POST", "/desktop/v1/image-viewer/open") | ("POST", "/desktop/v1/image-viewer/invalidate") | ("GET", "/desktop/v1/local-node/solo-assets") | ("POST", "/desktop/v1/local-node/import-solo-models") | ("POST", "/desktop/v1/local-node/clone-solo-agent") | ("POST", "/desktop/v1/local-node/probe-workers") | ("POST", "/desktop/v1/local-node/refresh-workers") | ("POST", "/desktop/v1/local-node/acp-workers/probe") | ("POST", "/desktop/v1/local-node/acp-workers/upsert") | ("POST", "/desktop/v1/local-node/acp-workers/delete") | ("POST", "/desktop/v1/local-node/browser") | ("POST", "/desktop/v1/local-node/connect") | ("POST", "/desktop/v1/local-node/lifecycle") | ("PUT", "/desktop/v1/local-node/config") | ("POST", "/desktop/v1/workspace/open") | ("POST", "/desktop/v1/workspace/pick-directory") | ("POST", "/desktop/v1/workspace/file-meta") | ("POST", "/desktop/v1/workspace/file-read") | ("POST", "/desktop/v1/trajectory/prepare") | ("POST", "/desktop/v1/work/prepare") | ("GET", "/desktop/v1/sidebar/state") | ("PUT", "/desktop/v1/sidebar/preferences") | ("POST", "/desktop/v1/sidebar/events/prepare") | ("POST", "/desktop/v1/sidebar/browser/open") | ("POST", "/desktop/v1/sidebar/browser/action") | ("POST", "/desktop/v1/sidebar/browser/snapshot") | ("POST", "/desktop/v1/sidebar/browser/download/action") | ("POST", "/desktop/v1/sidebar/recent/delete") | ("POST", "/desktop/v1/sidebar/conversation/close") | ("POST", "/desktop/v1/sidebar/terminal/create") | ("POST", "/desktop/v1/sidebar/terminal/close") | ("POST", "/desktop/v1/auth/oauth/start") | ("POST", "/desktop/v1/auth/oauth/link") | ("POST", "/desktop/v1/auth/oauth/cancel") | ("POST", "/im/v1/auth/login") | ("POST", "/im/v1/auth/register") | ("POST", "/im/v1/auth/setup") | ("POST", "/im/v1/auth/pair-redeem") | ("POST", "/im/v1/auth/oauth/exchange") | ("POST", "/im/v1/auth/refresh") | ("POST", "/im/v1/auth/logout")) {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -225,6 +226,7 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/internal/shutdown"),
     ("GET", "/desktop/v1/context"),
     ("PUT", "/desktop/v1/display/preferences"),
+    ("PUT", "/desktop/v1/notifications/preferences"),
     ("GET", "/desktop/v1/network-proxy"),
     ("PUT", "/desktop/v1/network-proxy"),
     ("GET", "/desktop/v1/usage/preference"),
@@ -448,6 +450,9 @@ pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, 
 pub(crate) const DISPLAY_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/display/preferences", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
+pub(crate) const NOTIFICATION_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/notifications/preferences", timeout: TimeoutClass::ClientDefault };
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
@@ -650,13 +655,20 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         obj.get("code").is_some_and(|v| v.is_string())
         && obj.get("message").is_some_and(|v| v.is_string())
         && obj.get("config_path").is_none_or(|v| v.is_string())) || v.is_null())
-        && obj.get("display_zoom_percent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150)))
+        && obj.get("display_zoom_percent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150))
+        && obj.get("notification_popup_mode").is_none_or(|v| matches!(v.as_str(), Some("all" | "important" | "none"))))
 }
 
 pub(super) fn valid_display_update_prefs_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("zoom_percent").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150))
         && obj.get("locale").is_none_or(|v| matches!(v.as_str(), Some("zh" | "en"))))
+}
+
+pub(super) fn valid_notification_update_prefs_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("popup_mode").is_some_and(|v| matches!(v.as_str(), Some("all" | "important" | "none")))
+        && obj.get("popups_paused").is_some_and(|v| v.is_boolean()))
 }
 
 pub(super) fn valid_network_proxy_reply(v: &Value) -> bool {
@@ -1626,6 +1638,7 @@ pub(crate) const WINDOW_AUTOSTART: &str = "crewden:login-autostart-changed";
 pub(crate) const WINDOW_CONTEXT: &str = "crewden:host-context-updated";
 pub(crate) const WINDOW_RELOAD: &str = "crewden:before-hot-reload";
 pub(crate) const WINDOW_ZOOM: &str = "crewden:display-zoom-changed";
+pub(crate) const WINDOW_NOTIFICATIONS: &str = "crewden:desktop-notification-preferences";
 
 pub(super) fn valid_trajectory_authorize(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|

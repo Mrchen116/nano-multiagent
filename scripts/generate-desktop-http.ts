@@ -25,7 +25,7 @@ const handlers = {
   internalDeepLink: 'handle_internal_deep_link', internalAttention: 'handle_internal_attention', internalShutdown: 'handle_internal_shutdown',
   readHistorySocket: 'handle_history_socket', readHistoryState: 'handle_history_state', readHistoryRead: 'handle_history_read', readHistoryWrite: 'handle_history_write',
   usagePreference: 'usage::preference', setUsagePreference: 'usage::choose', usageEvent: 'usage::event',
-  context: 'handle_get_context', displayUpdatePrefs: 'handle_put_display_preferences', networkProxy: 'network_proxy::get_network_proxy', updateNetworkProxy: 'network_proxy::put_network_proxy', attention: 'handle_v1_attention', updater: 'handle_get_updater',
+  context: 'handle_get_context', displayUpdatePrefs: 'handle_put_display_preferences', notificationUpdatePrefs: 'handle_put_notification_preferences', networkProxy: 'network_proxy::get_network_proxy', updateNetworkProxy: 'network_proxy::put_network_proxy', attention: 'handle_v1_attention', updater: 'handle_get_updater',
   updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
@@ -96,7 +96,7 @@ const constant = (name: string, route: Binding, testOnly = false) =>
 const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','dismissPendingServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authOAuthExchange','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
-  ...(['displayUpdatePrefs','usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
+  ...(['displayUpdatePrefs','notificationUpdatePrefs','usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
     'authOAuthStart','authOAuthLink','authOAuthCancel',
     'localSoloAssets','localImportSoloModels','localCloneSoloAgent','openDesktopPermissions','workspacePickDirectory','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
     'imageViewerOpen','imageViewerState','imageViewerInvalidate',

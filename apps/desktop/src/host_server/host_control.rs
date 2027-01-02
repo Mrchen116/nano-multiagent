@@ -264,6 +264,35 @@ pub(super) async fn handle_put_display_preferences(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct NotificationPrefsBody {
+    popup_mode: String,
+}
+
+pub(super) async fn handle_put_notification_preferences(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<NotificationPrefsBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let Some(mode) = crate::config::DesktopNotificationPopupMode::parse(&body.popup_mode) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported notification popup mode: {}", body.popup_mode),
+        );
+    };
+    match crate::notifications::set_notification_popup_mode(&state, mode) {
+        Ok(saved) => Json(json!({
+            "popup_mode": saved.as_str(),
+            "popups_paused": saved.is_paused(),
+        }))
+        .into_response(),
+        Err((status, msg)) => json_error(status, msg),
+    }
+}
+
 pub(super) async fn handle_put_updater_preferences(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,

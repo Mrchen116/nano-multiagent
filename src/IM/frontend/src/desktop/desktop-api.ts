@@ -6,6 +6,9 @@ import {
   type DesktopDisplayPreferencesInput,
   type DesktopDisplayPreferencesReply,
   type DesktopDisplayZoomAction,
+  type DesktopNotificationPopupMode,
+  type DesktopNotificationPreferencesInput,
+  type DesktopNotificationPreferencesReply,
   type DesktopHistoryWrite,
   type DesktopImportSoloModelsInput,
   type DesktopImportSoloModelsResponse,
@@ -66,6 +69,9 @@ export type {
   DesktopDisplayPreferencesInput,
   DesktopDisplayPreferencesReply,
   DesktopDisplayZoomAction,
+  DesktopNotificationPopupMode,
+  DesktopNotificationPreferencesInput,
+  DesktopNotificationPreferencesReply,
   DesktopImportSoloModelsInput,
   DesktopImportSoloModelsResponse,
   DesktopManageWorkspaceInput,
@@ -662,6 +668,13 @@ export function updateDesktopDisplayPreferences(
   input: DesktopDisplayPreferencesInput,
 ): Promise<DesktopDisplayPreferencesReply> {
   return hostFetchJson(desktopRequest("displayUpdatePrefs", input));
+}
+
+/** Persist and apply machine-local Desktop OS notification popup mode (`all`, `important`, or `none`). */
+export function updateDesktopNotificationPreferences(
+  input: DesktopNotificationPreferencesInput,
+): Promise<DesktopNotificationPreferencesReply> {
+  return hostFetchJson(desktopRequest("notificationUpdatePrefs", input));
 }
 
 /** Mint a 20s one-time ticket for the Desktop sidebar events WebSocket. */

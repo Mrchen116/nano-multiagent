@@ -44,6 +44,7 @@ pub trait DesktopUiBridge: Send + Sync {
     fn close_image_viewer_window(&self) {}
     fn set_locale(&self, _locale: &str) {}
     fn apply_display_zoom(&self, _zoom_percent: u16) {}
+    fn notification_preferences_changed(&self, _mode: crate::config::DesktopNotificationPopupMode) {}
     fn pick_directory(
         &self,
         _initial_dir: Option<PathBuf>,
@@ -83,6 +84,7 @@ pub struct NoopUiBridge {
     pub pending_route: Mutex<Option<String>>,
     pub display_zoom_percent: Mutex<Option<u16>>,
     pub locale: Mutex<Option<String>>,
+    pub notification_popup_mode: Mutex<Option<crate::config::DesktopNotificationPopupMode>>,
     pub directory_picker_hook: Mutex<Option<DirectoryPickerHook>>,
 }
 
@@ -178,6 +180,10 @@ impl DesktopUiBridge for NoopUiBridge {
 
     fn apply_display_zoom(&self, zoom_percent: u16) {
         *self.display_zoom_percent.lock().unwrap() = Some(zoom_percent);
+    }
+
+    fn notification_preferences_changed(&self, mode: crate::config::DesktopNotificationPopupMode) {
+        *self.notification_popup_mode.lock().unwrap() = Some(mode);
     }
 
     fn open_image_viewer_window(&self, viewer_id: &str, title: &str) {

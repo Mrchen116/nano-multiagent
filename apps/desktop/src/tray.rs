@@ -79,6 +79,7 @@ impl MainWindowMinimum {
 struct TrayMenuItems {
     open_main: MenuItem<tauri::Wry>,
     open_nodes: MenuItem<tauri::Wry>,
+    pause_notifications: CheckMenuItem<tauri::Wry>,
     check_update: MenuItem<tauri::Wry>,
     auto_update: CheckMenuItem<tauri::Wry>,
     start_node: MenuItem<tauri::Wry>,
@@ -101,7 +102,6 @@ pub struct TauriUiCoordinator {
     #[cfg(target_os = "macos")]
     display_zoom_menu: Mutex<Option<crate::display_zoom::DisplayZoomMenuHandles>>,
     taskbar_attention: Arc<Mutex<crate::taskbar_badge::WindowsTaskbarAttentionTracker>>,
-    #[cfg(target_os = "windows")]
     tray_dot_shown: Arc<Mutex<bool>>,
     updater_phase: Mutex<String>,
     updater_target_version: Mutex<Option<String>>,
@@ -194,7 +194,6 @@ impl Default for TauriUiCoordinator {
             taskbar_attention: Arc::new(Mutex::new(
                 crate::taskbar_badge::WindowsTaskbarAttentionTracker::default(),
             )),
-            #[cfg(target_os = "windows")]
             tray_dot_shown: Arc::new(Mutex::new(false)),
             updater_phase: Mutex::new("idle".to_string()),
             updater_target_version: Mutex::new(None),
@@ -428,16 +427,16 @@ impl TauriUiCoordinator {
             };
             #[cfg(not(target_os = "windows"))]
             {
-                let _ = (action, show_dot);
+                let _ = action;
                 let current_unread = *self.tray_unread.lock().unwrap();
                 crate::taskbar_badge::apply_macos_dock_badge(&win, current_unread);
             }
             #[cfg(target_os = "windows")]
             {
                 crate::taskbar_badge::apply_windows_taskbar_attention(&win, action);
-                let tray_icon = self.tray_icon.lock().unwrap().clone();
-                sync_windows_tray_icon_dot(tray_icon.as_ref(), &self.tray_dot_shown, show_dot);
             }
+            let tray_icon = self.tray_icon.lock().unwrap().clone();
+            sync_tray_icon_dot(tray_icon.as_ref(), &self.tray_dot_shown, show_dot);
             if let Some(ref route) = effective_route {
                 self.set_current_route(route.clone());
                 if let Ok(encoded) = serde_json::to_string(route) {
@@ -581,16 +580,12 @@ impl TauriUiCoordinator {
         };
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = show_dot;
             // Apply any unread count accumulated while running silently in `--background` mode.
             let current_unread = *self.tray_unread.lock().unwrap();
             crate::taskbar_badge::apply_macos_dock_badge(&win, current_unread);
         }
-        #[cfg(target_os = "windows")]
-        {
-            let tray_icon = self.tray_icon.lock().unwrap().clone();
-            sync_windows_tray_icon_dot(tray_icon.as_ref(), &self.tray_dot_shown, show_dot);
-        }
+        let tray_icon = self.tray_icon.lock().unwrap().clone();
+        sync_tray_icon_dot(tray_icon.as_ref(), &self.tray_dot_shown, show_dot);
 
         let state_for_hide = app.try_state::<Arc<HostSharedState>>().map(|s| s.inner().clone());
         let coord_clone = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
@@ -642,19 +637,17 @@ impl TauriUiCoordinator {
                         (action, tracker.show_tray_unread_dot())
                     };
                     #[cfg(not(target_os = "windows"))]
-                    let _ = (action, show_dot);
+                    let _ = action;
                     #[cfg(target_os = "windows")]
-                    {
-                        if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
-                            crate::taskbar_badge::apply_windows_taskbar_attention(&window, action);
-                        }
-                        let tray_icon = coord_clone.tray_icon.lock().unwrap().clone();
-                        sync_windows_tray_icon_dot(
-                            tray_icon.as_ref(),
-                            &coord_clone.tray_dot_shown,
-                            show_dot,
-                        );
+                    if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
+                        crate::taskbar_badge::apply_windows_taskbar_attention(&window, action);
                     }
+                    let tray_icon = coord_clone.tray_icon.lock().unwrap().clone();
+                    sync_tray_icon_dot(
+                        tray_icon.as_ref(),
+                        &coord_clone.tray_dot_shown,
+                        show_dot,
+                    );
                 }
             }
             _ => {}
@@ -694,8 +687,8 @@ impl TauriUiCoordinator {
     fn apply_taskbar_attention_on_main_thread(
         app: &AppHandle,
         taskbar_attention: &Mutex<crate::taskbar_badge::WindowsTaskbarAttentionTracker>,
-        #[cfg(target_os = "windows")] tray_icon: Option<&TrayIcon>,
-        #[cfg(target_os = "windows")] tray_dot_shown: &Mutex<bool>,
+        tray_icon: Option<&TrayIcon>,
+        tray_dot_shown: &Mutex<bool>,
         update: impl FnOnce(
             &mut crate::taskbar_badge::WindowsTaskbarAttentionTracker,
             bool,
@@ -713,14 +706,12 @@ impl TauriUiCoordinator {
             (action, tracker.show_tray_unread_dot())
         };
         #[cfg(not(target_os = "windows"))]
-        let _ = (action, show_dot);
+        let _ = action;
         #[cfg(target_os = "windows")]
-        {
-            if let Some(win) = win_opt {
-                crate::taskbar_badge::apply_windows_taskbar_attention(&win, action);
-            }
-            sync_windows_tray_icon_dot(tray_icon, tray_dot_shown, show_dot);
+        if let Some(win) = win_opt {
+            crate::taskbar_badge::apply_windows_taskbar_attention(&win, action);
         }
+        sync_tray_icon_dot(tray_icon, tray_dot_shown, show_dot);
     }
 
     fn dispatch_taskbar_attention_update(
@@ -739,17 +730,13 @@ impl TauriUiCoordinator {
         };
         let app_clone = app.clone();
         let taskbar_attention = self.taskbar_attention.clone();
-        #[cfg(target_os = "windows")]
         let tray_icon = self.tray_icon.lock().unwrap().clone();
-        #[cfg(target_os = "windows")]
         let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
             Self::apply_taskbar_attention_on_main_thread(
                 &app_clone,
                 &taskbar_attention,
-                #[cfg(target_os = "windows")]
                 tray_icon.as_ref(),
-                #[cfg(target_os = "windows")]
                 &tray_dot_shown,
                 update,
             );
@@ -776,9 +763,8 @@ fn taskbar_window_state(win: &tauri::Window) -> (bool, bool) {
     (has_taskbar_button, is_focused)
 }
 
-/// Update the Windows system tray icon only when the unread red-dot state actually transitions.
-#[cfg(target_os = "windows")]
-fn sync_windows_tray_icon_dot(
+/// Atomically update the Windows tray / macOS menu bar icon only when the unread red-dot state transitions.
+fn sync_tray_icon_dot(
     tray_icon: Option<&TrayIcon>,
     dot_shown: &Mutex<bool>,
     show_dot: bool,
@@ -793,10 +779,18 @@ fn sync_windows_tray_icon_dot(
         }
         *shown = show_dot;
     }
-    if let Ok((rgba, width, height)) =
-        crate::taskbar_badge::render_windows_tray_icon_rgba(TRAY_COLOR_PNG, show_dot)
+    if let Ok((rgba, width, height, is_template)) =
+        crate::taskbar_badge::render_tray_icon_for_platform(
+            cfg!(target_os = "macos"),
+            TRAY_TEMPLATE_PNG,
+            TRAY_COLOR_PNG,
+            show_dot,
+        )
     {
-        let _ = tray.set_icon(Some(Image::new_owned(rgba, width, height)));
+        let _ = tray.set_icon_with_as_template(
+            Some(Image::new_owned(rgba, width, height)),
+            is_template,
+        );
     }
 }
 
@@ -888,7 +882,6 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
         let taskbar_attention = self.taskbar_attention.clone();
-        #[cfg(target_os = "windows")]
         let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
             #[cfg(not(target_os = "windows"))]
@@ -898,9 +891,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
             Self::apply_taskbar_attention_on_main_thread(
                 &app_clone,
                 &taskbar_attention,
-                #[cfg(target_os = "windows")]
                 tray_icon.as_ref(),
-                #[cfg(target_os = "windows")]
                 &tray_dot_shown,
                 |tracker, has_taskbar_button, is_focused| {
                     tracker.on_unread_updated(total_unread, has_taskbar_button, is_focused)
@@ -927,7 +918,6 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
         let taskbar_attention = self.taskbar_attention.clone();
-        #[cfg(target_os = "windows")]
         let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
             #[cfg(not(target_os = "windows"))]
@@ -937,9 +927,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
             Self::apply_taskbar_attention_on_main_thread(
                 &app_clone,
                 &taskbar_attention,
-                #[cfg(target_os = "windows")]
                 tray_icon.as_ref(),
-                #[cfg(target_os = "windows")]
                 &tray_dot_shown,
                 |tracker, has_taskbar_button, _| tracker.on_session_cleared(has_taskbar_button),
             );
@@ -1030,6 +1018,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
             if let Some(m) = items {
                 let _ = m.open_main.set_text(if zh { "打开主窗口" } else { "Open Crewden" });
                 let _ = m.open_nodes.set_text(if zh { "节点与运行设置…" } else { "Nodes & local settings…" });
+                let _ = m.pause_notifications.set_text(if zh { "暂停桌面弹窗" } else { "Pause desktop popups" });
                 let _ = m.check_update.set_text(format_update_menu_label(zh, &upd_phase, upd_target.as_deref()));
                 let _ = m.auto_update.set_text(if zh { "自动保持最新" } else { "Keep Crewden up to date" });
                 let _ = m.start_node.set_text(if zh { "启动本机后台节点" } else { "Start local node" });
@@ -1111,6 +1100,36 @@ impl DesktopUiBridge for TauriUiCoordinator {
             #[cfg(target_os = "macos")]
             if let Some(handles) = zoom_menu {
                 crate::display_zoom::update_menu_enabled(&handles, latest);
+            }
+        });
+    }
+
+    fn notification_preferences_changed(&self, mode: crate::config::DesktopNotificationPopupMode) {
+        let items = self.menu_items.lock().unwrap().clone();
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            if let Some(m) = items {
+                let _ = m.pause_notifications.set_checked(mode.is_paused());
+            }
+            return;
+        };
+        let app_clone = app.clone();
+        let paused = mode.is_paused();
+        let detail = json!({
+            "popup_mode": mode.as_str(),
+            "popups_paused": paused,
+        })
+        .to_string();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(m) = items {
+                let _ = m.pause_notifications.set_checked(paused);
+            }
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!(
+                    "window.{0}={1};window.dispatchEvent(new CustomEvent('{2}',{{detail:window.{0}}}));",
+                    crate::notifications::NOTIFICATION_PREFS_GLOBAL,
+                    detail,
+                    desktop_http::WINDOW_NOTIFICATIONS,
+                ));
             }
         });
     }
@@ -1217,44 +1236,61 @@ pub fn install_system_tray(
     coord: Arc<TauriUiCoordinator>,
     host_state: Arc<HostSharedState>,
 ) -> Result<(), String> {
-    let status = MenuItem::with_id(app, "status", "Crewden 常驻在线", false, None::<&str>)
+    let zh = coord.locale.lock().unwrap().starts_with("zh");
+    let initial_unread = *coord.tray_unread.lock().unwrap();
+    let status = MenuItem::with_id(app, "status", format_status_label(zh, initial_unread), false, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let open_main = MenuItem::with_id(app, "open_main", "打开主窗口", true, None::<&str>)
+    let open_main = MenuItem::with_id(app, "open_main", if zh { "打开主窗口" } else { "Open Crewden" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let open_nodes = MenuItem::with_id(app, "open_nodes", "节点与运行设置…", true, None::<&str>)
+    let open_nodes = MenuItem::with_id(app, "open_nodes", if zh { "节点与运行设置…" } else { "Nodes & local settings…" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let initial_paused = host_state
+        .host_config
+        .read()
+        .unwrap()
+        .notification_popup_mode
+        .is_paused();
+    let pause_notifications = CheckMenuItem::with_id(
+        app,
+        "toggle_pause_notifications",
+        if zh { "暂停桌面弹窗" } else { "Pause desktop popups" },
+        true,
+        initial_paused,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep_upd = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let check_update = MenuItem::with_id(app, "check_update", "检查更新…", true, None::<&str>)
+    let check_update = MenuItem::with_id(app, "check_update", if zh { "检查更新…" } else { "Check for updates…" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let initial_auto_update = crate::updater::read_updater_prefs(&host_state.paths).auto_update;
     let auto_update = CheckMenuItem::with_id(
         app,
         "toggle_auto_update",
-        "自动保持最新",
+        if zh { "自动保持最新" } else { "Keep Crewden up to date" },
         true,
         initial_auto_update,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let start_node = MenuItem::with_id(app, "node_start", "启动本机后台节点", true, None::<&str>)
+    let start_node = MenuItem::with_id(app, "node_start", if zh { "启动本机后台节点" } else { "Start local node" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let restart_node = MenuItem::with_id(app, "node_restart", "重启本机后台节点", true, None::<&str>)
+    let restart_node = MenuItem::with_id(app, "node_restart", if zh { "重启本机后台节点" } else { "Restart local node" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let stop_node = MenuItem::with_id(app, "node_stop", "停止本机后台节点", true, None::<&str>)
+    let stop_node = MenuItem::with_id(app, "node_stop", if zh { "停止本机后台节点" } else { "Stop local node" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let initial_auto = get_desktop_login_autostart(&host_state.paths);
     let autostart = CheckMenuItem::with_id(
         app,
         "toggle_autostart",
-        "开机登录自启",
+        if zh { "开机登录自启" } else { "Start at login" },
         true,
         initial_auto,
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Crewden", true, None::<&str>)
+    let quit = MenuItem::with_id(app, "quit", if zh { "退出 Crewden" } else { "Quit Crewden" }, true, None::<&str>)
         .map_err(|e| e.to_string())?;
 
     *coord.status_item.lock().unwrap() = Some(status.clone());
@@ -1262,6 +1298,7 @@ pub fn install_system_tray(
     *coord.menu_items.lock().unwrap() = Some(TrayMenuItems {
         open_main: open_main.clone(),
         open_nodes: open_nodes.clone(),
+        pause_notifications: pause_notifications.clone(),
         check_update: check_update.clone(),
         auto_update: auto_update.clone(),
         start_node: start_node.clone(),
@@ -1277,6 +1314,7 @@ pub fn install_system_tray(
             &status,
             &open_main,
             &open_nodes,
+            &pause_notifications,
             &sep_upd,
             &check_update,
             &auto_update,
@@ -1291,17 +1329,16 @@ pub fn install_system_tray(
     )
     .map_err(|e| e.to_string())?;
 
-    let (icon_bytes, use_template) = tray_icon_bytes_and_template(std::env::consts::OS);
-    #[cfg(target_os = "windows")]
-    let icon = {
-        let initial_dot = coord.taskbar_attention.lock().unwrap().show_tray_unread_dot();
-        *coord.tray_dot_shown.lock().unwrap() = initial_dot;
-        let (rgba, width, height) =
-            crate::taskbar_badge::render_windows_tray_icon_rgba(icon_bytes, initial_dot)?;
-        Image::new_owned(rgba, width, height)
-    };
-    #[cfg(not(target_os = "windows"))]
-    let icon = Image::from_bytes(icon_bytes).map_err(|e| e.to_string())?;
+    let initial_dot = coord.taskbar_attention.lock().unwrap().show_tray_unread_dot();
+    *coord.tray_dot_shown.lock().unwrap() = initial_dot;
+    let (rgba, width, height, use_template) =
+        crate::taskbar_badge::render_tray_icon_for_platform(
+            cfg!(target_os = "macos"),
+            TRAY_TEMPLATE_PNG,
+            TRAY_COLOR_PNG,
+            initial_dot,
+        )?;
+    let icon = Image::new_owned(rgba, width, height);
     let coord_for_menu = coord.clone();
     let coord_for_click = coord.clone();
     let state_for_menu = host_state.clone();
@@ -1309,7 +1346,7 @@ pub fn install_system_tray(
     let built_tray = TrayIconBuilder::with_id("crewden-tray")
         .icon(icon)
         .icon_as_template(use_template)
-        .tooltip("Crewden")
+        .tooltip(format_tray_tooltip(zh, initial_unread))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(move |tray, event| {
@@ -1331,6 +1368,9 @@ pub fn install_system_tray(
                 }
                 "open_nodes" => {
                     coord_for_menu.ensure_main_window_or_report(app_handle, Some("/settings/nodes"));
+                }
+                "toggle_pause_notifications" => {
+                    spawn_tray_notification_pause_toggle(state_for_menu.clone());
                 }
                 "check_update" => {
                     let st = state_for_menu.clone();
@@ -1513,6 +1553,19 @@ fn execute_tray_login_toggle(state: &HostSharedState) -> Result<(), String> {
     result
 }
 
+fn spawn_tray_notification_pause_toggle(state: Arc<HostSharedState>) {
+    std::thread::spawn(move || {
+        if let Err(error) = crate::notifications::toggle_pause_notification_popups(&state) {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!("Tray notification pause toggle failed: {error}"),
+            );
+            show_error_dialog(&error);
+        }
+    });
+}
+
 fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
     std::thread::spawn(move || {
         if let Err(error) = execute_tray_login_toggle(&state) {
@@ -1558,6 +1611,7 @@ mod pending_route_tests {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn tray_icon_bytes_and_template(target_os: &str) -> (&'static [u8], bool) {
     if target_os == "macos" {
         (TRAY_TEMPLATE_PNG, true)

@@ -470,3 +470,30 @@ fn windows_tray_icon_dot_renderer_draws_clean_top_right_red_dot_without_clipping
     assert_eq!(px(&dotted, 64, 64), px(&plain, 64, 64));
     assert_eq!(px(&dotted, 32, 96), px(&plain, 32, 96));
 }
+
+#[test]
+fn platform_tray_renderer_switches_macos_between_template_idle_and_color_red_dot() {
+    let template_png: &[u8] = include_bytes!("../icons/tray.png");
+    let color_png: &[u8] = include_bytes!("../icons/128x128.png");
+
+    // macOS idle: monochrome template icon with is_template = true.
+    let (_mac_idle, _w_idle, _h_idle, mac_idle_template) =
+        render_tray_icon_for_platform(true, template_png, color_png, false).unwrap();
+    assert!(mac_idle_template);
+
+    // macOS unread: high-contrast color brand icon + #F04438 red dot with is_template = false.
+    let (mac_dot, w_dot, h_dot, mac_dot_template) =
+        render_tray_icon_for_platform(true, template_png, color_png, true).unwrap();
+    assert!(!mac_dot_template);
+    assert_eq!((w_dot, h_dot), (128, 128));
+    let o = ((28 * w_dot + 100) * 4) as usize;
+    assert_eq!([mac_dot[o], mac_dot[o + 1], mac_dot[o + 2], mac_dot[o + 3]], [240, 68, 56, 255]);
+
+    // Windows idle & unread both keep is_template = false.
+    let (_, _, _, win_idle_template) =
+        render_tray_icon_for_platform(false, template_png, color_png, false).unwrap();
+    let (_, _, _, win_dot_template) =
+        render_tray_icon_for_platform(false, template_png, color_png, true).unwrap();
+    assert!(!win_idle_template);
+    assert!(!win_dot_template);
+}

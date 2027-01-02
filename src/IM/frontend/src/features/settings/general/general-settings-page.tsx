@@ -7,6 +7,7 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { openDesktopNetworkProxyDialog } from "../../../desktop/desktop-network-proxy-dialog";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
+import { DesktopNotificationPreferencesCard } from "../account/desktop-notification-preferences";
 import { DesktopSidebarPreferencesCard } from "../account/desktop-sidebar-preferences";
 import { DisplayPreferencesCard } from "../account/display-preferences-card";
 import "../settings-surfaces.css";
@@ -134,6 +135,8 @@ export function GeneralSettingsPage() {
         </header>
 
         <DisplayPreferencesCard hideHeader={!desktopMode} />
+
+        {desktopMode && <DesktopNotificationPreferencesCard />}
 
         {desktopMode && (
           <section

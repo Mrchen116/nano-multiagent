@@ -4,8 +4,14 @@ mod classification;
 #[path = "delivery_receipts.rs"]
 mod delivery_receipts;
 mod dismiss;
+pub mod preferences;
 mod ui;
 mod unread;
+
+pub use preferences::{
+    effective_notification_popup_mode, set_notification_popup_mode,
+    toggle_pause_notification_popups, NOTIFICATION_PREFS_GLOBAL,
+};
 
 pub use classification::{
     classify_from_notification_hint, classify_user_stream_event,
@@ -37,18 +43,31 @@ use delivery::{
     deliver_os_notification, dismiss_notifications, handle_conversation_hidden,
     matches_notification_scope,
 };
+#[cfg(test)]
+pub(crate) fn deliver_os_notification_for_test(
+    host: &crate::host_server::HostSharedState,
+    active: &ActiveDaemonSession,
+    item: &DesktopNotificationRecord,
+) {
+    deliver_os_notification(host, active, item);
+}
 pub use dismiss::{ConversationUnreadSnapshot, DeliveredNotificationMeta, DismissFilter};
 use dismiss::{
     dismiss_filter_for_conversation_read, dismiss_filter_for_conversation_updated,
-    dismiss_filter_for_sync_items, extract_permission_request_id,
-    permission_dismiss_filters_for_event, record_permission_request, PendingPermissionIndex,
+    extract_permission_request_id, permission_dismiss_filters_for_event,
+    record_permission_request, PendingPermissionIndex,
 };
 
 mod reads;
 mod retry;
-use reads::{refresh_stream_credentials, stream_credentials, stream_read, sync_join_requests, JoinRequestTracker};
+use reads::{
+    refresh_stream_credentials, stream_credentials, stream_read,
+    sync_conversations_and_cursor_with_receipts, sync_join_requests, JoinRequestTracker,
+};
 #[cfg(test)]
 pub(crate) use reads::stream_credentials as stream_credentials_for_test;
+#[cfg(test)]
+use reads::sync_conversations_and_cursor;
 #[cfg(test)]
 use retry::backoff_base_delay;
 use retry::{
@@ -165,66 +184,6 @@ fn dismiss_permission_events(
     for filter in permission_dismiss_filters_for_event(scope, event_type, payload, pending_permissions) {
         dismiss_notifications(host, active, filter);
     }
-}
-
-#[cfg(test)]
-async fn sync_conversations_and_cursor(
-    host: &Arc<crate::host_server::HostSharedState>,
-    active: &ActiveDaemonSession,
-    access_token: &mut String,
-) -> (Option<u64>, bool) {
-    sync_conversations_and_cursor_with_receipts(host, active, access_token, None).await
-}
-
-async fn sync_conversations_and_cursor_with_receipts(
-    host: &Arc<crate::host_server::HostSharedState>,
-    active: &ActiveDaemonSession,
-    access_token: &mut String,
-    delivery_queue: Option<&delivery_receipts::DeliveryReceiptQueue>,
-) -> (Option<u64>, bool) {
-    let center = &host.notification_center;
-    let ui = host.ui_bridge.as_ref();
-    let http_client = host.im_api_client(&active.storage_key);
-    let im_origin = &active.im_origin;
-    if let Ok(res) = stream_read(host, active, access_token, || {
-        desktop_http::SYNC
-            .request(&http_client, im_origin)
-    }).await {
-        if matches!(res.status().as_u16(), 401 | 403) { return (None, false); }
-        if res.status().is_success() {
-            if let Ok(sync_json) = res.json::<Value>().await {
-                if let Some(items) = sync_json["items"].as_array() {
-                    host.with_notification_session(active, || center.replace_conversations(items, ui));
-                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), items));
-                }
-                if let Some(queue) = delivery_queue {
-                    queue.update_token(access_token.clone());
-                    queue.enqueue(delivery_receipts::extract_sync_pending_receipt_ids(&sync_json));
-                }
-                return (sync_json["max_event_id"].as_u64(), true);
-            }
-        }
-    }
-
-    // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
-    if let Ok(conv_res) = stream_read(host, active, access_token, || {
-        desktop_http::CONVERSATIONS
-            .request(&http_client, im_origin)
-    }).await {
-        if conv_res.status().is_success() {
-            if let Ok(conv_json) = conv_res.json::<Value>().await {
-                if let Some(list) = conv_json["items"]
-                    .as_array()
-                    .or_else(|| conv_json.as_array())
-                {
-                    host.with_notification_session(active, || center.replace_conversations(list, ui));
-                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), list));
-                    return (None, true);
-                }
-            }
-        }
-    }
-    (None, false)
 }
 
 #[cfg(test)]

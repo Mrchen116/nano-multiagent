@@ -1,4 +1,5 @@
-use super::dismiss::DismissFilter;
+use super::delivery_receipts;
+use super::dismiss::{dismiss_filter_for_sync_items, DismissFilter};
 use super::{
     deliver_os_notification, dismiss_notifications, ActiveDaemonSession, DesktopNotificationRecord,
     SessionCursorTracker,
@@ -153,12 +154,72 @@ pub(super) async fn sync_join_requests(host: &Arc<crate::host_server::HostShared
     }
 }
 
+#[cfg(test)]
+pub(super) async fn sync_conversations_and_cursor(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    access_token: &mut String,
+) -> (Option<u64>, bool) {
+    sync_conversations_and_cursor_with_receipts(host, active, access_token, None).await
+}
+
+pub(super) async fn sync_conversations_and_cursor_with_receipts(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    access_token: &mut String,
+    delivery_queue: Option<&delivery_receipts::DeliveryReceiptQueue>,
+) -> (Option<u64>, bool) {
+    let center = &host.notification_center;
+    let ui = host.ui_bridge.as_ref();
+    let http_client = host.im_api_client(&active.storage_key);
+    let im_origin = &active.im_origin;
+    if let Ok(res) = stream_read(host, active, access_token, || {
+        desktop_http::SYNC
+            .request(&http_client, im_origin)
+    }).await {
+        if matches!(res.status().as_u16(), 401 | 403) { return (None, false); }
+        if res.status().is_success() {
+            if let Ok(sync_json) = res.json::<Value>().await {
+                if let Some(items) = sync_json["items"].as_array() {
+                    host.with_notification_session(active, || center.replace_conversations(items, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), items));
+                }
+                if let Some(queue) = delivery_queue {
+                    queue.update_token(access_token.clone());
+                    queue.enqueue(delivery_receipts::extract_sync_pending_receipt_ids(&sync_json));
+                }
+                return (sync_json["max_event_id"].as_u64(), true);
+            }
+        }
+    }
+
+    // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
+    if let Ok(conv_res) = stream_read(host, active, access_token, || {
+        desktop_http::CONVERSATIONS
+            .request(&http_client, im_origin)
+    }).await {
+        if conv_res.status().is_success() {
+            if let Ok(conv_json) = conv_res.json::<Value>().await {
+                if let Some(list) = conv_json["items"]
+                    .as_array()
+                    .or_else(|| conv_json.as_array())
+                {
+                    host.with_notification_session(active, || center.replace_conversations(list, ui));
+                    dismiss_notifications(host, active, dismiss_filter_for_sync_items(&active.notification_scope(), list));
+                    return (None, true);
+                }
+            }
+        }
+    }
+    (None, false)
+}
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::notifications::{
-        isolated_session, run_single_session_stream, sync_conversations_and_cursor, StreamRetry,
+        isolated_session, run_single_session_stream, StreamRetry,
     };
     use std::collections::HashMap;
     use serde_json::json;
