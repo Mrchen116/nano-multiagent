@@ -1,6 +1,6 @@
 # im - Task Graphs Specification
 
-> 对齐: feat-1021, feat-1270
+> 对齐: feat-1021
 > 上级: [im Specification](spec.md)
 
 ## Purpose

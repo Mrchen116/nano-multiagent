@@ -17,7 +17,11 @@ import { conversationAccess } from './conversation-access.js';
 import { conversationName } from './conversation-name.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { decodePersonalImages } from './personal-images.js';
-import { applyResolvedManagedSchedules, taskHasWaitSchedule } from './personal-action-schedules.js';
+import {
+  applyResolvedManagedSchedules,
+  preparePureOwnerPrivateTask,
+  validatePureOwnerPrivateOperation,
+} from './personal-action-schedules.js';
 import type { PersonalAgents } from './personal-agent.js';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -250,14 +254,7 @@ export class PersonalActions {
     return one(this.db,"SELECT m.id FROM messages m WHERE m.conversation_id=? AND m.sender_user_id=? AND NOT EXISTS(SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=m.id AND d.representation_operation_id IS NOT NULL) ORDER BY m.rowid DESC LIMIT 1",cid,b.owner_user_id)?.id??null;
   }
   private validatePureOwnerPrivate(b: Row, op: Row, lifecycleRevision?: number): void {
-    const evidence = JSON.parse(op.evidence_json);
-    requireLifecycle(this.db, b.agent_id, lifecycleRevision ?? evidence.lifecycle_revision);
-    const domain = this.classifyDestination(b, op.conversation_id);
-    if (domain !== 'owner_external_dm' && domain !== 'owner_only_internal') {
-      fail(409, 'audience_changed');
-    }
-    const frozen = JSON.parse(op.payload_json);
-    this.destination(b, op.conversation_id, frozen);
+    validatePureOwnerPrivateOperation(this.db, b, op, cid => this.classifyDestination(b, cid), (cid, frozen) => this.destination(b, cid, frozen), lifecycleRevision);
   }
   validate(b:Row,op:Row): (Row & {bytes:Buffer})[] {
     const evidence=JSON.parse(op.evidence_json);
@@ -519,73 +516,17 @@ export class PersonalActions {
     this.assertProposalShape(args);
     if(args.transport)return undefined;
     if(args.task) {
-      const command=args.task;
-      const destination=this.resolveTaskDestination(b,command);
-      const domain=this.classifyDestination(b,destination);
-      // Web owner DM returns { owner_private: true } via prepare() so direct task_graph.command runs;
-      // bound external owner DMs (Feishu/WeChat) and owner_only internal chats commit atomically here
-      // while keeping gateway-task-commands fail-closed for non-Web destinations.
-      if(domain!=='owner_external_dm' && domain!=='owner_only_internal')return undefined;
-      if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
-      if(typeof args.request_key!=='string'||!args.request_key)fail(422,'concrete_proposal_required');
-      const taskPayload={action:command.action,arguments:command.arguments,...(command.source_message_id?{source_message_id:command.source_message_id}:{})};
-      const payload={representation:'self',content:'Shared task change',attachments:[],attachment_snapshots:[],task:taskPayload};
-      const hash=digest(payload);
-      const previous=one(this.db,'SELECT * FROM pa_operations WHERE binding_id=? AND request_key=?',b.binding_id,args.request_key);
-      if(previous) {
-        if(previous.conversation_id!==destination || previous.payload_digest!==hash)fail(409,'operation_key_content_conflict');
-        if(previous.state==='confirmed')return {state:'confirmed',conversation_id:previous.conversation_id,result:previous.result_json?JSON.parse(previous.result_json):undefined};
-        if(previous.state==='allowed' && previous.verdict_ref && taskHasWaitSchedule(command)) {
-          return {state:'pure_owner_private_allowed',proposal_ref:previous.operation_id,verdict_ref:previous.verdict_ref,conversation_id:previous.conversation_id};
-        }
-      }
-      if(taskHasWaitSchedule(command)) {
-        const allowed=transaction(this.db,()=>{
-          const currentDomain=this.classifyDestination(b,destination);
-          if(currentDomain!=='owner_external_dm' && currentDomain!=='owner_only_internal')return undefined;
-          if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
-          this.destination(b,destination,payload);
-          const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
-          const opId=previous?.operation_id ?? randomUUID();
-          const verdictRef=randomUUID();
-          const evidenceJson=JSON.stringify({pure_owner_private:true,lifecycle_revision:args.lifecycle_revision ?? lifecycle(this.db,b.agent_id).revision});
-          if(previous) {
-            this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,evidence_json=?,state='allowed',verdict_ref=?,verdict_json=NULL WHERE operation_id=?")
-              .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,evidenceJson,verdictRef,opId);
-          } else {
-            this.db.prepare("INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,conversation_id,audience_json,payload_json,payload_digest,evidence_json,state,verdict_ref,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'allowed',?,?)")
-              .run(opId,b.binding_id,args.request_key,policy.revision,0,destination,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,evidenceJson,verdictRef,now());
-          }
-          return {state:'pure_owner_private_allowed',proposal_ref:opId,verdict_ref:verdictRef,conversation_id:destination};
-        });
-        if(allowed)return allowed;
-        return undefined;
-      }
-      const taskService=this.pa.ctx.gateway.tasks;
-      const waits=await taskService.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},command.action,command.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)});
-      const hint=taskService.changeHint(command.arguments.graph_id);
-      const notices:ChatMessage[]=[];
-      const committed=transaction(this.db,()=>{
-        const currentDomain=this.classifyDestination(b,destination);
-        if(currentDomain!=='owner_external_dm' && currentDomain!=='owner_only_internal')return undefined;
-        if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
-        this.destination(b,destination,payload);
-        const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
-        const opId=previous?.operation_id ?? randomUUID();
-        const result=taskService.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:taskPayload.source_message_id,lifecycle_revision:args.lifecycle_revision},b.owner_user_id,taskPayload.action,taskPayload.arguments,notices,waits);
-        if(previous) {
-          this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,evidence_json=?,state='confirmed',result_json=?,verdict_json=NULL,verdict_ref=NULL WHERE operation_id=?")
-            .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify({pure_owner_private:true}),JSON.stringify(result),opId);
-        } else {
-          this.db.prepare("INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,conversation_id,audience_json,payload_json,payload_digest,evidence_json,state,result_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'confirmed',?,?)")
-            .run(opId,b.binding_id,args.request_key,policy.revision,0,destination,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,JSON.stringify({pure_owner_private:true}),JSON.stringify(result),now());
-        }
-        return {state:'confirmed',conversation_id:destination,result};
+      return preparePureOwnerPrivateTask(this.db, {
+        binding: b,
+        args,
+        taskService: this.pa.ctx.gateway.tasks,
+        sourceAllowed: id => this.pa.sourceAllowed(b, id),
+        resolveTaskDestination: command => this.resolveTaskDestination(b, command),
+        classifyDestination: cid => this.classifyDestination(b, cid),
+        validateDestination: (cid, p) => this.destination(b, cid, p),
+        audienceFor: cid => this.audience(cid),
+        publishMessages: notices => this.pa.ctx.messaging.publishMessages(notices),
       });
-      if(!committed)return undefined;
-      taskService.notifyChange(hint,committed.result?.graph_id);
-      this.pa.ctx.messaging.publishMessages(notices);
-      return committed;
     }
     const destination=args.conversation_id;
     // Only native owner_only internal chats direct-commit local messages here; external shadow DMs

@@ -1,6 +1,6 @@
 # gateway - Task Graphs Specification
 
-> 对齐: feat-1021, feat-1270
+> 对齐: feat-1021
 > 上级: [gateway Specification](spec.md)
 
 ## Purpose
