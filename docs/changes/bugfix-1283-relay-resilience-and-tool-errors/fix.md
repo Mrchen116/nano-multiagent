@@ -42,13 +42,13 @@
    - `apps/node/src/im-http.ts`、`apps/node/src/node-updater.ts`：对非 OK 及 200 响应增加显式非 JSON / 无效 JSON 防护，避免 HTML 页触发 `SyntaxError`。
 2. **纯文本 `not-sent` 准确结算、瞬断宽限窗口与恢复循环降噪（`OPT-15` Part 2）**：
    - `packages/channels/src/index.ts`：为 `WebRelayConnection` 新增 `waitUntilReady(timeoutMs = 3_000, signal?)`，在 `connecting` / `registering` / `reconnecting` 期间短暂等待 `ready`，并在终态（`stopped` / `revoked` / `upgrade_required`）、超时或取消时立即以 `RelayDeliveryError(..., 'not-sent')` 拒绝。
-   - `packages/personal-assistant/src/external.ts`、`runtime-assembly.ts`、`global-agent.ts`、`personal-assistant.ts`：透传 `waitUntilReady` 并在 `send_message` 出站前短暂等待；移除 `personal-assistant.ts` 主人私聊捕获分支的 `hasLocalMedia &&` 限制，并在 `pa.action.prepare` / `pa.action.commit` 对确定性 `RelayDeliveryError('not-sent')` 同样结算为 `rejected`（返回 `not_sent`）而非误标 `unknown`；在 `global-agent.ts` 的 `recoverPublications` 循环内检查 `if (!this.options.relay.ready) break` 并抑制断连切换期间预期的 `not-sent` 日志刷屏。
+   - `packages/personal-assistant/src/external.ts`、`runtime-assembly.ts`、`global-agent.ts`、`personal-assistant.ts`：透传 `waitUntilReady`，并仅在非外部通道（`!isExternalChannel`）的出站前、且在 `inbox.settlePublication(..., 'sending')` **之前** 执行 `waitUntilReady(3_000, signal)` + `signal.throwIfAborted()`（不阻塞离线 IM 时的飞书/微信直发，且等待期间若因取消/禁用中止则直接重抛而不落入 `unknown`、不破坏 `cancelled_by_disable`、不误返回 `unknownScreenshotReceipt`）；移除 `personal-assistant.ts` 主人私聊捕获分支的 `hasLocalMedia &&` 限制，并在 `pa.action.prepare` / `pa.action.commit` 对非中止的确定性 `RelayDeliveryError('not-sent')` 同样结算为 `rejected`（返回 `not_sent`）而非误标 `unknown`；在 `global-agent.ts` 的 `recoverPublications` 循环内检查 `if (!this.options.relay.ready) break` 并抑制断连切换期间预期的 `not-sent` 日志刷屏。
    - `apps/node/src/relay-inbound.ts`：`recoverOrdinaryCredentialWakeups` 在循环与 ack 前检查 `if (!relay.ready) break`，并对断连导致的预期 `RelayDeliveryError('not-sent')` 不调用 `reportError`。
 3. **无关联迟到 RPC 回执独立错误码（`OPT-15` Part 3）**：
    - `apps/im-server/src/gateway.ts`：引入 `rpcReplyTypes`，在兜底 `fail(400, 'unsupported_message_type')` 之前拦截未关联的已知 RPC 回执帧，记录单行 `[im-gateway] ... uncorrelated_rpc_reply ...` 诊断并返回 `fail(400, 'uncorrelated_rpc_reply')`；`NodeRpc` 与 `node-rpc-policy` 契约保持不变。
 4. **私网 / Tailscale `SEARXNG_URL` 自动绕行代理与错误诊断增强（`OPT-10` Part 1）**：
    - `apps/node/src/lifecycle.ts`：新增 `isLocalOrPrivateHostname` 与 `mergeNoProxyWithPrivateSearxng`；`applyGatewayEnvironment` 在 `CREWDEN_DESKTOP_MANAGED=1` 与常规代理模式下均自动将指向 loopback、RFC1918 或 Tailscale CGNAT（`100.64.0.0/10`）的 `SEARXNG_URL` 主机名去重追加到 `NO_PROXY` / `no_proxy`。
-   - `packages/dsh-integration/src/web.ts`：新增 `isDirectPrivateHost`，`searxng` 适配器访问 loopback / RFC1918 / Tailscale 主机时跳过 `proxyRouteFor`（并在启用 `NODE_USE_ENV_PROXY=1` 代理时通过独立 `undici.Agent` 直连），同时在 `WebError` 中补充 `host` 与 `route=proxied|direct` 诊断信息。
+   - `packages/dsh-integration/src/web.ts`：新增 `isDirectPrivateHost`，`searxng` 适配器访问 loopback / RFC1918 / Tailscale 主机时跳过 `proxyRouteFor`（并在启用 `NODE_USE_ENV_PROXY=1` 代理时通过独立 `undici.Agent` 直连）；非 OK 响应先取消 body 再抛出 `WebError`，并在错误消息中补充 `host` 与 `route=proxied|direct` 诊断信息。
 5. **`task_graph` 冲突修订号明细 & `computer_use` 失败摘要（`OPT-10` Part 2）**：
    - `apps/im-server/src/task-graphs.ts`：`prepareWaits` 与 `execute` 的 `version_conflict` 错误消息同时写明 `passed base_revision=...` 与 `current_revision=...`，保留 `{ current_revision }` 结构化详情。
    - `apps/im-server/src/pa-task-deletion.ts`：`409` 冲突改为结构化 `imHttpErrorDetail`：`{ code: 'task_revision_changed', message: 'task_revision_changed (passed base_revision=..., current_revision=...)', current_revision: graph.revision }`。
@@ -59,11 +59,8 @@
 - 构建与类型检查：
   - `pnpm build`（9/9 workspace packages + node release candidate）：全部通过。
   - `pnpm typecheck`（9/9 workspace packages + `evals` + `scripts/contract-inventory`）：全部通过。
-- 回归与影响面 vitest 套件（共 **111/111 文件、892/892 用例通过**）：
-  - `packages/channels/tests`（含 `web-relay.test.ts` 新增 `waitUntilReady` 瞬态等待、终态立即拒绝、abort/timeout 用例）
-  - `packages/personal-assistant/tests`（含 `work-sync.test.ts` HTML 502/200 非 JSON 与日志节流、`personal-assistant.test.ts` 纯文本 `not-sent` 与 `waitUntilReady`、`global-agent.test.ts` `recoverPublications` 断连收敛与 `waitUntilReady`、`computer-source.test.ts` `computer_use` 失败摘要与隐私脱敏）
-  - `packages/dsh-integration/tests/{web,tool-presentation}.test.ts`（含 `isDirectPrivateHost`、Tailscale `100.88.34.122` 绕行代理与 502 诊断）
-  - `apps/node/tests/{relay-session,im-http,lifecycle,node-updater,lan-identity,desktop-local-admin}.test.ts`（含公网/LAN 断连暂停与 `ready` 恢复 `WorkSync`、`recoverOrdinaryCredentialWakeups` 断连退出、`requestIm`/`reportUpdate` HTML 防护、Desktop 托管模式 `SEARXNG_URL=http://100.88.34.122:8888` `NO_PROXY` 合并）
-  - `apps/im-server/tests/{gateway-node-stream,node-rpc-policy-contract,node-rpc-windows-and-disconnect,node-connection,gateway-request-inventory,task-collaboration,pa-operations,personal-disclosure,task-proactivity-focus,e2e/usage}.test.ts`（含 `uncorrelated_rpc_reply`、`version_conflict` 双修订号消息、`task.delete` 409 结构化 `current_revision`）
+- 回归与影响面 vitest 套件：
+  - 首轮全影响面回归（共 **111/111 文件、892/892 用例通过**）：覆盖全量 `packages/channels/tests`、`packages/personal-assistant/tests`、`packages/dsh-integration/tests/{web,tool-presentation}.test.ts`、`apps/node/tests/{relay-session,im-http,lifecycle,node-updater,lan-identity,desktop-local-admin}.test.ts`、`apps/im-server/tests/{gateway-node-stream,node-rpc-policy-contract,node-rpc-windows-and-disconnect,node-connection,gateway-request-inventory,task-collaboration,pa-operations,personal-disclosure,task-proactivity-focus,e2e/usage}.test.ts`。
+  - Review 修复补强定向回归（**8/8 文件、173/173 用例通过**）：`packages/personal-assistant/tests/{global-agent,personal-assistant,agent-lifecycle,interactive-replies,external-channel-files,wechat-delivery-and-approvals}.test.ts`、`packages/channels/tests/web-relay.test.ts`、`packages/dsh-integration/tests/web.test.ts`（新增外部通道离线 IM 免等待 `waitUntilReady`、等待期间取消/禁用保留 `cancelled_by_disable` 且不返回 `unknownScreenshotReceipt`、`NODE_USE_ENV_PROXY=1` 下 loopback 与 `100.88.34.122` 绕行代理零命中用例）。
 - 架构依赖边界契约测试：
   - `/Users/czj/Repos/nano-multiagent/.venv/bin/python -m pytest tests/contract/test_runtime_dependency_contract.py -q`：**17/17 通过**。

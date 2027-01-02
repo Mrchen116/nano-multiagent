@@ -134,6 +134,7 @@ export function searchProviders(
         ? await proxyFetch(url, { signal, headers, dispatcher: getDirectSearchAgent() })
         : await fetch(url, { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) });
     if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
       throw new WebError(
         `Search backend returned HTTP ${response.status} (host=${url.host}, route=${route.proxied ? "proxied" : "direct"})`,
         "WEB_SEARCH_HTTP_ERROR",

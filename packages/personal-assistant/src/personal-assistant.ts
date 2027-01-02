@@ -96,6 +96,26 @@ export class PersonalAssistant {
     return this.options.clockNow?.() ?? Date.now();
   }
 
+  private async waitForRelayOrNotSent(
+    operationId: string,
+    target: string,
+    signal: AbortSignal,
+  ): Promise<{ status: 'not_sent'; target: string; reason: string } | undefined> {
+    try {
+      await this.options.relay.waitUntilReady?.(3_000, signal);
+    } catch (error) {
+      if (signal.aborted) signal.throwIfAborted();
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        const result = { status: 'not_sent' as const, target, reason: error.message };
+        this.options.inbox.settlePublication(operationId, 'rejected', result);
+        return result;
+      }
+      throw error;
+    }
+    signal.throwIfAborted();
+    return undefined;
+  }
+
   get busy(): boolean {
     return this.reviewBatches.size > 0;
   }
@@ -951,10 +971,10 @@ export class PersonalAssistant {
         }
       }
       // Private owner replies use the ordinary publication path, including IntelligentUI.
+      const ownerWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+      if (ownerWaitNotSent) return ownerWaitNotSent;
       inbox.settlePublication(operationId,'sending');
       try {
-        await this.options.relay.waitUntilReady?.(3_000, signal);
-        signal.throwIfAborted();
         const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${conversation}`,text,
           attachments,...(interactive ? {interactive} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}),
           ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
@@ -975,7 +995,8 @@ export class PersonalAssistant {
         if(incident)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:response.payload.message_id});
         return result;
       } catch(error) {
-        if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          if (signal.aborted) signal.throwIfAborted();
           const result = {status:'not_sent',target,reason:error.message};
           inbox.settlePublication(operationId,'rejected',result);
           return result;
@@ -985,14 +1006,14 @@ export class PersonalAssistant {
           throw new Error(error.detail ? JSON.stringify(error.detail) : error.code ?? error.message);
         }
         if(inbox.publication(operationId)?.state!=='confirmed')inbox.settlePublication(operationId,'unknown');
-        if (hasLocalMedia) return unknownScreenshotReceipt(target, operationId);
+        if (!signal.aborted && hasLocalMedia) return unknownScreenshotReceipt(target, operationId);
         throw error;
       }
     }
+    const prepareWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+    if (prepareWaitNotSent) return prepareWaitNotSent;
     let proposal: Data;
     try {
-      await this.options.relay.waitUntilReady?.(3_000, signal);
-      signal.throwIfAborted();
       proposal = await this.request(config,'pa.action.prepare',{request_key:operationId,representation,conversation_id:conversation,
         ...(incident?{incident_ref:incident}:{}),content:text,attachments,...(interactive ? {interactive} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {})});
     } catch (error) {
@@ -1001,7 +1022,8 @@ export class PersonalAssistant {
         inbox.settlePublication(operationId, 'rejected', restricted);
         return restricted;
       }
-      if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(operationId,'rejected',result);
         return result;
@@ -1033,10 +1055,10 @@ export class PersonalAssistant {
       if (result.status !== 'unavailable') inbox.settlePublication(operationId,'held',result);
       return result;
     }
+    const commitWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+    if (commitWaitNotSent) return commitWaitNotSent;
     inbox.settlePublication(operationId,'sending');
     try {
-      await this.options.relay.waitUntilReady?.(3_000, signal);
-      signal.throwIfAborted();
       const committed = await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref});
       if(committed.state==='not_sent') {inbox.settlePublication(operationId,'held',committed);return {status:'not_sent',target,...committed};}
       if (committed.state !== 'confirmed' || typeof committed.message_id !== 'string') throw new Error('Missing actual delivery receipt');
@@ -1054,20 +1076,21 @@ export class PersonalAssistant {
         inbox.settlePublication(operationId, 'rejected', restricted);
         return restricted;
       }
-      if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(operationId,'rejected',result);
         return result;
       }
       const rejected=interactive && (error as {detail?:{code?:string}}).detail?.code==='invalid_interactive_source';
-      if (hasLocalMedia && !rejected && error instanceof Error
+      if (!signal.aborted && hasLocalMedia && !rejected && error instanceof Error
         && (error instanceof RelayDeliveryError ? error.delivery !== 'unknown' : 'detail' in error)) {
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(operationId,'rejected',result);
         return result;
       }
       inbox.settlePublication(operationId,rejected?'rejected':'unknown');
-      if (hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
+      if (!signal.aborted && hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
       throw error;
     }
   }

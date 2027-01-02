@@ -269,12 +269,43 @@ it("bypasses HTTP proxy for loopback, RFC1918, and Tailscale SEARXNG_URL hosts a
     expect(tsResult.sources[0]).toMatchObject({ url: "https://example.com/ts", title: "Tailscale" });
     expect(stubFetch).toHaveBeenCalledOnce();
     expect(String(stubFetch.mock.calls[0]![0])).toContain("http://100.88.34.122:8888/search");
+    vi.unstubAllGlobals();
+
+    // With NODE_USE_ENV_PROXY=1 (global EnvHttpProxyAgent installed), direct agent still bypasses the configured proxy for both loopback and Tailscale 100.88.34.122.
+    const proxyHits: string[] = [];
+    const proxyServer = createServer((req, res) => {
+      proxyHits.push(req.url ?? "");
+      res.statusCode = 502;
+      res.end("Proxy should never be contacted");
+    });
+    await new Promise<void>((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+    const proxyPort = (proxyServer.address() as { port: number }).port;
+    try {
+      const { setGlobalProxyFromEnv } = await import("node:http");
+      process.env.HTTP_PROXY = `http://127.0.0.1:${proxyPort}`;
+      process.env.http_proxy = `http://127.0.0.1:${proxyPort}`;
+      process.env.NODE_USE_ENV_PROXY = "1";
+      setGlobalProxyFromEnv();
+      const envProxyProviders = searchProviders({ SEARXNG_URL: `http://127.0.0.1:${port}` });
+      const envProxyOk = await envProxyProviders.find((p) => p.id === "searxng")!.search({ query: "direct-with-env-proxy" });
+      expect(envProxyOk.sources[0]).toMatchObject({ url: "https://example.com/ok", title: "Direct" });
+      expect(proxyHits).toEqual([]);
+
+      const tsEnvProviders = searchProviders({ SEARXNG_URL: "http://100.88.34.122:8888" });
+      await tsEnvProviders.find((p) => p.id === "searxng")!.search({ query: "ts-env-proxy" }, AbortSignal.timeout(50)).catch(() => {});
+      expect(proxyHits).toEqual([]);
+    } finally {
+      proxyServer.closeAllConnections();
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+    }
   } finally {
     vi.unstubAllGlobals();
     for (const [k, v] of Object.entries(savedProxy)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    const { setGlobalProxyFromEnv } = await import("node:http");
+    setGlobalProxyFromEnv();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

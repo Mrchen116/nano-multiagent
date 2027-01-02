@@ -577,3 +577,43 @@ it('settles plain-text owner and guardrailed not-sent failures as rejected inste
     f.inbox.close();
   }
 });
+
+it('preserves cancelled_by_disable and rethrows without unknownScreenshotReceipt when aborted during PA waitUntilReady', async () => {
+  const f = fixture('allow', async () => ({ url: '/im/v1/conversations/c_owner/images/one', content_type: 'image/png', file_name: 'a.png' }));
+  try {
+    for (const [opId, target, extraArgs, failOnCommit] of [
+      ['op_pa_owner_abort_text', 'c_owner', {}, false],
+      ['op_pa_owner_abort_media', 'c_owner', { local_images: ['/tmp/a.png'] }, false],
+      ['op_pa_commit_abort_text', 'conversation:c_peer', {}, true],
+      ['op_pa_commit_abort_media', 'conversation:c_peer', { local_images: ['/tmp/a.png'] }, true],
+    ] as const) {
+      let waitCount = 0;
+      const controller = new AbortController();
+      let enteredResolve!: () => void;
+      const entered = new Promise<void>(resolve => { enteredResolve = resolve; });
+      (f.relay as { waitUntilReady?: (ms?: number, sig?: AbortSignal) => Promise<void> }).waitUntilReady = async (_ms, sig) => {
+        waitCount++;
+        // For commit cases, let prepare pass first, then stall before commit.
+        if (failOnCommit && waitCount === 1) return;
+        await new Promise<void>((_resolve, reject) => {
+          sig?.addEventListener('abort', () => reject(new RelayDeliveryError('Relay wait aborted before sending', 'not-sent')), { once: true });
+          enteredResolve();
+        });
+      };
+      const pending = f.pa.send(
+        f.config,
+        f.binding,
+        { ...f.call, operationId: opId, args: { target, text: 'Aborted while waiting', ...extraArgs } },
+        controller.signal,
+      );
+      await entered;
+      f.inbox.cancelAgent('pa', [f.binding.sessionId]);
+      controller.abort(new Error('disabled-during-wait'));
+      await expect(pending).rejects.toThrow('disabled-during-wait');
+      expect(f.inbox.publication(opId)?.state).toBe('cancelled_by_disable');
+    }
+  } finally {
+    f.store.close();
+    f.inbox.close();
+  }
+});

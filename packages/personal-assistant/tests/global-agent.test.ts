@@ -1033,3 +1033,92 @@ it('stops recoverPublications cleanly when relay disconnects and waits via waitU
     store.close();
   }
 });
+
+it('skips waitUntilReady for external channels and preserves cancelled_by_disable on abort during waitUntilReady', async () => {
+  const { RelayDeliveryError } = await import('@nano/channels');
+  const { store, inbox, binding } = agentSessionStores();
+  const waitCalls: number[] = [];
+  let publishExternalCalled = false;
+  let onWaitStarted: (() => void) | undefined;
+  let notifyRuntime: ((method: string, params: unknown) => void) | undefined;
+  const product = createGlobalAgent({
+    agents: [testAgent('global')],
+    store,
+    inbox,
+    runtime: {
+      onNotification: (listener: (method: string, params: unknown) => void) => {
+        notifyRuntime = listener;
+        return () => {};
+      },
+      request: async () => ({ events: [], durable: true, status: 'idle' }),
+    },
+    uploadScreenshot: async () => ({ url: '/im/v1/conversations/c/images/one', content_type: 'image/png', file_name: 'a.png' }),
+    relay: {
+      get ready() { return false; },
+      waitUntilReady: async (_timeoutMs?: number, signal?: AbortSignal) => {
+        waitCalls.push(1);
+        if (onWaitStarted) {
+          return await new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new RelayDeliveryError('Relay wait aborted before sending', 'not-sent')), { once: true });
+            onWaitStarted!();
+          });
+        }
+        throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+      },
+      request: async (type, payload) => {
+        if (type === 'agent.message' && String(payload.to).includes('external:feishu:')) {
+          publishExternalCalled = true;
+          return { type: 'ack', payload: { message_id: 'ext-msg-1', conversation_id: 'external:feishu:oc_offline_1' } };
+        }
+        if (type === 'conversation.query' && String(payload.target ?? '').startsWith('external:feishu:')) {
+          return { type: `${type}.result`, payload: { ok: true, result: { target: 'external:feishu:oc_offline_1', type: 'direct', channel: 'feishu' } } };
+        }
+        return { type: `${type}.result`, payload: { ok: true, result: { target: 'c', type: 'direct', channel: 'web' } } };
+      },
+    },
+    onError: () => {},
+  });
+  try {
+    // 1. External channel delivery succeeds while IM relay is disconnected and waitUntilReady would reject.
+    const extSent = await product.call({
+      method: 'send_message',
+      args: { target: 'external:feishu:oc_offline_1', text: 'Direct Feishu message while IM offline' },
+      operationId: 'main:ext-offline',
+      callId: 'ext-offline',
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      agentId: 'a',
+      ownerId: 'owner',
+    });
+    expect(extSent).toMatchObject({ status: 'sent' });
+    expect(publishExternalCalled).toBe(true);
+    expect(waitCalls).toHaveLength(0);
+
+    // 2. Abort + disableAgent during waitUntilReady (both plain-text and local_images) rethrows and preserves cancelled_by_disable (never unknown or unknownScreenshotReceipt).
+    for (const [opId, extraArgs] of [
+      ['main:abort-text', {}],
+      ['main:abort-media', { local_images: ['/tmp/shot.png'] }],
+    ] as const) {
+      const waitEntered = new Promise<void>(resolve => { onWaitStarted = resolve; });
+      const pending = product.call({
+        method: 'send_message',
+        args: { target: 'conversation:c', text: 'Pending while disabled', ...extraArgs },
+        operationId: opId,
+        callId: opId.split(':')[1]!,
+        sessionId: binding.sessionId,
+        rootSessionId: binding.sessionId,
+        agentId: 'a',
+        ownerId: 'owner',
+      });
+      await waitEntered;
+      inbox.cancelAgent('a', [binding.sessionId]);
+      notifyRuntime?.('product.cancel', { operationId: opId });
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(inbox.publication(opId)?.state).toBe('cancelled_by_disable');
+    }
+  } finally {
+    await product.stop();
+    inbox.close();
+    store.close();
+  }
+});

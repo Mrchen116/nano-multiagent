@@ -2243,10 +2243,22 @@ export class GlobalAgent {
       && inbox.latestHumanTriggerIsInternalIm(binding.agentId, resolvedShadowId, resolvedExternalId);
     const internalShadowOnly = singleThreadImTrigger || globalImShadowTrigger;
 
+    if (!isExternalChannel) {
+      try {
+        await this.options.relay.waitUntilReady?.(3_000, signal);
+      } catch (error) {
+        if (signal.aborted) signal.throwIfAborted();
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          const result = {status:'not_sent',target,reason:error.message};
+          inbox.settlePublication(call.operationId, 'rejected', result);
+          return result;
+        }
+        throw error;
+      }
+      signal.throwIfAborted();
+    }
     inbox.settlePublication(call.operationId, 'sending');
     try {
-      await this.options.relay.waitUntilReady?.(3_000, signal);
-      signal.throwIfAborted();
       const response = await this.publishMessage({ node_id: this.options.nodeId, text: outboundText, ...(attachments ? {attachments} : {}),
         ...(replyTo?{reply_to_message_id:replyTo}:{}),
         ...(inThread?{in_thread_of:inThread}:{}),
@@ -2256,7 +2268,8 @@ export class GlobalAgent {
         to: conversation ? `conversation:${conversation}` : targetBase, from_session_id: `${binding.agentId}|tool_call:${call.operationId}` });
       return finalizeSendResult(confirm(response.payload,source));
     } catch (error) {
-      if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(call.operationId, 'rejected', result);
         return result;
