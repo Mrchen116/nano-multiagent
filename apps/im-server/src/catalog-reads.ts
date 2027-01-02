@@ -28,8 +28,12 @@ interface Slot {
   abort?: AbortController;
   requestId?: string;
 }
-/** Initial negative-cache retry cooldown after a transient catalog failure. */
-export const CATALOG_FAILURE_COOLDOWN_MS = 5_000;
+/** Initial negative-cache retry cooldown after a transient catalog failure.
+ *
+ * Kept strictly below the Web/iOS first automatic timeout retry delay (3_000ms) so the
+ * 3s and 8s automatic retries penetrate (`2s -> 4s -> 8s -> 10s`) while rapid storms stay bounded.
+ */
+export const CATALOG_FAILURE_COOLDOWN_MS = 2_000;
 /** Bounded exponential backoff cap for consecutive catalog failures on the same slot. */
 export const CATALOG_FAILURE_MAX_COOLDOWN_MS = 10_000;
 
@@ -46,7 +50,7 @@ const freshResult = (slot?: Slot) =>
   slot?.capturedAt !== undefined && Date.now() - slot.capturedAt < 300000 ? slot.result : undefined;
 const unavailable = () => Object.assign(new Error('Catalog read superseded'), {statusCode:503, code:'catalog_superseded'});
 
-type ModelsConnection = { owner_id?: string; node_epoch?: number };
+type ModelsConnection = { owner_id?: string; node_epoch?: number; managedWindows?: boolean };
 interface ModelsSlot {
   connection: ModelsConnection;
   result?: WireLiveModels;
@@ -59,7 +63,8 @@ const sameModelsBinding = (left: ModelsConnection, right: ModelsConnection) => {
     typeof left.node_epoch === 'number' &&
     left.node_epoch === right.node_epoch &&
     left.owner_id !== undefined &&
-    left.owner_id === right.owner_id
+    left.owner_id === right.owner_id &&
+    Boolean(left.managedWindows) === Boolean(right.managedWindows)
   );
 };
 const freshModels = (slot?: ModelsSlot) =>
@@ -69,6 +74,16 @@ interface ObservedModelRevision {
   owner_id?: string;
   node_epoch?: number;
   revision: string;
+  boot_id?: string;
+  capabilities_revision?: number;
+  version?: string;
+}
+
+export interface NodeRegistrationCacheKey {
+  modelRevision?: string;
+  bootId?: string;
+  capabilitiesRevision?: number;
+  version?: string;
 }
 
 function errorDiagnostics(error: unknown): { statusCode: number | null; errorCode: string | null } {
@@ -105,18 +120,82 @@ export class CatalogReads {
     revision: string,
   ): boolean {
     const prev = this.modelRevisions.get(connection.node_id);
-    if (
-      prev &&
-      prev.revision === revision &&
+    const sameBinding =
+      prev !== undefined &&
       prev.owner_id === connection.owner_id &&
-      prev.node_epoch === connection.node_epoch
-    ) {
+      prev.node_epoch === connection.node_epoch;
+    if (sameBinding && prev.revision === revision) {
       return false;
     }
     this.modelRevisions.set(connection.node_id, {
       owner_id: connection.owner_id,
       node_epoch: connection.node_epoch,
       revision,
+      ...(sameBinding
+        ? {
+            ...(prev.boot_id !== undefined ? { boot_id: prev.boot_id } : {}),
+            ...(prev.capabilities_revision !== undefined ? { capabilities_revision: prev.capabilities_revision } : {}),
+            ...(prev.version !== undefined ? { version: prev.version } : {}),
+          }
+        : {}),
+    });
+    this.invalidateNode(connection.node_id);
+    return true;
+  }
+
+  /** Advance the observed monotonic capabilities revision after an online invalidation event. */
+  observeCapabilitiesRevision(
+    connection: { node_id: string; owner_id?: string; node_epoch?: number },
+    capabilitiesRevision: number,
+  ): void {
+    const prev = this.modelRevisions.get(connection.node_id);
+    if (
+      prev &&
+      prev.owner_id === connection.owner_id &&
+      prev.node_epoch === connection.node_epoch
+    ) {
+      prev.capabilities_revision = Math.max(prev.capabilities_revision ?? 0, capabilitiesRevision);
+    }
+  }
+
+  /** Reconcile cache validity across `node.register` using process boot identity and capability revisions.
+   *
+   * Only a live reconnect of the same node process (`boot_id`) with unchanged `model_revision`,
+   * `capabilities_revision`, `version`, and binding `(owner_id, node_epoch)` keeps warm caches.
+   * Legacy nodes omitting `boot_id` or `capabilities_revision` conservatively invalidate.
+   */
+  observeRegistrationRevision(
+    connection: { node_id: string; owner_id?: string; node_epoch?: number },
+    state: NodeRegistrationCacheKey,
+  ): boolean {
+    if (
+      !state.modelRevision ||
+      !state.bootId ||
+      typeof state.capabilitiesRevision !== 'number'
+    ) {
+      this.resetModelRevision(connection.node_id);
+      return true;
+    }
+    const version = state.version ?? '';
+    const prev = this.modelRevisions.get(connection.node_id);
+    if (
+      prev &&
+      prev.owner_id === connection.owner_id &&
+      prev.node_epoch === connection.node_epoch &&
+      prev.revision === state.modelRevision &&
+      prev.boot_id === state.bootId &&
+      prev.capabilities_revision === state.capabilitiesRevision &&
+      prev.version === version
+    ) {
+      return false;
+    }
+    this.modelRevisions.set(connection.node_id, {
+      owner_id: connection.owner_id,
+      node_epoch: connection.node_epoch,
+      revision: state.modelRevision,
+      boot_id: state.bootId,
+      capabilities_revision: state.capabilitiesRevision,
+      version,
     });
     this.invalidateNode(connection.node_id);
     return true;
@@ -126,6 +205,22 @@ export class CatalogReads {
   resetModelRevision(nodeId: string): void {
     this.modelRevisions.delete(nodeId);
     this.invalidateNode(nodeId);
+  }
+
+  /** Invalidate only the cached pure-memory node model catalog. */
+  invalidateModels(nodeId: string): void {
+    this.modelSlots.delete(nodeId);
+  }
+
+  /** Invalidate node-level creation/runtime catalog slots and model slots without aborting agent scopes. */
+  invalidateNodeCatalog(nodeId: string): void {
+    this.modelSlots.delete(nodeId);
+    for (const [key, slot] of this.slots) {
+      if (slot.scope.node_id === nodeId && slot.scope.agent_id === undefined) {
+        this.slots.delete(key);
+        slot.abort?.abort(unavailable());
+      }
+    }
   }
 
   /** Invalidate delivered results and cancel waiters before a changed catalog can be read. */

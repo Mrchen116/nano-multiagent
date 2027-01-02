@@ -37,6 +37,7 @@ struct AgentCreateView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var directory = CreationNodeDirectory()
     @State private var optionsRetry = 0
+    @State private var forceRefreshCapabilities = false
     @State private var nodesError: String?
     @State private var catalogError: String?
     @State private var draftCatalogNode: String?
@@ -360,6 +361,7 @@ struct AgentCreateView: View {
                 .disabled(pending)
 
                 CrewdenFeedbackBanner(error: nodesError ?? catalogError, retryTitle: L("重新读取节点与能力", "Retry node and capabilities")) {
+                    forceRefreshCapabilities = true
                     optionsRetry += 1
                 }
                 CrewdenFeedbackBanner(error: error)
@@ -648,11 +650,17 @@ struct AgentCreateView: View {
     }
     private func loadCapabilities() async {
         let requested = selectedNode
+        let shouldRefresh = forceRefreshCapabilities
+        forceRefreshCapabilities = false
         capabilities = nil
         catalogError = nil
         guard nodeOnline, !requested.isEmpty else { return }
         do {
-            let value: AgentCapabilities = try await client.get("/im/v1/nodes/\(agentSegment(requested))/capabilities")
+            let value: AgentCapabilities = try await client.get(
+                "/im/v1/nodes/\(agentSegment(requested))/capabilities",
+                query: shouldRefresh ? IMQuery.controlNodeCatalog(refresh: "1") : .empty,
+                timeout: agentInspectionRequestTimeout
+            )
             guard !Task.isCancelled, requested == selectedNode, nodeOnline else { return }
             let changed = hasEdits
             if let previous = draftCatalogNode, previous != requested {

@@ -634,8 +634,13 @@ export async function getAgentConfig(
   return normalizeAgentConfigResponse(raw);
 }
 
-export function getAgentCapabilities(agentId: string) {
-  return requestJson(controlHttp.agentCatalog.request({params:{agent_id:agentId}}));
+export function getAgentCapabilities(agentId: string, refresh = false) {
+  return requestJson(
+    controlHttp.agentCatalog.request({
+      params: { agent_id: agentId },
+      ...(refresh ? { query: { refresh: "1" } } : {}),
+    }),
+  );
 }
 
 export async function listNodes(onCatalog: (state: NodeCreateState) => void, signal: AbortSignal) {
@@ -646,8 +651,13 @@ export async function listNodes(onCatalog: (state: NodeCreateState) => void, sig
   });
 }
 
-export function getNodeCapabilities(nodeId: string) {
-  return requestJson(controlHttp.nodeCatalog.request({params:{node_id:nodeId}}));
+export function getNodeCapabilities(nodeId: string, refresh = false) {
+  return requestJson(
+    controlHttp.nodeCatalog.request({
+      params: { node_id: nodeId },
+      ...(refresh ? { query: { refresh: "1" } } : {}),
+    }),
+  );
 }
 
 /** Force zero-token worker model catalog refresh on a connected node via IM. */
@@ -786,8 +796,8 @@ export function getNodeApprovalRules(nodeId: string, workspaceRoot: string) {
   return requestJson(controlHttp.nodeApproval.request(nodeId,workspaceRoot));
 }
 
-export async function getNodeCreateState(nodeId: string): Promise<NodeCreateState> {
-  const capabilities = await getNodeCapabilities(nodeId);
+export async function getNodeCreateState(nodeId: string, refresh = false): Promise<NodeCreateState> {
+  const capabilities = await getNodeCapabilities(nodeId, refresh);
   return { capabilities: toCapabilitySnapshot(capabilities, null) };
 }
 

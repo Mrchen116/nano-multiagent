@@ -52,28 +52,45 @@ it('invalidation rejects old waiters and fences previously delivered results eve
   reads.invalidateNode('node'); expect(fresh.current()).toBe(false);
 });
 
-it('bounds hung loaders, applies 5s->10s failure backoff, resets on success, and clears immediately on invalidation',async()=>{
+it('bounds hung loaders, applies 2s->4s->8s->10s failure backoff, resets on success, and clears immediately on invalidation',async()=>{
   vi.useFakeTimers(); const reads=new CatalogReads();
   const load=vi.fn(()=>new Promise<any>(()=>{}));
   const rpcMs = inspectionTimeouts(false, false).rpcMs;
 
-  // 1st failure: 5s cooldown.
+  // 1st failure: 2s cooldown (< 3s client auto-retry #1).
   const firstFail=expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504, code:'catalog_timeout'});
   await vi.advanceTimersByTimeAsync(rpcMs); await firstFail;
   await vi.advanceTimersByTimeAsync(CATALOG_FAILURE_COOLDOWN_MS - 1);
   await expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
   expect(load).toHaveBeenCalledTimes(1);
 
-  // 2nd consecutive failure after 5s: bounded backoff increases to 10s.
+  // 2nd consecutive failure after 2s: bounded backoff increases to 4s (< 8s client auto-retry #2).
   await vi.advanceTimersByTimeAsync(1);
   const secondFail=expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
   await vi.advanceTimersByTimeAsync(rpcMs); await secondFail;
   expect(load).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(CATALOG_FAILURE_MAX_COOLDOWN_MS - 1);
+  await vi.advanceTimersByTimeAsync(CATALOG_FAILURE_COOLDOWN_MS * 2 - 1);
   await expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
   expect(load).toHaveBeenCalledTimes(2);
 
-  // Recovery after 10s resets consecutive failure counter back to 5s.
+  // 3rd consecutive failure after 4s: backoff increases to 8s, then caps at 10s on 4th failure.
+  await vi.advanceTimersByTimeAsync(1);
+  const thirdFail=expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
+  await vi.advanceTimersByTimeAsync(rpcMs); await thirdFail;
+  expect(load).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(CATALOG_FAILURE_COOLDOWN_MS * 4 - 1);
+  await expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
+  expect(load).toHaveBeenCalledTimes(3);
+
+  await vi.advanceTimersByTimeAsync(1);
+  const fourthFail=expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
+  await vi.advanceTimersByTimeAsync(rpcMs); await fourthFail;
+  expect(load).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(CATALOG_FAILURE_MAX_COOLDOWN_MS - 1);
+  await expect(reads.read(scope,load)).rejects.toMatchObject({statusCode:504});
+  expect(load).toHaveBeenCalledTimes(4);
+
+  // Recovery after 10s resets consecutive failure counter back to 2s.
   await vi.advanceTimersByTimeAsync(1);
   expect((await reads.read(scope,async()=>({models:[],skills:[],tools:[]}))).current()).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
@@ -391,6 +408,9 @@ it('suppresses unconditional catalog_refresh storms and preserves warm cache on 
       node_id: 'n',
       agents: ['a'],
       model_revision: 'rev-1',
+      boot_id: 'boot-1',
+      capabilities_revision: 0,
+      version: '1.0.0',
       capabilities: {model_setup: true},
     });
     await flushImmediate();
@@ -401,12 +421,15 @@ it('suppresses unconditional catalog_refresh storms and preserves warm cache on 
     expect((await app.inject('/im/v1/nodes/n/capabilities')).statusCode).toBe(200);
     expect(calls).toEqual(['agent.capabilities.resolve', 'node.capabilities.resolve']);
 
-    // 3) Transient WS reconnect with same model_revision neither fires background refresh nor invalidates warm cache.
+    // 3) Transient WS reconnect with same boot_id, capabilities_revision, and model_revision keeps warm cache.
     const conn2 = makeConnection();
     await (gateway as any).handleFrame(conn2, 'node.register', {
       node_id: 'n',
       agents: ['a'],
       model_revision: 'rev-1',
+      boot_id: 'boot-1',
+      capabilities_revision: 0,
+      version: '1.0.0',
       capabilities: {model_setup: true},
     });
     await flushImmediate();
@@ -422,6 +445,9 @@ it('suppresses unconditional catalog_refresh storms and preserves warm cache on 
       node_id: 'n',
       agents: ['a'],
       model_revision: 'rev-2',
+      boot_id: 'boot-1',
+      capabilities_revision: 1,
+      version: '1.0.0',
       capabilities: {model_setup: true},
     });
     await flushImmediate();
@@ -431,12 +457,15 @@ it('suppresses unconditional catalog_refresh storms and preserves warm cache on 
     expect(afterRevision.json().live_capabilities.models).toMatchObject([{name: 'openai:gpt-5.5'}]);
     expect(calls).toEqual(['agent.capabilities.resolve', 'node.capabilities.resolve', 'agent.capabilities.resolve']);
 
-    // 5) Reconnect with local agent config drift bumps profile_version -> misses cache even with same model_revision.
+    // 5) Reconnect with local agent config drift bumps profile_version -> misses cache even with same revisions.
     const conn4 = makeConnection();
     await (gateway as any).handleFrame(conn4, 'node.register', {
       node_id: 'n',
       agents: ['a'],
       model_revision: 'rev-2',
+      boot_id: 'boot-1',
+      capabilities_revision: 1,
+      version: '1.0.0',
       capabilities: {model_setup: true},
       agent_configurations: {
         a: {display_name: 'Locally Renamed Agent'},
@@ -493,16 +522,22 @@ it('preserves initial onboarding prewarm for agentless nodes, skips redundant re
     node_id: 'n',
     agents: [],
     model_revision: 'rev-1',
+    boot_id: 'boot-1',
+    capabilities_revision: 0,
+    version: '1.0.0',
     capabilities: {model_setup: true},
   });
   await flush();
   expect(resolveCalls).toBe(1);
 
-  // 2) Transient reconnect with same model_revision and warm cache does NOT re-run warmup.
+  // 2) Transient reconnect with same boot_id, capabilities_revision, and model_revision keeps warm cache.
   await (gateway as any).handleFrame(makeConnection(), 'node.register', {
     node_id: 'n',
     agents: [],
     model_revision: 'rev-1',
+    boot_id: 'boot-1',
+    capabilities_revision: 0,
+    version: '1.0.0',
     capabilities: {model_setup: true},
   });
   await flush();
@@ -513,6 +548,9 @@ it('preserves initial onboarding prewarm for agentless nodes, skips redundant re
     node_id: 'n',
     agents: [],
     model_revision: 'rev-2',
+    boot_id: 'boot-1',
+    capabilities_revision: 1,
+    version: '1.0.0',
     capabilities: {model_setup: true},
   });
   await flush();

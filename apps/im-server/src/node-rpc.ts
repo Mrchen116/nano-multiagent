@@ -92,7 +92,7 @@ export class NodeRpc<Connection> {
     const timeoutMs = isWindows ? budget.windowsMs : budget.posixMs;
     const carriesDeadline = budget.carriesDeadline === 'always' || (isWindows && budget.carriesDeadline === 'windows');
     const abortError = () => inspection
-      ? Object.assign(new Error('Catalog request cancelled'), {statusCode:503})
+      ? Object.assign(new Error('Catalog request cancelled'), {statusCode:503, code:'catalog_cancelled'})
       : (signal?.reason instanceof Error ? signal.reason : Object.assign(new Error('Node request cancelled'), {statusCode:503, code:'request_cancelled'}));
     if (abortable && signal?.aborted) return Promise.reject(abortError());
     return new Promise((resolve, reject) => {
@@ -116,7 +116,7 @@ export class NodeRpc<Connection> {
             timeoutMs,
           });
         }
-        stop(Object.assign(new Error('node response timeout'), {statusCode:504}));
+        stop(Object.assign(new Error('node response timeout'), {statusCode:504, code:inspection ? 'catalog_timeout' : 'node_timeout'}));
       }, timeoutMs);
       this.timedOutConfigReplies.delete(requestId);
       this.pending.set(requestId, {

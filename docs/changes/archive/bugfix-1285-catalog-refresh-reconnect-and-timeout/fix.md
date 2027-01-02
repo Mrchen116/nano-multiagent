@@ -44,7 +44,11 @@
 - **首次建档预热不变量**：尚无任何 Agent 的新节点（`!hasAgents`）首次注册、或 `model_revision` 变更、或缓存为空时，仍应后台预热 `node.capabilities.resolve`，保证首次创建 PA/Agent 体验流畅（`perf-832`）。
 - **租户、绑定代次与配置版本隔离不变量**：跨 `owner_id`、跨 `node_id`、重新配对后的新 `node_epoch`、平台类型变更（`managedWindows`）、Agent 配置修改/漂移（`profile_version` 或 `workspace_root` 变化）、`model_revision` 变更、无版本号的旧节点重连、以及显式失效（`invalidateNode` / `invalidateAgentScope` / Agent 删除完成）都必须立即失效，绝不返回陈旧候选。
 - **在途请求与替换连接隔离不变量**：跨瞬时重连仅复用**已确认完成**的只读缓存结果（5 分钟 TTL 内）；绝不复用已替换旧连接上的在途 `pending` RPC，也不让旧连接的失败负缓存阻塞新连接。
-- **超时层级不变量**：保持 `startupMs > workerMs`、`nodeMs = startupMs + workerMs + 2 * cleanupMs`、`rpcMs = nodeMs + 1_000`（Windows 路径保持 `180s` 冷启动、`30s` 常驻与 `210s` RPC 预算不变，维持与 Desktop `im_proxy.rs` 契约一致）。
+- **超时层级不变量**：保持 `startupMs > workerMs`、`nodeMs = startupMs + workerMs + 2 * cleanupMs`、`rpcMs = nodeMs + 1_000`（Windows 路径保持 `180s` 冷启动、`30s` 常驻与 `210s` RPC 预算不变，维持与 Desktop `im_proxy.rs` 契约一致）；同时保持上游客户端超时严格大于 POSIX `rpcMs` 与降级回退模型读取预算之和（iOS `agentInspectionRequestTimeout = 45s > 34s + 3s`）。
+- **负缓存与客户端重试协调不变量**：服务端首次失败负缓存冷却（`2s`）必须严格小于 Web/iOS 首次自动重试间隔（`3s`），二次失败冷却（`4s`）严格小于二次自动重试间隔（`8s`），避免客户端自动重试被负缓存直接拦截；用户触发的手动重试/刷新必须携带 `?refresh=1` 绕过负缓存并同步清理 `modelSlots`。
+- **跨重连缓存有效键不变量**：仅当同一活进程（`boot_id` 不变）、`model_revision`、`capabilities_revision`、`version`、`(owner_id, node_epoch)` 与 `managedWindows` 全部一致时才跨瞬时 WS 重连复用缓存；节点重启/升级、离线非 LLM 能力变更、无 `boot_id`/`capabilities_revision` 的旧节点重连、以及 `revokeNode` 均立即失效缓存。
+
+Platform-Parity-Exempt: 本单已同步更新 Web（`src/IM/frontend/src/`）、iOS（`src/IM/ios/NanoIM/`）与 Node（`apps/node/src/`）；Desktop (macOS / Windows) 直接复用 Web 前端包且 `apps/desktop/src/host_server/im_proxy.rs` 已为 `/settings` 与 `/capabilities` 预留 230s 代理超时，无需额外 Rust 端代码改动。
 
 ## 本次审查安排
 
@@ -54,23 +58,31 @@
 
 改动文件：
 
-1. **`apps/im-server/src/gateway-registration.ts`**：
-   - 抽取共享的 `hasAgents(c)` 查询方法供 `observeRegistration` 与 `capabilitiesChanged` 复用。
-   - `observeRegistration(c, p)` 在收到 `model_revision` 时通过 `catalogs.observeModelRevision(c, p.model_revision)` 判断版本是否变化；若缺失 `model_revision`（旧节点），保守调用 `catalogs.resetModelRevision(c.node_id)` 失效缓存。
-   - 仅当 `p.capabilities?.model_setup === true`、节点尚无 Agent（`!this.hasAgents(c)`）且（版本变化或尚无有效缓存 `peek()`）时才调用 `scheduleCatalogRead(c)`，消除成熟节点和已预热新节点在瞬时重连时的全量 `node.capabilities.resolve` 风暴。
-2. **`apps/im-server/src/catalog-reads.ts`**：
-   - `modelRevisions` 改为按 `node_id` 记录 `{ owner_id, node_epoch, revision }`，`observeModelRevision` 返回 `boolean` 表示是否触发了失效；新增 `resetModelRevision(nodeId)` 供无版本注册时清理。
-   - `sameScope` 改为按认证绑定与配置标识比对（`owner_id`、`node_id`、`agent_id`、`node_epoch`、`workspace_root`、`profile_version`、`Boolean(connection.managedWindows)`），`modelSlots` 同步改为按 `(owner_id, node_epoch)` 绑定比对（兼容无绑定字段的纯对象测试桩）。
+1. **`apps/im-server/src/gateway-registration.ts`** 与 **`apps/im-server/src/gateway.ts`**：
+   - 抽取共享的 `hasAgents(c)` 查询方法供 `observeRegistration` 与 `capabilitiesChanged` 复用，并过滤 `AND is_stale=0`，避免删完助手/PA 后软删记录导致永久失去 onboarding 预热。
+   - `observeRegistration(c, p)` 通过 `catalogs.observeRegistrationRevision(c, { modelRevision, bootId, capabilitiesRevision, version })` 校验跨重连缓存有效性；对缺失 `boot_id` 或 `capabilities_revision` 的旧节点保守失效缓存，同时仍保持成熟节点免后台风暴门禁。
+   - `capabilitiesChanged(c, p)` 在失效节点或单 Agent 作用域后，同步通过 `observeCapabilitiesRevision` 推进已观测的 `capabilities_revision`，使在线通知后的瞬时重连不误伤新缓存。
+   - 仅当 `p.capabilities?.model_setup === true`、节点尚无活跃 Agent（`!this.hasAgents(c)`）且（版本变化或尚无有效缓存 `peek()`）时才调用 `scheduleCatalogRead(c)`。
+   - `gateway.revokeNode(id)` 同步调用 `catalogReads(this.ctx).resetModelRevision(id)`，无论在线或离线吊销均清理 `modelRevisions` 及缓存槽位。
+2. **`apps/im-server/src/catalog-reads.ts`、`apps/im-server/src/control-routes.ts`、`apps/im-server/src/node-rpc.ts`** 与 **`apps/im-server/src/agent-deletion.ts`**：
+   - `modelRevisions` 改为按 `node_id` 记录 `{ owner_id, node_epoch, revision, boot_id, capabilities_revision, version }`；`sameModelsBinding` 补齐 `managedWindows` 校验，与 `sameScope` 保持一致。
    - `read()` / `readModels()` 在连接对象变更时：若存在在途 `pending` 则立即中止旧请求并重建槽位；若仅有已确认结果则更新槽位连接引用并清空旧连接失败状态，复用 5 分钟 TTL 内的只读缓存。
-   - 负缓存退避升级为有界指数退避：`CATALOG_FAILURE_COOLDOWN_MS = 5_000ms`（首次失败）→ `CATALOG_FAILURE_MAX_COOLDOWN_MS = 10_000ms`（连续失败上限），成功后清零，显式失效（`invalidateNode`/`invalidateAgentScope`）立即删除槽位允许即时重试。
-   - 超时错误附带 `code: 'catalog_timeout'`，`unavailable()` 附带 `code: 'catalog_superseded'`；`metric()` 输出的 `catalog_refresh` JSON 日志补齐 `node_id`、`agent_id`（可为 `null`）、`status_code`（可为 `null`）与 `error_code`（可为 `null`）。
-3. **`apps/im-server/src/agent-deletion.ts`**：
-   - 在删除状态收敛为 `deleted` 时同步调用 `catalogReads(ctx).invalidateAgentScope(operation.node_id, operation.agent_id)`，防止已删除 Agent 残留缓存条目。
-4. **`packages/product-contracts/src/configuration-rpc.ts`** 与 **`packages/dsh-integration/src/configuration-inspector.ts`**：
-   - POSIX `inspectionTimeouts(false)` 的 `workerMs`（及 `managedWorkerMs`）由 `7_000ms` 调整为 `12_000ms`，按既定公式推导出 `nodeMs = 33_000ms`、`rpcMs = 34_000ms`（`startupMs = 20_000ms`、`residentMs = 15_000ms`、`cleanupMs = 500ms` 及 Windows 全部预算保持不变）；同步更新 `defaultStartupIdleMs` 注释。
+   - 负缓存退避收敛为 `CATALOG_FAILURE_COOLDOWN_MS = 2_000ms` → `4_000ms` → `8_000ms` → `CATALOG_FAILURE_MAX_COOLDOWN_MS = 10_000ms`，与客户端 `3s`/`8s` 自动重试错峰兼容；成功后清零，显式失效立即清除槽位。
+   - `GET /im/v1/agents/:agent_id/settings?refresh=1` 在清理 agent 作用域的同时调用 `invalidateModels(node_id)`；为 `GET /im/v1/nodes/:node_id/capabilities` 与 `GET /im/v1/agents/:agent_id/capabilities` 补齐 `?refresh=1` 显式刷新支持（新增 `invalidateNodeCatalog(node_id)`）。
+   - `NodeRpc` 的 inspection 超时与取消错误补齐 `code: 'catalog_timeout'` / `'catalog_cancelled'`（非 inspection 超时补齐 `'node_timeout'`），`catalog_refresh` 日志输出 `node_id`、`agent_id`、`status_code` 与非空 `error_code`。
+   - `agent-deletion.ts` 在删除状态收敛为 `deleted` 时同步调用 `catalogReads(ctx).invalidateAgentScope(operation.node_id, operation.agent_id)`。
+3. **`packages/product-contracts/src/{configuration-rpc,im-http-query,im-chat-frames,im-gateway-inputs}.ts`**、**`packages/dsh-integration/src/configuration-inspector.ts`** 与 **`apps/node/src/{worker-catalog-service,relay-session,main}.ts`**：
+   - POSIX `inspectionTimeouts(false)` 的 `workerMs`（及 `managedWorkerMs`）由 `7_000ms` 调整为 `12_000ms`，`nodeMs = 33_000ms`、`rpcMs = 34_000ms`（Windows 预算不变）。
+   - `im-http-query.ts` 为 `/im/v1/nodes/:node_id/capabilities` 与 `/im/v1/agents/:agent_id/capabilities` 声明可选 `refresh` 查询参数并同步生成 `GeneratedContracts.swift`。
+   - `nodeRegistration` 扩展可选 `boot_id` 与 `capabilities_revision`，`node.capabilities.changed` 扩展可选 `capabilities_revision`；`apps/node` 每进程生成唯一 `boot_id`，并在每次能力变更（含离线 `!relay.ready` 时）单调递增 `capabilities_revision`。
+4. **Web（`src/IM/frontend/src/features/settings/`）与 iOS（`src/IM/ios/NanoIM/`）**：
+   - iOS `AgentModels.swift` 新增 `agentInspectionRequestTimeout: TimeInterval = 45`（大于 POSIX `rpcMs 34s + readModels 3s`），并应用于 `AgentConfigView.swift` 的 `/settings` 完整读取/权限刷新与 `AgentCreateView.swift` 的 `/nodes/:id/capabilities` 读取，避免 30s `URLSession` 默认超时早于 IM 降级返回而误判在线节点离线。
+   - Web（`use-agent-settings-state.ts`、`im-agent-config-api.ts`、`agent-create-page.tsx`、`node-runtime-settings-section.tsx`）与 iOS（`AgentConfigView.swift`、`AgentCreateView.swift`）所有用户触发的手动重试/刷新均显式携带 `?refresh=1`，绕过负缓存冷却并刷新 `modelSlots`。
 5. **回归测试更新与新增**：
-   - `apps/im-server/tests/catalog-reads.test.ts`：更新重连复用与 `5s -> 10s` 冷却断言，新增瞬时重连缓存/模型复用与旧连接在途请求中止、`observeModelRevision` 跨连接复用与变更/代次失效、`catalog_refresh` 结构化诊断日志字段、`node.register` 成熟节点免风暴与配置/版本漂移失效、以及无 Agent 新节点首次预热/重连免重发/换版重预热等回归用例。
-   - `packages/product-contracts/tests/inspection-timeouts.test.ts`、`apps/im-server/tests/node-rpc.test.ts`、`packages/dsh-integration/tests/configuration-inspection-deadlines.test.ts`：同步更新显式断言旧常量 `7_000` / `28_000` / `29_000` 的用例。
+   - `apps/im-server/tests/catalog-reads.test.ts` 与新增 `apps/im-server/tests/catalog-refresh-recovery.test.ts`：覆盖 `2s -> 4s -> 8s -> 10s` 负缓存与 `3s/8s` 自动重试穿透、`?refresh=1` 全路由绕过与清 `modelSlots`、`boot_id`/`capabilities_revision`/旧节点/`managedWindows` 失效、`is_stale=1` 仍触发 onboarding 预热、`reportAgentDeletion` 清缓存、`NodeRpc` 结构化错误码与 `revokeNode` 清理。
+   - 新增 `apps/node/tests/catalog-revision-registration.test.ts` 并更新 `apps/node/tests/node-runtime-settings.test.ts`：覆盖 `boot_id` 重连保活/重启变化与离线单调递增 `capabilities_revision`。
+   - `packages/product-contracts/tests/inspection-timeouts.test.ts`：新增跨层契约断言校验 iOS `agentInspectionRequestTimeout > inspectionTimeouts(false).rpcMs + 3_000`。
+   - `src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx`：新增手动点击刷新按钮携带 `?refresh=1`（含 `view=models&refresh=1`）回归断言。
 
 ## 验证
 

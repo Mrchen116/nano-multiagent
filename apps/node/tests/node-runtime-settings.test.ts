@@ -406,7 +406,10 @@ describe('installWorkerCatalog applyNodeRuntimeSettings non-blocking hot-apply',
     expect(approvalCalls).toEqual([{ reviewer: { provider: 'deepseek', model: 'deepseek-chat' } }]);
     // Must notify IM without invalidating warm ConfigurationInspector tool/skill cache.
     expect(invalidateSpy).not.toHaveBeenCalled();
-    expect(relayRequest).toHaveBeenCalledWith('node.capabilities.changed', { node_id: 'node-1' });
+    expect(relayRequest).toHaveBeenCalledWith('node.capabilities.changed', {
+      node_id: 'node-1',
+      capabilities_revision: 1,
+    });
 
     const disk = load(await readFile(configPath, 'utf8')) as NodeConfigurationFile;
     expect(disk.llm.tool_approval_model).toBe('deepseek:chat');

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { inspectionTimeouts } from '../src/configuration-rpc.js';
 
@@ -23,5 +24,26 @@ describe('inspectionTimeouts', () => {
     expect(posix.nodeMs).toBe(33_000);
     expect(posix.rpcMs).toBe(34_000);
     expect(posix.rpcMs).toBeGreaterThan(posix.nodeMs);
+  });
+
+  it('keeps iOS inspection request timeout strictly above POSIX rpcMs plus fallback model read', () => {
+    const modelsSwift = readFileSync(
+      new URL('../../../src/IM/ios/NanoIM/Features/Agents/AgentModels.swift', import.meta.url),
+      'utf8',
+    );
+    const configSwift = readFileSync(
+      new URL('../../../src/IM/ios/NanoIM/Features/Agents/AgentConfigView.swift', import.meta.url),
+      'utf8',
+    );
+    const createSwift = readFileSync(
+      new URL('../../../src/IM/ios/NanoIM/Features/Agents/AgentCreateView.swift', import.meta.url),
+      'utf8',
+    );
+    const seconds = modelsSwift.match(/let agentInspectionRequestTimeout:\s*TimeInterval\s*=\s*(\d+)/)?.[1];
+    expect(seconds).toBeDefined();
+    // IM's /settings route may spend rpcMs on catalog inspection plus up to 3s on fallback readModels.
+    expect(Number(seconds) * 1000).toBeGreaterThan(inspectionTimeouts(false).rpcMs + 3_000);
+    expect(configSwift).toContain('timeout: agentInspectionRequestTimeout');
+    expect(createSwift).toContain('timeout: agentInspectionRequestTimeout');
   });
 });

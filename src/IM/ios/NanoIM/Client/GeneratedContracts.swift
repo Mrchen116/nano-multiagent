@@ -176,6 +176,8 @@ extension IMHTTPRoute {
         "GET /im/v1/sync": .init(required: [], optional: ["view"]),
         "GET /im/v1/nodes": .init(required: [], optional: ["include"]),
         "GET /im/v1/nodes/:node_id/approval": .init(required: ["workspace_root"], optional: []),
+        "GET /im/v1/nodes/:node_id/capabilities": .init(required: [], optional: ["refresh"]),
+        "GET /im/v1/agents/:agent_id/capabilities": .init(required: [], optional: ["refresh"]),
         "GET /im/v1/agents/:agent_id/config": .init(required: [], optional: ["source"]),
         "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view", "refresh"]),
         "DELETE /im/v1/agents/:agent_id/channels/:channel_id": .init(required: ["channel_revision"], optional: []),
@@ -436,6 +438,9 @@ struct IMQuery: Sendable {
     }
     static func controlSettings(view: String? = nil, refresh: String? = nil) -> Self {
         Self([("view", view), ("refresh", refresh)])
+    }
+    static func controlNodeCatalog(refresh: String? = nil) -> Self {
+        Self([("refresh", refresh)])
     }
     static func chatListPeople(q: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("cursor", cursor)])
