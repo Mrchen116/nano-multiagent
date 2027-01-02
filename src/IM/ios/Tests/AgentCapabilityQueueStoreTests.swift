@@ -699,22 +699,28 @@ struct AgentCapabilityQueueStoreTests {
 
             // Enqueue first switch (enters .applying), then a second switch (.queued).
             store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
-            for _ in 0..<20 where patchContinuation == nil {
+            for _ in 0..<40 where patchContinuation == nil {
                 try await Task.sleep(for: .milliseconds(5))
             }
             #expect(patchContinuation != nil)
             store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "dreaming", enabled: false)])
             // Allow busyRevealTask to mark both .applying and .queued items as showBusy = true.
-            try await Task.sleep(for: .milliseconds(40))
+            for _ in 0..<40 where !store.items(for: "zen-ios").allSatisfy(\.showBusy) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
             #expect(store.items(for: "zen-ios").count == 2)
-            #expect(store.items(for: "zen-ios").allSatisfy { $0.showBusy })
+            #expect(store.items(for: "zen-ios").allSatisfy(\.showBusy))
 
             // Same-generation request invalidation cancels the in-flight PATCH without incrementing sessionGeneration.
+            let changesBeforeCancel = stateChangedVersions.count
             patchContinuation?.resume(throwing: cancelError)
-            try await Task.sleep(for: .milliseconds(50))
+            for _ in 0..<40 where !store.items(for: "zen-ios").isEmpty {
+                try await Task.sleep(for: .milliseconds(5))
+            }
 
             // No orphaned .queued items remain, UI rolls back to serverBase, and no verify/fetch fires.
             #expect(store.items(for: "zen-ios").isEmpty)
+            #expect(stateChangedVersions.count > changesBeforeCancel)
             #expect(stateChangedVersions.last == 5)
             #expect(verifyCalls == 0)
             #expect(fetchCalls == 0)
@@ -722,12 +728,10 @@ struct AgentCapabilityQueueStoreTests {
     }
 
     @Test func sessionGenerationGuardBlocksLateSettingsLoadAndCancelsScheduledBackgroundReconcile() async throws {
-        @MainActor final class CancelFlag { var cancelled = false }
-        let cancelFlag = CancelFlag()
         let caps = makeCapabilities()
         let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
         var fetchStarted = false
-        var fetchContinuation: CheckedContinuation<AgentConfigSnapshot, Error>?
+        var fetchCancelled = false
 
         let store = AgentCapabilityQueueStore(
             patchConfig: { _, _ in
@@ -742,15 +746,13 @@ struct AgentCapabilityQueueStoreTests {
             },
             fetchSettings: { _ in
                 fetchStarted = true
-                return try await withTaskCancellationHandler {
-                    try await withCheckedThrowingContinuation { continuation in
-                        fetchContinuation = continuation
-                    }
-                } onCancel: {
-                    Task { @MainActor in
-                        cancelFlag.cancelled = true
-                    }
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch is CancellationError {
+                    fetchCancelled = true
+                    throw CancellationError()
                 }
+                return try makeSnapshot(config: base)
             }
         )
 
@@ -766,11 +768,13 @@ struct AgentCapabilityQueueStoreTests {
             client: nil
         )
         store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
-        try await Task.sleep(for: .milliseconds(40))
+        for _ in 0..<40 where store.items(for: "zen-ios").first?.phase != .waitingIdle {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         store.detachView(agentID: "zen-ios")
 
         store.scheduleReconcileInBackground(agentID: "zen-ios", client: nil)
-        for _ in 0..<20 where !fetchStarted {
+        for _ in 0..<40 where !fetchStarted {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(fetchStarted)
@@ -783,14 +787,13 @@ struct AgentCapabilityQueueStoreTests {
         )
         store.resetAll()
         ActiveAgentConfigScreen.clearCachedState()
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<40 where !fetchCancelled {
+            try await Task.sleep(for: .milliseconds(5))
+        }
 
         #expect(store.currentSessionGeneration != capturedGeneration)
-        #expect(cancelFlag.cancelled)
+        #expect(fetchCancelled)
         #expect(ActiveAgentConfigScreen.cachedDesktopContext["zen-ios"] == nil)
         #expect(store.latestServerBase(for: "zen-ios") == nil)
-
-        // Resolve the suspended continuation cleanly so the test does not leak it.
-        fetchContinuation?.resume(throwing: CancellationError())
     }
 }

@@ -227,7 +227,9 @@ final class AgentCapabilityQueueStore: ObservableObject {
         guard let primary = actions.first else { return }
         let targetKey = primary.kind + ":" + primary.name
         let list = items(for: agentID)
-        let hasWaiting = list.contains { $0.phase == .waitingIdle || $0.phase == .verifying }
+        let hasWaiting = list.contains {
+            $0.phase == .waitingIdle || $0.phase == .verifying || ($0.phase == .applying && $0.showBusy)
+        }
             || hasServerPending
             || (runtimes[agentID]?.blockedByForeignPending ?? false)
         let nextEntry = LocalCapabilityOperation(
