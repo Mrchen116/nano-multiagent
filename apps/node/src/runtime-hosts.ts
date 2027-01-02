@@ -398,7 +398,7 @@ export function createRuntimeHosts(options: HostOptions) {
                 .map((item) => ({
                   operationId: item.intent.operation_id,
                   fingerprint: item.intent.candidate_fingerprint,
-                  config: configuration.runtime(item.candidate),
+                  config: configuration.runtime(item.candidate, { allowUnsupportedReasoningEffort: true }),
                 })) ?? [],
             bindings: store
               .bindings()

@@ -978,7 +978,7 @@ export async function controlLocalNodeLifecycle(input: {
 
   if (input.action !== 'stop') {
     config.validateNodeSettings();
-    for (const agent of config.value.agents) config.runtime(agent);
+    for (const agent of config.value.agents) config.runtime(agent, { allowUnsupportedReasoningEffort: true });
   }
   applyGatewayEnvironment(config.value);
   try {

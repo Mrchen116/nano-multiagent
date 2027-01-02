@@ -123,6 +123,19 @@ function configuredOwnerRoot(value: NodeConfigurationFile): string {
 }
 
 /** Owns the existing node file; IM stores operations and mirrors its non-secret projection. */
+export interface RuntimeProjectionOptions {
+  /** Allow persisted DSH Agents whose saved `reasoning_effort` is no longer supported to project at boot without silently substituting another level. */
+  allowUnsupportedReasoningEffort?: boolean;
+  /** Omit an unsupported persisted `reasoning_effort` on ephemeral read-only inspection candidates so Settings can still open and fix it. */
+  omitUnsupportedReasoningEffort?: boolean;
+}
+
+export interface UnsupportedPersistedReasoningEffort {
+  model: string;
+  effort: string;
+  reason: 'fixed' | 'unsupported';
+}
+
 export class NodeConfiguration {
   /** Called after model metadata is durably committed, before new reads are admitted. */
   onModelsChanged?: (revision: string) => void;
@@ -278,7 +291,7 @@ export class NodeConfiguration {
     return this.serialize(async () => {
       this.validateNodeSettings(next);
       const preview = await NodeConfiguration.fromValue(this.path, next);
-      for (const agent of next.agents) preview.runtime(agent);
+      for (const agent of next.agents) preview.runtime(agent, { allowUnsupportedReasoningEffort: true });
       await this.writeFile(next);
       this.agentBase = preview.agentBase;
       Object.assign(this.value, next);
@@ -347,7 +360,34 @@ export class NodeConfiguration {
       ...(personal ? [{ path: join(builtinRoot, 'personal'), source: 'builtin' as const, audience: 'root_only' as const }] : []),
     ];
   }
-  runtime(agent: LocalAgent | CanonicalAgentConfiguration): AgentConfiguration {
+  /** Inspect whether a persisted DSH Agent's saved `reasoning_effort` is incompatible with its current model catalog.
+   *
+   * Args:
+   *   agent: Persisted or canonical local Agent configuration.
+   *
+   * Returns:
+   *   Incompatible effort descriptor when the saved explicit `reasoning_effort` is no longer accepted; otherwise undefined.
+   */
+  unsupportedPersistedReasoningEffort(agent: LocalAgent | CanonicalAgentConfiguration): UnsupportedPersistedReasoningEffort | undefined {
+    const mainRuntime: MainAgentRuntime = canonicalAgentConfiguration(agent).main_runtime ?? 'dsh';
+    if (mainRuntime !== 'dsh' || !agent.reasoning_effort) return undefined;
+    const model = agent.default_model || this.value.llm.default_model;
+    const provider = this.value.llm.providers.find(candidate => candidate.models.some(item => item.name === model));
+    if (!provider) return undefined;
+    const selected = provider.models.find(item => item.name === model)!;
+    const resolvedReasoning = resolveModelReasoning(selected, provider);
+    if (resolvedReasoning?.kind === 'fixed') {
+      return { model, effort: agent.reasoning_effort, reason: 'fixed' };
+    }
+    if (resolvedReasoning?.kind === 'selectable') {
+      const normalized = agent.reasoning_effort === 'none' ? 'off' : agent.reasoning_effort;
+      const accepts = resolvedReasoning.levels.includes(agent.reasoning_effort) || resolvedReasoning.levels.includes(normalized);
+      if (!accepts) return { model, effort: agent.reasoning_effort, reason: 'unsupported' };
+    }
+    return undefined;
+  }
+
+  runtime(agent: LocalAgent | CanonicalAgentConfiguration, options?: RuntimeProjectionOptions): AgentConfiguration {
     const canonical = canonicalAgentConfiguration(agent);
     const mainRuntime: MainAgentRuntime = canonical.main_runtime ?? 'dsh';
     const workspace = agent.workspace_root!;
@@ -405,14 +445,25 @@ export class NodeConfiguration {
     if (!provider) throw new Error(`No configured provider for ${model}`);
     const selected = provider.models.find(candidate => candidate.name === model)!;
     const resolvedReasoning = resolveModelReasoning(selected, provider);
-    const effort = agent.reasoning_effort || (resolvedReasoning?.kind === 'selectable' ? resolvedReasoning.default : undefined);
-    if (agent.reasoning_effort && resolvedReasoning?.kind === 'fixed') {
-      throw new Error(`Model ${model} uses fixed reasoning and does not accept reasoning_effort`);
+    let effort = agent.reasoning_effort || (resolvedReasoning?.kind === 'selectable' ? resolvedReasoning.default : undefined);
+    const hasExplicitEffort = Boolean(agent.reasoning_effort);
+    if (hasExplicitEffort && resolvedReasoning?.kind === 'fixed') {
+      if (options?.omitUnsupportedReasoningEffort) {
+        effort = undefined;
+      } else if (!options?.allowUnsupportedReasoningEffort) {
+        throw new Error(`Model ${model} uses fixed reasoning and does not accept reasoning_effort`);
+      }
     }
     if (effort && resolvedReasoning?.kind === 'selectable') {
       const normalized = effort === 'none' ? 'off' : effort;
       const accepts = resolvedReasoning.levels.includes(effort) || resolvedReasoning.levels.includes(normalized);
-      if (!accepts) throw new Error(`Unsupported reasoning effort for ${model}`);
+      if (!accepts) {
+        if (hasExplicitEffort && options?.omitUnsupportedReasoningEffort) {
+          effort = undefined;
+        } else if (!(hasExplicitEffort && options?.allowUnsupportedReasoningEffort)) {
+          throw new Error(`Unsupported reasoning effort for ${model}`);
+        }
+      }
     }
     const approval = this.inheritedApproval(workspace);
     if (canonical.approval_mode !== null) approval.rules = canonical.approval_mode;
@@ -1171,7 +1222,7 @@ export class NodeConfiguration {
       await this.write(this.current(agentId)!, {workflow_size_guideline: guideline});
     });
     this.persistence = task.catch(() => {}); await task;
-    return this.runtime(this.value.agents.find(item => item.agent_id === agentId)!);
+    return this.runtime(this.value.agents.find(item => item.agent_id === agentId)!, { allowUnsupportedReasoningEffort: true });
   }
   /** Persist file-owned `knowledge` settings onto an existing local Agent on the shared write queue. */
   async setAgentKnowledge(agentId: string, customKnowledge: unknown): Promise<AgentConfiguration | null> {
@@ -1187,7 +1238,7 @@ export class NodeConfiguration {
     await task;
     if (!found) return null;
     const updated = this.value.agents.find(item => item.agent_id === agentId);
-    return updated ? this.runtime(updated) : null;
+    return updated ? this.runtime(updated, { allowUnsupportedReasoningEffort: true }) : null;
   }
   private async write(candidate: CanonicalAgentConfiguration, local: Record<string, unknown> = {}): Promise<void> {
     const previous = this.value.agents.find(agent => agent.agent_id === candidate.agent_id);

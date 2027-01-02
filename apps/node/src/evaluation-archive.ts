@@ -102,7 +102,7 @@ export class EvaluationArchive {
     const metadata=JSON.parse(await readFile(join(archive,'metadata.json'),'utf8')) as Array<{stage:string;agentId:string;rootSessionId:string;sessions:Array<{id:string;createdAt:number}>}>;
     const metrics=JSON.parse(await readFile(join(root,'analysis/metrics.json'),'utf8'));
     await cp(join(archive,'runtime'),join(scratch,'runtime'),{recursive:true});
-    const agents=config.value.agents.map(a=>({...config.runtime(a),workspace:join(scratch,'workspaces',a.agent_id),features:{...config.runtime(a).features,dreaming:false,memory_curation:false,skill_creation:false,cron_scheduling:false,heartbeat:false}}));
+    const agents=config.value.agents.map(a=>{const rt=config.runtime(a,{allowUnsupportedReasoningEffort:true});return {...rt,workspace:join(scratch,'workspaces',a.agent_id),features:{...rt.features,dreaming:false,memory_curation:false,skill_creation:false,cron_scheduling:false,heartbeat:false}};});
     for(const agent of agents)await mkdir(agent.workspace,{recursive:true});
     const bindings=metadata.map(m=>({sessionId:m.rootSessionId,agentId:m.agentId,ownerId:'evaluation-archive',revision:agents.find(a=>a.agentId===m.agentId)!.revision,cwd:join(scratch,'workspaces',m.agentId)}));
     const provider=providerProfiles(config.value.llm);

@@ -144,6 +144,18 @@ export class ModelPolicy extends Service {
     agent.ctx.on('agent/request', async ({signal}, next) => {
       const route = this.route(agent);
       const request = await next();
+      let modelInfo: Awaited<ReturnType<Context['llm']['resolveModelInfo']>> | undefined;
+      const resolveInfo = async () => (modelInfo ??= await this.host.llm.resolveModelInfo(request.provider, request.model, signal));
+      if (route.reasoningEffort && request.provider === route.provider && request.model === route.model) {
+        const overrides = this.options.setup().effortMap(route.provider, route.model);
+        const info = await resolveInfo();
+        if (overrides || info.reasoning) {
+          const allowed = this.allowedEfforts(route, info);
+          if (!allowed.includes(route.reasoningEffort)) {
+            throw new Error(`Unsupported reasoning effort "${route.reasoningEffort}" for ${route.provider}/${route.model}`);
+          }
+        }
+      }
       // DSH seeds later steps from the previous request header, including our
       // old cap. Only the caller's own budget may constrain a raised limit.
       const callerLimit = request.maxTokens === agent.session.requestHeader()?.config.maxTokens
@@ -152,7 +164,7 @@ export class ModelPolicy extends Service {
       if (limit !== undefined) {
         // Bound the actual route, including a sticky fallback or child. The
         // adapter owns the context window and may have lowered its output cap.
-        const info = await this.host.llm.resolveModelInfo(request.provider, request.model, signal);
+        const info = await resolveInfo();
         return {...request, maxTokens: Math.min(limit, info.defaultMaxTokens ?? limit,
           callerLimit ?? limit, route.maxTokens ?? limit)};
       }

@@ -61,7 +61,16 @@ export async function prepareConfiguredAgents(configuration: NodeConfiguration):
     if (invalid.length)
       throw new Error(`Invalid capability dependencies for ${agent.agent_id}: ${JSON.stringify(invalid)}`);
   }
-  return config.agents.map((agent) => configuration.runtime(agent));
+  return config.agents.map((agent) => {
+    const unsupported = configuration.unsupportedPersistedReasoningEffort(agent);
+    if (unsupported) {
+      // Preserve the user's explicit saved effort without silent substitution while keeping the Node and other Agents bootable.
+      process.stderr.write(
+        `[node] persisted reasoning_effort "${unsupported.effort}" for agent "${agent.agent_id}" is no longer supported by model "${unsupported.model}" (${unsupported.reason}); booting without silently replacing it — update this assistant's reasoning effort in settings\n`,
+      );
+    }
+    return configuration.runtime(agent, { allowUnsupportedReasoningEffort: true });
+  });
 }
 
 interface AgentConfigurationOptions {
