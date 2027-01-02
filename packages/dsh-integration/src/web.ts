@@ -125,12 +125,12 @@ export function searchProviders(
   };
 
   const get = async (
-    providerId: string,
     url: URL,
     signal?: AbortSignal,
     headers?: Record<string, string>,
-    requestOptions?: { bypassProxy?: boolean },
+    requestOptions?: { providerId?: string; bypassProxy?: boolean },
   ) => {
+    const providerId = requestOptions?.providerId ?? "search";
     const bypassProxy = requestOptions?.bypassProxy === true;
     const route = bypassProxy ? { proxied: false as const } : proxyRouteFor(url);
     const effectiveRoute: "direct" | "proxied" = bypassProxy
@@ -197,7 +197,7 @@ export function searchProviders(
           format: "json",
           pageno: "1",
         }).toString();
-        const data = (await (await get("searxng", url, signal, undefined, { bypassProxy: isDirectPrivateHost(url.hostname) })).json()) as {
+        const data = (await (await get(url, signal, undefined, { providerId: "searxng", bypassProxy: isDirectPrivateHost(url.hostname) })).json()) as {
           results: {
             url: string;
             title?: string;
@@ -227,7 +227,7 @@ export function searchProviders(
           count: String(Math.min(maxResults ?? 10, 20)),
         }).toString();
         const data = (await (
-          await get("brave", url, signal, { "X-Subscription-Token": env.BRAVE_API_KEY! })
+          await get(url, signal, { "X-Subscription-Token": env.BRAVE_API_KEY! }, { providerId: "brave" })
         ).json()) as {
           web?: {
             results: { url: string; title?: string; description?: string }[];
@@ -284,7 +284,7 @@ export function searchProviders(
         const url = new URL("https://html.duckduckgo.com/html/");
         url.searchParams.set("q", query);
         const html = await (
-          await get("duckduckgo", url, signal, { "User-Agent": "Mozilla/5.0" })
+          await get(url, signal, { "User-Agent": "Mozilla/5.0" }, { providerId: "duckduckgo" })
         ).text();
         const { load } = await import("cheerio");
         signal?.throwIfAborted();
