@@ -121,6 +121,46 @@ struct NodeRuntimeSettingsView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .disabled(saving)
+
+                        let modeOptions = RuntimeModeCatalog.options(for: rt, catalogItem: entry)
+                        if available && (!modeOptions.isEmpty || rt == "dsh") {
+                            let storedNodeMode = draft.runtime_default_modes[rt] ?? entry?.default_mode ?? nil
+                            let effectiveDefaultID = storedNodeMode ?? RuntimeModeCatalog.effectiveDefaultMode(for: rt, catalogItem: entry)
+                            let effectiveOpt = RuntimeModeCatalog.resolveOption(runtime: rt, modeID: effectiveDefaultID, catalogItem: entry)
+                            let effectiveLabel = effectiveOpt?.displayLabel ?? L("引擎默认", "Engine default")
+                            HStack {
+                                Text(L("默认权限模式", "Default permission mode"))
+                                    .font(.caption)
+                                    .foregroundStyle(NanoTheme.muted)
+                                Spacer()
+                                Menu {
+                                    Picker(L("默认权限模式", "Default permission mode"), selection: Binding<String>(
+                                        get: { (draft.runtime_default_modes[rt] ?? nil) ?? "" },
+                                        set: { next in
+                                            success = nil; error = nil
+                                            draft.runtime_default_modes[rt] = next.isEmpty ? nil : next
+                                        }
+                                    )) {
+                                        Text(L("跟随引擎默认", "Follow engine default")).tag("")
+                                        ForEach(modeOptions) { opt in
+                                            Text(opt.displayLabel).tag(opt.id)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(effectiveLabel)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(NanoTheme.accent)
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.caption2)
+                                            .foregroundStyle(NanoTheme.accent)
+                                    }
+                                }
+                                .disabled(saving)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
+                        }
                     }
 
                     if let validationError = draft.validationError {
@@ -232,9 +272,14 @@ struct NodeRuntimeSettingsView: View {
             let caps = try await client.nodeCapabilities(nodeID: node.node_id)
             capabilities = caps
             let enabled = (caps.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
+            let defaultModes = Dictionary(uniqueKeysWithValues: (caps.worker_runtimes ?? []).compactMap { item -> (String, String?)? in
+                guard let m = item.default_mode, !m.isEmpty else { return nil }
+                return (item.runtime, m)
+            })
             let initial = NodeRuntimeSettingsDraft(
                 worker_runtimes: enabled.isEmpty ? ["dsh"] : WorkerRuntimeOrder.ordered(enabled),
-                tool_approval_model: caps.tool_approval_model ?? ""
+                tool_approval_model: caps.tool_approval_model ?? "",
+                runtime_default_modes: defaultModes
             )
             baseline = initial
             if !wasDirty { draft = initial }
@@ -263,9 +308,14 @@ struct NodeRuntimeSettingsView: View {
             capabilities?.tool_approval_model = res.tool_approval_model
             capabilities?.guardrail = res.guardrail
             let enabled = res.worker_runtimes.filter(\.enabled).map(\.runtime)
+            let nextDefaultModes = res.runtime_default_modes ?? Dictionary(uniqueKeysWithValues: res.worker_runtimes.compactMap { item -> (String, String?)? in
+                guard let m = item.default_mode, !m.isEmpty else { return nil }
+                return (item.runtime, m)
+            })
             let committed = NodeRuntimeSettingsDraft(
                 worker_runtimes: enabled.isEmpty ? draft.worker_runtimes : WorkerRuntimeOrder.ordered(enabled),
-                tool_approval_model: res.tool_approval_model ?? ""
+                tool_approval_model: res.tool_approval_model ?? "",
+                runtime_default_modes: nextDefaultModes
             )
             baseline = committed
             draft = committed

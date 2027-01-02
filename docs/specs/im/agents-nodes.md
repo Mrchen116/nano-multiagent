@@ -1729,3 +1729,17 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 #### Scenario: 需要本人在设置中登录或取令牌
 - **WHEN** 接入或重新授权渠道、登录 Gmail 或轮换 webhook 令牌需要本人完成
 - **THEN** PA 在私聊直接提供对应设置入口和影响，不要求为打开设置先批准。卡片可以取消或过期，登录和取令牌仍在本人入口完成。仅按原对象的实际结果报告完成。
+
+
+### Requirement: 节点与助手设置统一配置全引擎权限模式并严格隔离主人隐私
+
+IM 中心服务、Web 与 Desktop 节点/助手设置页统一承载两级权限模式：
+1. 节点设置页各引擎行（内置 `dsh`、Codex、Claude Code、Antigravity 与自定义 ACP）统一提供行内默认权限模式选择器，热更新 `PATCH /im/v1/nodes/:node_id/runtime-settings` 的 `runtime_default_modes` 并推送 `node.capabilities.updated`。
+2. 助手创建页与设置页在模型区域下方统一展示 `RuntimeModePicker`（默认跟随所属电脑设置，可选该引擎全部合法模式；DSH 仅展示 `手动确认` / `智能守护（推荐）` / `本地全自动`，隐藏 `auto-cc` 与 `auto-dsh`；外部引擎展示原生模式名与风险级别）；切往高权限档位（`elevated`）前弹出确认弹窗（团队/项目共享助手附带共享范围提醒），降级零弹窗。
+3. 跨主引擎切换时自动重置 `runtime_mode = null`；继续拒绝通过已停用的 `approval_mode` 字段写入 `cc` 或改写旧策略（返回 `422 approval_mode_locked`）；非法或节点不支持的 `runtime_mode` 返回 `422` 与 `supported_modes`。
+4. 助手摘要（`GET /im/v1/agents`）、配置详情与 `agent.config.updated` 实时事件携带 `runtime_mode`、`effective_runtime_mode`、`effective_runtime_mode_label`、`effective_runtime_mode_risk` 与 `mode_apply_timing`；所有权限模式字段仅对助手主人返回，不暴露给非主人成员。
+
+#### Scenario: 升级至高权限档位触发确认，降级零摩擦
+- **GIVEN** 主人在助手设置页编辑一个 `collaboration_scope = 'team'` 的内置助手（当前 `smart`）
+- **WHEN** 主人选择 `本地全自动（full-auto）`
+- **THEN** 界面弹出高权限确认弹窗并显式提醒该助手对团队共享及产品安全红线保持独立；确认后才写入；随后从 `full-auto` 降回 `smart` 或 `ask` 无需弹窗确认

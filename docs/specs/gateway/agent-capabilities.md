@@ -1766,3 +1766,21 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **AND** 对已撤销、越权、无法关联或缺失的来源不返回受限内容，不虚构结论，必要时仅澄清缺失信息。不同 SingleThread 聊天不能相互取材，Global 和 PA 仍受当前来源、任务及对外披露规则约束
 - **AND** 外部引擎未使用宿主回查工具时，仍能在正常对话中按获准的历史引用或明确的失败线索找回原记录。只完成引擎握手不代表已取得历史。
 - **AND** 交付前撤权的材料不再交付，已送达的原生历史不承诺抹除，后续取用和恢复须重新核权。
+
+
+### Requirement: 全引擎统一两级权限模式与同引擎无损上下文切换
+
+所有主运行引擎（内置 `dsh`、Codex、Claude Code、Antigravity 与自定义 `acp:<slug>`）共享统一的「节点级引擎默认权限模式（`gateway.runtime_default_modes`）+ 单 Agent 独立覆盖（`runtime_mode`）」两级模型：
+1. 节点 `worker_runtimes` / `main_runtimes` 目录项统一上报顶层 `available_modes`（含统一风险分级 `risk_tier: conservative | balanced | elevated`）与 `default_mode`；外部引擎完整保留各自原生模式名（Codex 5 档 `read-only` / `on-request` / `auto-review` / `workspace-full-auto` / `danger-full-access`，Claude 4 档 `default` / `acceptEdits` / `auto` / `bypassPermissions`，Antigravity 与自定义 ACP 由实时 ACP 探测上报 `availableModes` / `currentModeId`）。
+2. 同主引擎内切换 `runtime_mode` 保持既有会话上下文不重建（ACP 原位 `session/set_mode`，不支持时保留 `cliSessionId` 恢复；Claude 原位 `set_permission_mode`；Codex 保留同 `threadId` 续接；DSH 轻量 `applyApprovalOnly`）；若目标会话正在运行或存在未决审批卡，则延后至轮次结束后生效并返回 `mode_apply_timing: 'next_turn'`，绝不自动批准或打断旧审批卡。
+3. 修改节点级 `gateway.runtime_default_modes` 免重启热生效并同步至所有跟随电脑默认（`runtime_mode = null`）的同引擎 Agent，不影响已显式覆盖的 Agent；自定义 ACP `mode` 与 `gateway.runtime_default_modes['acp:<slug>']` 保持双向镜像同步。跨主引擎切换时自动将 `runtime_mode` 重置为 `null`。
+
+#### Scenario: 同引擎切换保留 `cliSessionId` 且不打断未决审批卡
+- **GIVEN** 某外部 CLI/ACP 主 Agent 已建立会话 `cliSessionId`，且当前存在待处理审批卡
+- **WHEN** 主人将其 `runtime_mode` 从 `ask` 切换为 `turbo`
+- **THEN** 节点返回 `mode_apply_timing: 'next_turn'`，原审批卡保持待确认状态不被自动放行；当前轮次结束后自动通过 `session/set_mode` 切换并沿用同一 `cliSessionId` 处理下一轮
+
+#### Scenario: 修改节点默认权限模式热传播给跟随默认的助手
+- **GIVEN** 节点同时运行跟随默认（`runtime_mode = null`）与显式覆盖（`runtime_mode = 'ask'`）的同引擎助手
+- **WHEN** 主人通过 `node.runtime_settings.update` 修改该引擎的 `runtime_default_modes`
+- **THEN** 跟随默认的助手热更新为新默认模式并广播 `node.capabilities.changed`，显式覆盖的助手保持 `ask` 不变

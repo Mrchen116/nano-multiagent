@@ -276,3 +276,16 @@ PA 是 Crewden 业务操作的自然语言入口。可委托的操作按实际�
 #### Scenario: 删除并重建 PA 后查看旧委托
 - **WHEN** 主人删除 PA，保留原只读聊天或另建主 PA
 - **THEN** 本人历史仍显示原卡的对象、影响和已确认结果。未办理的决定失效，正在办理且无法证实的结果保持未知。清除原绑定的执行参数、接续地址与决定权。重建的 PA 不能继承这些记录的操作权。
+
+
+### Requirement: PA 代建与管理独立助手支持 `runtime_mode` 且受主人点卡门禁保护，禁止 PA 自行修改自身权限模式
+
+主 PA 通过 `agent_creation`、`agent_management` 与 `crewden` 处理权限模式时遵循严格的主人审批与自修改禁令：
+1. `agent_creation(action="options")` 暴露 `runtime_mode` 字段说明与各主引擎 `available_modes`；省略或传 `null` 跟随电脑默认时允许常规直办，但显式指定非默认 `runtime_mode` 时必须返回 `409 owner_card_required`，改经 `crewden` 的 `agent.create` 交主人点卡确认。
+2. `agent_management(action="list" | "get")` 返回其他自有助手的 `runtime_mode` 与 `effective_runtime_mode`；尝试通过 `agent_management(action="update")` 修改 `runtime_mode` 时返回 `409 owner_approval_required`，必须改经 `crewden` 的 `agent.update` 交主人点卡确认，审批卡明确展示目标引擎与权限模式风险。
+3. 严禁 PA 通过 `crewden` 的 `pa.update` 修改 PA 自身的 `runtime_mode`（服务端直接拒绝并返回 `403 personal_permission_change_requires_owner`），PA 自身权限模式仅允许主人在聊天页胶囊或设置页亲自操作。
+
+#### Scenario: PA 修改独立助手权限模式需主人点卡，且无法修改 PA 自身权限模式
+- **GIVEN** 主人委托主 PA 将独立助手切换为 `full-auto` 或要求 PA 调高 PA 自身权限模式
+- **WHEN** PA 调用 `agent_management(update, changes: { runtime_mode: 'full-auto' })` 与 `crewden(request, pa.update, changes: { runtime_mode: 'full-auto' })`
+- **THEN** 前者返回 `409 owner_approval_required` 引导改走 `crewden` `agent.update` 点卡确认；后者直接被 `403 personal_permission_change_requires_owner` 拒绝

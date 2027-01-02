@@ -513,6 +513,19 @@ struct AgentCreateView: View {
 
             CrewdenDivider()
 
+            RuntimeModePickerRow(
+                runtime: draft.main_runtime,
+                runtimeDisplayName: WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: capabilities?.main_runtimes ?? capabilities?.worker_runtimes),
+                catalogItem: catalog.entry(draft.main_runtime),
+                value: draft.runtime_mode,
+                legacyApprovalMode: nil,
+                collaborationScope: draft.collaboration_scope,
+                disabled: capabilities == nil,
+                onChange: { draft.runtime_mode = $0 }
+            )
+
+            CrewdenDivider()
+
             if reasoning?.kind == "selectable" {
                 Menu {
                     Picker(L("推理强度", "Reasoning effort"), selection: $draft.reasoning_effort) {

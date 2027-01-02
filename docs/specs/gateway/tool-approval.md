@@ -258,3 +258,22 @@ Gateway 对 `external_credential`、`dynamic_mcp` 与动态挂载的 `mcp__*` �
 - **GIVEN** 一个关闭 Auto 审批的普通 `single_thread` Agent，主人在私聊卡片完成高德 MCP 凭据验证并触发自动续办
 - **WHEN** 续办轮调用刚挂载的高德原生 MCP 工具或受控 CLI 命令
 - **THEN** 该调用按有人值守交互路由进入正常审批流程（而非按无人值守被静默拒绝），且保留原主人请求作为审核依据
+
+
+### Requirement: 内置 DSH 三档权限模式与产品安全红线解耦，支持轮次冻结与 Global/PA `ask` 主人私聊审批
+
+内置 DSH 主运行引擎统一通过 `runtime_mode`（`ask` 手动确认 / `smart` 智能守护（推荐） / `full-auto` 本地全自动）与节点级 `gateway.runtime_default_modes.dsh` 控制常规工作区工具审批：
+1. 常规 UI 隐藏旧版 `auto-cc` 与单人 `auto-dsh`，但节点加载与运行时继续向后兼容旧 YAML/DB 中的 `approval_mode: 'cc' | 'codex'`（未显式设置 `runtime_mode` 时保留兼容语义，设置 `runtime_mode` 后即切入统一体系）。
+2. `full-auto`（`localFullAuto: true`）仅对交互式正常轮次放行本地工作区常规文件与命令工具；PA 入站/出站安全审核、外部事件（`external_event`）写拦截、无人值守（`schedule`/`heartbeat`）保护、`external_credential`/`dynamic_mcp` 边界、`computer_use` 电脑操作审核、`thread_reply` 与非主人 `send_message` 审核仍保持完全独立、不可被权限模式放宽。
+3. DSH `ask` 模式下，当 Global 或 PA 主 Agent 正在处理主人直接交互轮次时，允许向主人内部 IM 私聊弹出主人专属工具审批卡（携带 `worker.runtime = 'dsh'` 与 `worker.isMainAgent = true`）；非主人同事、旁观输入、外部事件与子代理仍严格禁止向主人私聊弹卡。
+4. `turn/start` 时冻结当前轮次的有效审批快照 `turnApproval`；轮次进行中通过 `configuration.apply` 切换权限模式走轻量 `applyApprovalOnly`，不销毁 `scope.skills`、不中断当前轮次或已发出的旧审批卡，并返回 `mode_apply_timing: 'next_turn'`，新模式于下一轮生效。
+
+#### Scenario: `full-auto` 放行工作区本地命令但坚守 5 层产品安全红线
+- **GIVEN** 某 DSH Agent 配置 `runtime_mode: 'full-auto'`（`localFullAuto: true`）
+- **WHEN** 主人交互轮次调用本地 `bash`，或同 Agent 在外部事件/定时轮次调用 `bash`，或调用 `computer_use` / 非主人 `send_message`
+- **THEN** 主人交互轮次的本地 `bash` 免弹窗放行；而外部事件、无人值守、`computer_use` 与非主人 `send_message` 仍按原安全红线拦截或进入独立审核
+
+#### Scenario: 轮次进行中切换权限模式不影响当前轮次，下一轮生效
+- **GIVEN** 某 DSH Agent 正在执行当前轮次（处于 `smart`）
+- **WHEN** 主人将 `runtime_mode` 切换为 `full-auto`
+- **THEN** `configuration.apply` 返回 `mode_apply_timing: 'next_turn'`；当前轮次保持冻结的 `smart` 快照继续完成，下一轮自动生效 `full-auto`
