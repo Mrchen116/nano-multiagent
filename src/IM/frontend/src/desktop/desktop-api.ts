@@ -406,12 +406,14 @@ export async function inspectDesktopLocalNode(
   input?: string | InspectDesktopLocalNodeOptions,
 ): Promise<ScopedDesktopLocalInspect> {
   const inspectionScope = localInspectionScope();
+  const options = typeof input === "string" ? {} : (input ?? {});
+  const inspectRequestHasDetail = options.includeWorkers === true || options.includeBrowser === true;
   const request = desktopRequest('localInspect');
   const result = await authedDesktopJson({
     ...request,
     path: desktopQueryPath("localInspect", buildLocalInspectQuery(input)),
   });
-  return { ...result, inspectionScope };
+  return { ...result, inspectionScope, inspectRequestHasDetail };
 }
 
 /** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */

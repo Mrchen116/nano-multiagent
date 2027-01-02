@@ -27,7 +27,11 @@ export const LOGS_ONLY_LOCAL_INSPECT_OPTIONS: InspectDesktopLocalNodeOptions = {
   includeWorkers: false,
 };
 
-export type ScopedDesktopLocalInspect = DesktopReply<"localInspect"> & { inspectionScope?: string };
+export type ScopedDesktopLocalInspect = DesktopReply<"localInspect"> & {
+  inspectionScope?: string;
+  /** Whether the inspect request that produced this snapshot asked for workers/browser detail. */
+  inspectRequestHasDetail?: boolean;
+};
 
 /** Build `/desktop/v1/local-node/inspect` query fields from string or structured options. */
 export function buildLocalInspectQuery(input?: string | InspectDesktopLocalNodeOptions): Record<string, string | undefined> {
