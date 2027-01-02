@@ -61,8 +61,13 @@ final class AgentCapabilityQueueStore: ObservableObject {
 
     private var runtimes: [String: AgentQueueRuntime] = [:]
     private var outcomesByOperationID: [String: AgentCapabilityQueueOutcome] = [:]
+    private var sessionGeneration: UInt64 = 0
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
     private let patchConfigOverride: PatchConfigHandler?
     private let fetchSettingsOverride: FetchSettingsHandler?
+
+    /// Monotonic session generation incremented on `resetAll()` so views can drop late fetches after sign-out/server-switch.
+    var currentSessionGeneration: UInt64 { sessionGeneration }
 
     init(
         patchConfig: PatchConfigHandler? = nil,
@@ -145,9 +150,14 @@ final class AgentCapabilityQueueStore: ObservableObject {
         if shouldResume {
             rt.blockedByForeignPending = false
         }
+        let existingItems = items(for: agentID)
+        let hasDrivableQueued = !rt.draining
+            && !rt.blockedByForeignPending
+            && !existingItems.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying })
+            && existingItems.contains(where: { $0.phase == .queued })
         runtimes[agentID] = rt
-        if shouldResume && items(for: agentID).contains(where: { $0.phase == .queued }) {
-            Task { await self.drain(agentID: agentID) }
+        if (shouldResume && existingItems.contains(where: { $0.phase == .queued })) || hasDrivableQueued {
+            launchTrackedTask { [weak self] in await self?.drain(agentID: agentID) }
         }
     }
 
@@ -208,7 +218,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
                 runtimes[agentID]?.onStateChanged?(base)
             }
             if updated.contains(where: { $0.phase == .queued }) && !updated.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying }) {
-                Task { await self.drain(agentID: agentID) }
+                launchTrackedTask { [weak self] in await self?.drain(agentID: agentID) }
             }
         }
     }
@@ -216,8 +226,10 @@ final class AgentCapabilityQueueStore: ObservableObject {
     func enqueue(agentID: String, actions: [CapabilityAction], hasServerPending: Bool = false) {
         guard let primary = actions.first else { return }
         let targetKey = primary.kind + ":" + primary.name
-        var list = items(for: agentID)
-        let hasWaiting = list.contains { $0.phase == .waitingIdle || $0.phase == .verifying }
+        let list = items(for: agentID)
+        let hasWaiting = list.contains {
+            $0.phase == .waitingIdle || $0.phase == .verifying || ($0.phase == .applying && $0.showBusy)
+        }
             || hasServerPending
             || (runtimes[agentID]?.blockedByForeignPending ?? false)
         let nextEntry = LocalCapabilityOperation(
@@ -246,7 +258,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
         if let base = runtimes[agentID]?.serverBase {
             runtimes[agentID]?.onStateChanged?(base)
         }
-        Task { await self.drain(agentID: agentID) }
+        launchTrackedTask { [weak self] in await self?.drain(agentID: agentID) }
     }
 
     func dismissItem(agentID: String, targetKey: String) {
@@ -381,20 +393,36 @@ final class AgentCapabilityQueueStore: ObservableObject {
             rt.onStateChanged?(effectiveBase)
         }
         if pendingOperation == nil && !rt.blockedByForeignPending && finalList.contains(where: { $0.phase == .queued }) {
-            Task { await self.drain(agentID: agentID) }
+            launchTrackedTask { [weak self] in await self?.drain(agentID: agentID) }
         }
         return effectiveBase
     }
 
+    /// Schedule a tracked background reconciliation for one agent so `resetAll()` cancels it immediately.
+    func scheduleReconcileInBackground(agentID: String, client: IMClient?) {
+        launchTrackedTask { [weak self] in
+            await self?.reconcileInBackground(agentID: agentID, client: client)
+        }
+    }
+
+    /// Schedule a tracked background reconciliation for all detached queued agents so `resetAll()` cancels it immediately.
+    func scheduleReconcileAllInBackground(client: IMClient?) {
+        launchTrackedTask { [weak self] in
+            await self?.reconcileAllInBackground(client: client)
+        }
+    }
+
     /// Reconcile and keep draining queued items while the user has navigated away to Chat.
     func reconcileInBackground(agentID: String, client: IMClient?) async {
-        guard hasItems(for: agentID) else { return }
+        let capturedGeneration = sessionGeneration
+        guard !Task.isCancelled, hasItems(for: agentID) else { return }
         if let client {
             var rt = runtimes[agentID] ?? AgentQueueRuntime()
             rt.client = client
             runtimes[agentID] = rt
         }
         guard let snapshot = try? await performFetchSettings(agentID: agentID) else { return }
+        guard sessionGeneration == capturedGeneration, !Task.isCancelled else { return }
         let online = snapshot.node?.state == "online" || snapshot.ready
         _ = reconcileFromServer(
             agentID: agentID,
@@ -406,13 +434,20 @@ final class AgentCapabilityQueueStore: ObservableObject {
     }
 
     func reconcileAllInBackground(client: IMClient?) async {
-        for (agentID, list) in itemsByAgent where !list.isEmpty && !hasActiveView(for: agentID) {
+        let capturedGeneration = sessionGeneration
+        let targets = itemsByAgent.compactMap { agentID, list in
+            (!list.isEmpty && !hasActiveView(for: agentID)) ? agentID : nil
+        }
+        for agentID in targets {
+            guard sessionGeneration == capturedGeneration, !Task.isCancelled else { return }
             await reconcileInBackground(agentID: agentID, client: client)
         }
     }
 
     func drain(agentID: String) async {
+        let capturedGeneration = sessionGeneration
         while true {
+            guard sessionGeneration == capturedGeneration, !Task.isCancelled else { return }
             guard var rt = runtimes[agentID] else { return }
             if rt.draining || rt.blockedByForeignPending { return }
             var currentItems = items(for: agentID)
@@ -451,17 +486,17 @@ final class AgentCapabilityQueueStore: ObservableObject {
 
             rt.busyRevealTask?.cancel()
             let revealDelay = busyRevealDelayNanoseconds
-            rt.busyRevealTask = Task { [weak self] in
+            let revealGeneration = capturedGeneration
+            let revealItemID = item.id
+            rt.busyRevealTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: revealDelay)
-                guard !Task.isCancelled, let self else { return }
-                await MainActor.run {
-                    var list = self.items(for: agentID)
-                    guard list.contains(where: { $0.phase == .applying }) else { return }
-                    for idx in list.indices where list[idx].phase == .applying || list[idx].phase == .queued {
-                        list[idx].showBusy = true
-                    }
-                    self.setItems(list, for: agentID)
+                guard !Task.isCancelled, let self, self.sessionGeneration == revealGeneration else { return }
+                var list = self.items(for: agentID)
+                guard list.contains(where: { $0.id == revealItemID && $0.phase == .applying }) else { return }
+                for idx in list.indices where list[idx].phase == .applying || list[idx].phase == .queued {
+                    list[idx].showBusy = true
                 }
+                self.setItems(list, for: agentID)
             }
             runtimes[agentID] = rt
 
@@ -473,6 +508,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
             )
             do {
                 let updated = try await performPatchConfig(agentID: agentID, payload: payload)
+                guard sessionGeneration == capturedGeneration else { return }
                 var latestRt = runtimes[agentID] ?? rt
                 latestRt.busyRevealTask?.cancel()
                 latestRt.busyRevealTask = nil
@@ -489,6 +525,25 @@ final class AgentCapabilityQueueStore: ObservableObject {
                 latestRt.onConfirmed?(updated)
                 latestRt.onStateChanged?(updated)
             } catch {
+                guard sessionGeneration == capturedGeneration else { return }
+                if Self.isCancellationError(error) {
+                    if var latestRt = runtimes[agentID] {
+                        latestRt.busyRevealTask?.cancel()
+                        latestRt.busyRevealTask = nil
+                        latestRt.draining = false
+                        runtimes[agentID] = latestRt
+                        // Drop both the cancelled `.applying` entry and any queued followers from this aborted drain
+                        // so rapid multi-switch cancellation never leaves orphaned `.queued` items stuck in "applying".
+                        let filtered = items(for: agentID).filter {
+                            $0.phase != .applying && $0.phase != .queued
+                        }
+                        setItems(filtered, for: agentID)
+                        if let currentBase = latestRt.serverBase {
+                            latestRt.onStateChanged?(currentBase)
+                        }
+                    }
+                    return
+                }
                 var latestRt = runtimes[agentID] ?? rt
                 latestRt.busyRevealTask?.cancel()
                 latestRt.busyRevealTask = nil
@@ -563,12 +618,13 @@ final class AgentCapabilityQueueStore: ObservableObject {
                         verify()
                     } else {
                         let bgClient = latestRt.client
-                        Task { await self.reconcileInBackground(agentID: agentID, client: bgClient) }
+                        launchTrackedTask { [weak self] in await self?.reconcileInBackground(agentID: agentID, client: bgClient) }
                     }
                     if let currentBase = latestRt.serverBase { latestRt.onStateChanged?(currentBase) }
                 }
             }
 
+            guard sessionGeneration == capturedGeneration, !Task.isCancelled else { return }
             let afterRt = runtimes[agentID]
             let remaining = items(for: agentID)
             let canContinue = !(afterRt?.blockedByForeignPending ?? false)
@@ -579,10 +635,29 @@ final class AgentCapabilityQueueStore: ObservableObject {
     }
 
     func resetAll() {
+        sessionGeneration &+= 1
         for rt in runtimes.values { rt.busyRevealTask?.cancel() }
+        for task in activeTasks.values { task.cancel() }
+        activeTasks.removeAll()
         runtimes.removeAll()
         outcomesByOperationID.removeAll()
         itemsByAgent.removeAll()
+    }
+
+    private func launchTrackedTask(_ operation: @escaping @MainActor () async -> Void) {
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
+            await operation()
+            self?.activeTasks.removeValue(forKey: token)
+        }
+        activeTasks[token] = task
+    }
+
+    private static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
     private func setItems(_ list: [LocalCapabilityOperation], for agentID: String) {
