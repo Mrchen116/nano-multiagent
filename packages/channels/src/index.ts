@@ -431,6 +431,7 @@ export {
   resolveFeishuFileType,
   type FeishuConfiguration,
   type FeishuDiagnosticCheck,
+  type FeishuMediaValidationCode,
   type FeishuMessage,
   type FeishuOutboundFile,
   type FeishuStatusReport,

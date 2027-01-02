@@ -689,7 +689,7 @@ BEGIN
     CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
       THEN json_extract(m.system_notice_json,'$.actor.type')='agent' AND json_extract(m.system_notice_json,'$.actor.id')=b.agent_id
       ELSE u.username='agent:'||b.agent_id END)
- AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed','inbound_media_rejected'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
    OR EXISTS (

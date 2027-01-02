@@ -96,8 +96,10 @@ export const gatewayInputs = {
   'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
-  'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.object({
-    kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}).nullish()}),
+  'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.discriminatedUnion('kind',[
+    z.object({kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}),
+    z.object({kind:z.literal('inbound_media_rejected'),source_agent_id:id}),
+  ]).nullish()}),
   'agent.lifecycle.report':agent.extend({revision:number,observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),process_instance_id:id.nullable(),
     confirmed_at:text.nullish(),error_code:text.nullish(),error_detail:text.nullish()}),
   'agent.health.report':agent.extend({

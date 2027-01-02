@@ -194,4 +194,181 @@ describe('Feishu inbound/outbound file handling and im:resource diagnostics', ()
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('validates empty/oversized inbound images symmetrically and enforces abortable Phase 1 upload timeouts', async () => {
+    let imageMode: 'empty' | 'oversized' = 'empty';
+    const abortedUploads: string[] = [];
+    const sentMessages: string[] = [];
+    const hungResponses: Array<import('node:http').ServerResponse> = [];
+
+    const server = createServer((req, res) => {
+      const url = req.url ?? '';
+      if (url === '/open-apis/auth/v3/tenant_access_token/internal') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ code: 0, tenant_access_token: 'tok_feishu_timeout', expire: 7200 }));
+        return;
+      }
+      if (url.startsWith('/open-apis/im/v1/messages/om_img_1/resources/img_key_1')) {
+        if (imageMode === 'empty') {
+          res.writeHead(200, { 'content-type': 'image/png', 'content-length': '0' });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(25 * 1024 * 1024) });
+        res.end(Buffer.alloc(16));
+        return;
+      }
+      if (url === '/open-apis/im/v1/files' || url === '/open-apis/im/v1/images') {
+        req.on('close', () => {
+          if (!res.writableEnded) abortedUploads.push(url);
+        });
+        hungResponses.push(res);
+        return;
+      }
+      if (url.startsWith('/open-apis/im/v1/messages?receive_id_type=chat_id')) {
+        sentMessages.push(url);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ code: 0, data: { message_id: 'om_should_never_send' } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Expected loopback port');
+    const domain = `http://127.0.0.1:${addr.port}`;
+
+    const conn = new FeishuConnection(
+      { appId: 'cli_test', appSecret: 'sec_test', domain },
+      { receive: async () => {}, onError: () => {}, imageTimeoutMs: 120, fileTimeoutMs: 120 },
+    );
+
+    try {
+      // 1. Empty & oversized inbound images raise typed FeishuFileValidationError codes symmetrically with files
+      imageMode = 'empty';
+      await expect(conn.image('om_img_1', 'img_key_1')).rejects.toMatchObject({
+        name: 'FeishuFileValidationError',
+        code: 'feishu_image_empty',
+      });
+      imageMode = 'oversized';
+      await expect(conn.image('om_img_1', 'img_key_1')).rejects.toMatchObject({
+        name: 'FeishuFileValidationError',
+        code: 'feishu_image_too_large',
+      });
+
+      // 2. Phase 1 file upload timeout rejects deterministically as `not-sent` (`feishu_upload_timeout`) with zero Phase 2 sends
+      const t0 = Date.now();
+      await expect(
+        conn.send('oc_chat_1', '报告见附件', 'op_file_timeout', undefined, undefined, [
+          { data: Buffer.from('a,b\n1,2\n'), mediaType: 'text/csv', fileName: 'report.csv' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+      expect(Date.now() - t0).toBeLessThan(1500);
+
+      // 3. Phase 1 explicit image upload timeout rejects deterministically as `not-sent`
+      await expect(
+        conn.send('oc_chat_1', '附图', 'op_img_timeout', undefined, [
+          { data: Buffer.from([137, 80, 78, 71]), mediaType: 'image/png' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+
+      // 4. Phase 1 inline Markdown data:image upload timeout also rejects deterministically as `not-sent`
+      await expect(
+        conn.send('oc_chat_1', '内嵌图 ![chart](data:image/png;base64,aW1hZ2U=)', 'op_inline_timeout'),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+
+      expect(sentMessages).toHaveLength(0);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(abortedUploads).toEqual(expect.arrayContaining(['/open-apis/im/v1/files', '/open-apis/im/v1/images']));
+    } finally {
+      for (const res of hungResponses) {
+        try { res.destroy(); } catch {}
+      }
+      conn.stop();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('classifies underlying ECONNABORTED/ETIMEDOUT transport timeouts on Phase 1 uploads and downloads without weakening Phase 2 unknown-outcome semantics', async () => {
+    const conn = new FeishuConnection(
+      { appId: 'cli_test', appSecret: 'sec_test', domain: 'http://127.0.0.1:1' },
+      { receive: async () => {}, onError: () => {}, imageTimeoutMs: 5_000, fileTimeoutMs: 5_000 },
+    );
+    const client = (conn as unknown as {
+      client: {
+        im: {
+          v1: {
+            file: { create: () => Promise<unknown> };
+            image: { create: () => Promise<unknown> };
+            messageResource: { get: () => Promise<unknown> };
+            message: { create: () => Promise<unknown> };
+          };
+        };
+      };
+    }).client;
+
+    try {
+      const econnaborted = Object.assign(new Error('timeout of 5000ms exceeded'), { code: 'ECONNABORTED' });
+      const etimedout = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+
+      // 1. Phase 1 file upload transport timeout -> deterministic not-sent feishu_upload_timeout
+      client.im.v1.file.create = async () => { throw econnaborted; };
+      await expect(
+        conn.send('oc_chat_1', '附件', 'op_tr_file', undefined, undefined, [
+          { data: Buffer.from('a,b\n1,2\n'), mediaType: 'text/csv', fileName: 'report.csv' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+
+      // 2. Phase 1 image upload transport timeout -> deterministic not-sent feishu_upload_timeout
+      client.im.v1.image.create = async () => { throw etimedout; };
+      await expect(
+        conn.send('oc_chat_1', '附图', 'op_tr_img', undefined, [
+          { data: Buffer.from([137, 80, 78, 71]), mediaType: 'image/png' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'RelayDeliveryError',
+        delivery: 'not-sent',
+        code: 'feishu_upload_timeout',
+      });
+
+      // 3. Inbound file & image download transport timeouts preserve explicit timeout messages
+      client.im.v1.messageResource.get = async () => { throw econnaborted; };
+      await expect(conn.file('om_1', 'fk_1')).rejects.toThrow(/Feishu file download timed out after 5000ms/);
+      client.im.v1.messageResource.get = async () => { throw etimedout; };
+      await expect(conn.image('om_1', 'img_1')).rejects.toThrow(/Feishu image download timed out after 5000ms/);
+
+      // 4. Phase 2 message.create ETIMEDOUT keeps unknown-outcome semantics (NOT RelayDeliveryError('not-sent'))
+      client.im.v1.file.create = async () => ({ file_key: 'fk_ok' });
+      client.im.v1.message.create = async () => { throw etimedout; };
+      try {
+        await conn.send('oc_chat_1', '正文', 'op_p2_timeout');
+        expect.unreachable('Expected Phase 2 timeout error');
+      } catch (error) {
+        expect(error).not.toBeInstanceOf(RelayDeliveryError);
+        expect(String(error)).toContain('remote outcome may be unknown');
+      }
+    } finally {
+      conn.stop();
+    }
+  });
 });
