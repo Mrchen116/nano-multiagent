@@ -557,13 +557,13 @@ it('settles plain-text owner and guardrailed not-sent failures as rejected inste
     ).rejects.toMatchObject({ delivery: 'unknown' });
     expect(f.inbox.publication('op_commit_unknown')?.state).toBe('unknown');
 
-    // 3. Transient waitUntilReady lets send succeed after brief reconnect blip.
+    // 3. Transient waitUntilReady lets send succeed after brief reconnect blip even when ALL IM requests throw not-sent while !ready.
     let ready = false;
     (f.relay as { waitUntilReady?: () => Promise<void> }).waitUntilReady = async () => {
       ready = true;
     };
     f.relay.request = async (type, payload) => {
-      if (type === 'agent.message' && !ready) throw new RelayDeliveryError('Relay is not ready', 'not-sent');
+      if (!ready) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
       return original(type, payload);
     };
     const recovered = await f.pa.send(f.config, f.binding, {
@@ -572,6 +572,92 @@ it('settles plain-text owner and guardrailed not-sent failures as rejected inste
       args: { target: 'c_owner', text: 'Delivered after grace wait' },
     });
     expect(recovered).toMatchObject({ status: 'sent', message_id: 'owner-delivery' });
+
+    // 4. Reconnect during multi-second LLM review still waits before pa.action.review-result and succeeds.
+    ready = true;
+    const origReview = f.runtime.request;
+    f.runtime.request = async (method, params) => {
+      if (method === 'pa.review') ready = false; // Simulate WS blip while LLM guardrail review runs.
+      return origReview(method, params);
+    };
+    const peerAfterReviewBlip = await f.pa.send(f.config, f.binding, {
+      ...f.call,
+      operationId: 'op_peer_review_blip',
+      args: { target: 'conversation:c_peer', text: 'Peer reply across review blip' },
+    });
+    expect(peerAfterReviewBlip).toMatchObject({ status: 'sent' });
+    f.runtime.request = origReview;
+
+    // 5. Incident notice that hits transient not_sent (>3s outage) remains retryable after reconnect with both same and changed wording,
+    //    while confirmed or permanently scope-restricted incidents are never resent.
+    let incidentReady = false;
+    let ownerNoticeMessageId: string | undefined;
+    (f.relay as { waitUntilReady?: () => Promise<void> }).waitUntilReady = async () => {
+      if (!incidentReady) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+    };
+    f.relay.request = async (type, payload) => {
+      if (!incidentReady) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+      if (type === 'pa.incident.read') return { type: 'ack', payload: { ok: true, result: { owner_notice_message_id: ownerNoticeMessageId } } };
+      if (type === 'pa.incident.receipt') {
+        ownerNoticeMessageId = String(payload.message_id);
+        return { type: 'ack', payload: { ok: true, result: { recorded: true } } };
+      }
+      return original(type, payload);
+    };
+    const incCall = { ...f.call, operationId: 'op_inc_1', args: { target: 'c_owner', text: 'Owner security alert', incident_ref: 'inc_retry_same' } };
+    // Simulate relay ready for pa.incident.read, then dropping before agent.message so incidentKey settles rejected(not_sent).
+    let dropOnMessage = true;
+    f.relay.request = async (type, payload) => {
+      if (type === 'pa.incident.read') return { type: 'ack', payload: { ok: true, result: { owner_notice_message_id: ownerNoticeMessageId } } };
+      if (type === 'pa.incident.receipt') {
+        ownerNoticeMessageId = String(payload.message_id);
+        return { type: 'ack', payload: { ok: true, result: { recorded: true } } };
+      }
+      if (type === 'agent.message' && dropOnMessage) {
+        throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+      }
+      return original(type, payload);
+    };
+    (f.relay as { waitUntilReady?: () => Promise<void> }).waitUntilReady = async () => {};
+    expect(await f.pa.send(f.config, f.binding, incCall)).toMatchObject({ status: 'not_sent', target: 'c_owner' });
+    expect(f.inbox.incidentPublication('pa-incident:inc_retry_same:owner')?.state).toBe('rejected');
+
+    // Reconnect and retry with the EXACT SAME wording -> must deliver cleanly.
+    dropOnMessage = false;
+    const retriedSame = await f.pa.send(f.config, f.binding, { ...incCall, operationId: 'op_inc_2' });
+    expect(retriedSame).toMatchObject({ status: 'sent', message_id: 'owner-delivery' });
+    // Retry again after confirmation -> returns cached receipt without resending.
+    const sendsBeforeDup = f.calls.filter(c => c.type === 'agent.message').length;
+    expect(await f.pa.send(f.config, f.binding, { ...incCall, operationId: 'op_inc_3' })).toMatchObject({ status: 'sent', message_id: 'owner-delivery' });
+    expect(f.calls.filter(c => c.type === 'agent.message').length).toBe(sendsBeforeDup);
+
+    // Also verify retry with CHANGED wording after transient not_sent on a new incident succeeds.
+    dropOnMessage = true;
+    ownerNoticeMessageId = undefined;
+    expect(await f.pa.send(f.config, f.binding, {
+      ...f.call,
+      operationId: 'op_inc_new_1',
+      args: { target: 'c_owner', text: 'Initial incident alert', incident_ref: 'inc_retry_changed' },
+    })).toMatchObject({ status: 'not_sent' });
+    dropOnMessage = false;
+    expect(await f.pa.send(f.config, f.binding, {
+      ...f.call,
+      operationId: 'op_inc_new_2',
+      args: { target: 'c_owner', text: 'Updated incident alert after reconnect', incident_ref: 'inc_retry_changed' },
+    })).toMatchObject({ status: 'sent', message_id: 'owner-delivery' });
+
+    // Permanent scope restriction stays frozen and does not resend.
+    f.relay.request = async (type, payload) => {
+      if (type === 'pa.incident.read') return { type: 'ack', payload: { ok: true, result: {} } };
+      if (type === 'pa.action.prepare') {
+        throw Object.assign(new Error('collaboration_scope_restricted'), { detail: { code: 'collaboration_scope_restricted' } });
+      }
+      return original(type, payload);
+    };
+    const scopeInc = { ...f.call, operationId: 'op_inc_scope_1', args: { target: 'conversation:c_peer', text: 'Peer notice', incident_ref: 'inc_scope' } };
+    expect(await f.pa.send(f.config, f.binding, scopeInc)).toMatchObject({ status: 'not_sent', changed_reason: 'collaboration_scope_restricted' });
+    expect(await f.pa.send(f.config, f.binding, { ...scopeInc, operationId: 'op_inc_scope_2', args: { ...scopeInc.args, text: 'Different wording' } }))
+      .toMatchObject({ status: 'not_sent', changed_reason: 'publication_identity_conflict' });
   } finally {
     f.store.close();
     f.inbox.close();

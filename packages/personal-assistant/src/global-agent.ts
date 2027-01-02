@@ -2131,30 +2131,63 @@ export class GlobalAgent {
     if (!target || !text.trim() && !interactive && !taskCards?.length) throw new Error('Sending requires a target and text, interactive content, or task_cards');
     const savedCall = () => callPosition(store.toolCall(call.sessionId,call.callId));
     const confirm = (payload:Record<string,unknown>, position: PublicationPosition | undefined) => this.confirmPublication(binding,call,target,text,payload,position);
+    const conversation = targetBase === 'current' && !global ? binding.conversationId : targetBase.startsWith('conversation:') ? targetBase.slice(13) : (targetBase.startsWith('c_') || targetBase.startsWith('external:')) ? targetBase : undefined;
+    const knownExternalTarget = targetBase.startsWith('external:')
+      || (!!conversation && (conversation.startsWith('external:') || store.canonicalConversation(binding.agentId, conversation).startsWith('external:')));
     const previous = inbox.publication(call.operationId);
     if (previous) {
       if (previous.target !== target || previous.body !== publicationBody()) throw new Error('Publication identity conflict');
       if(previous.state==='cancelled_by_disable')throw new Error('stale_lifecycle');
       if (previous.result) return JSON.parse(previous.result) as unknown;
       if(previous.state==='unknown' || previous.state==='sending') {
+        if (!knownExternalTarget) {
+          await this.options.relay.waitUntilReady?.(3_000, signal).catch(() => {});
+          signal.throwIfAborted();
+        }
         const status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:call.operationId});
         if(status.payload.found===true) {
           return finalizeSendResult(confirm(status.payload,previous.source ? JSON.parse(previous.source) as PublicationPosition : savedCall()));
         }
       }
     }
-    const conversation = targetBase === 'current' && !global ? binding.conversationId : targetBase.startsWith('conversation:') ? targetBase.slice(13) : (targetBase.startsWith('c_') || targetBase.startsWith('external:')) ? targetBase : undefined;
     if (!global) {
       const read = await runtime.request('session.observe', { sessionId: binding.sessionId, afterSeq: store.cursor(binding.sessionId) });
       if (!read.durable) throw new Error('No durable source evidence');
       store.recordEvents(binding.sessionId, read.events);
     }
     let reviewConversation = conversation;
-    if (!reviewConversation && (global || targetBase.startsWith('user:') || targetBase.startsWith('agent:'))) {
-      const resolved = await this.query(binding, { action: 'resolve_target', target: targetBase });
-      if (typeof resolved.target === 'string') reviewConversation = resolved.target;
+    let info: Record<string, unknown> | undefined;
+    if (!knownExternalTarget) {
+      try {
+        await this.options.relay.waitUntilReady?.(3_000, signal);
+      } catch (error) {
+        if (signal.aborted) signal.throwIfAborted();
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          const result = { status: 'not_sent', target, reason: error.message };
+          inbox.preparePublication(call.operationId, target, publicationBody(), binding.agentId);
+          inbox.settlePublication(call.operationId, 'rejected', result);
+          return result;
+        }
+        throw error;
+      }
+      signal.throwIfAborted();
     }
-    const info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
+    try {
+      if (!reviewConversation && (global || targetBase.startsWith('user:') || targetBase.startsWith('agent:'))) {
+        const resolved = await this.query(binding, { action: 'resolve_target', target: targetBase });
+        if (typeof resolved.target === 'string') reviewConversation = resolved.target;
+      }
+      info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
+    } catch (error) {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
+        const result = { status: 'not_sent', target, reason: error.message };
+        inbox.preparePublication(call.operationId, target, publicationBody(), binding.agentId);
+        inbox.settlePublication(call.operationId, 'rejected', result);
+        return result;
+      }
+      throw error;
+    }
     const isExternalChannel = info?.channel === 'feishu' || info?.channel === 'wechat' || info?.channel === 'external' || targetBase.startsWith('external:');
     const eligibleExternalTarget =
       (info?.channel === 'feishu' && (info?.type === 'direct' || info?.type === 'group')) ||

@@ -22,9 +22,12 @@ import {
   mapSearchResponse,
 } from "@deepseek-ai/dsh-web-deepseek-api";
 import { Agent, fetch as proxyFetch } from "undici";
+import { isDirectPrivateHost } from "@nano/cli-runtime";
 import type {} from "./model-policy.js";
 import { withStandaloneRetry } from "./standalone-model-retry.js";
 import { isOfficialDeepSeekEndpoint } from "./provider-profiles.js";
+
+export { isDirectPrivateHost };
 
 const DEEPSEEK_SEARCH_ENDPOINT = `${DEEPSEEK_WEB_API_BASE_URL.replace(/\/+$/, "")}/search`;
 let directSearchAgent: Agent | undefined;
@@ -32,32 +35,42 @@ function getDirectSearchAgent(): Agent {
   return (directSearchAgent ??= new Agent());
 }
 
-/** Check whether a search host targets loopback, RFC1918 private LAN, or Tailscale CGNAT (`100.64.0.0/10`).
- *
- * Args:
- *   hostname: Normalized hostname (or bracketed IPv6 literal) from `URL.hostname`.
- * Returns:
- *   True when requests to this host must connect directly without passing through an HTTP proxy.
- */
-export function isDirectPrivateHost(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!normalized) return false;
-  if (normalized === "localhost" || normalized === "::1") return true;
-  if (normalized.startsWith("::ffff:")) return isDirectPrivateHost(normalized.slice("::ffff:".length));
-  if (normalized.includes(":")) {
-    return /^f[cd][0-9a-f]{2}:/.test(normalized) || /^fe[89ab][0-9a-f]:/.test(normalized);
+function isEnvProxyActiveForUrl(url: URL, env: NodeJS.ProcessEnv): boolean {
+  if (env.NODE_USE_ENV_PROXY !== "1") return false;
+  const proxy =
+    url.protocol === "http:"
+      ? (env.HTTP_PROXY?.trim() || env.http_proxy?.trim())
+      : url.protocol === "https:"
+        ? (env.HTTPS_PROXY?.trim() || env.https_proxy?.trim())
+        : undefined;
+  if (!proxy) return false;
+  const noProxy = env.NO_PROXY?.trim() || env.no_proxy?.trim();
+  if (!noProxy) return true;
+  const host = url.hostname.toLowerCase();
+  const bareHost = host.replace(/^\[|\]$/g, "");
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  for (const rawEntry of noProxy.split(",")) {
+    const entry = rawEntry.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === "*") return false;
+    let entryHost = entry;
+    let entryPort: string | undefined;
+    if (entry.startsWith("[")) {
+      const end = entry.indexOf("]");
+      if (end !== -1) {
+        entryHost = entry.slice(1, end);
+        if (entry[end + 1] === ":") entryPort = entry.slice(end + 2);
+      }
+    } else if (entry.includes(":") && entry.indexOf(":") === entry.lastIndexOf(":")) {
+      const [h, p] = entry.split(":");
+      entryHost = h!;
+      entryPort = p;
+    }
+    if (entryPort && entryPort !== port) continue;
+    const suffix = entryHost.startsWith(".") ? entryHost : `.${entryHost}`;
+    if (bareHost === entryHost || host === entryHost || bareHost.endsWith(suffix)) return false;
   }
-  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) return false;
-  const octets = normalized.split(".").map(Number);
-  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = octets as [number, number, number, number];
-  return (
-    a === 127 ||
-    a === 10 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
+  return true;
 }
 
 export function isOfficialDeepSeekRoute(provider: string, profile: PiAiProviderProfile): boolean {
@@ -112,6 +125,7 @@ export function searchProviders(
   };
 
   const get = async (
+    providerId: string,
     url: URL,
     signal?: AbortSignal,
     headers?: Record<string, string>,
@@ -119,24 +133,29 @@ export function searchProviders(
   ) => {
     const bypassProxy = requestOptions?.bypassProxy === true;
     const route = bypassProxy ? { proxied: false as const } : proxyRouteFor(url);
-    const hasEnvProxy = Boolean(
-      process.env.NODE_USE_ENV_PROXY === "1" &&
-        (process.env.HTTP_PROXY ||
-          process.env.http_proxy ||
-          process.env.HTTPS_PROXY ||
-          process.env.https_proxy ||
-          process.env.ALL_PROXY ||
-          process.env.all_proxy),
-    );
+    const effectiveRoute: "direct" | "proxied" = bypassProxy
+      ? "direct"
+      : route.proxied || isEnvProxyActiveForUrl(url, env)
+        ? "proxied"
+        : "direct";
     const response = route.proxied
       ? await proxyFetch(url, { signal, headers, dispatcher: route.dispatcher })
-      : bypassProxy && hasEnvProxy
+      : bypassProxy
         ? await proxyFetch(url, { signal, headers, dispatcher: getDirectSearchAgent() })
         : await fetch(url, { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "web_search_http_error",
+          provider: providerId,
+          status: response.status,
+          host: url.host.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ""),
+          route: effectiveRoute,
+        })}\n`,
+      );
       throw new WebError(
-        `Search backend returned HTTP ${response.status} (host=${url.host}, route=${route.proxied ? "proxied" : "direct"})`,
+        `Search backend (${providerId}) returned HTTP ${response.status} (route=${effectiveRoute})`,
         "WEB_SEARCH_HTTP_ERROR",
       );
     }
@@ -178,7 +197,7 @@ export function searchProviders(
           format: "json",
           pageno: "1",
         }).toString();
-        const data = (await (await get(url, signal, undefined, { bypassProxy: isDirectPrivateHost(url.hostname) })).json()) as {
+        const data = (await (await get("searxng", url, signal, undefined, { bypassProxy: isDirectPrivateHost(url.hostname) })).json()) as {
           results: {
             url: string;
             title?: string;
@@ -208,7 +227,7 @@ export function searchProviders(
           count: String(Math.min(maxResults ?? 10, 20)),
         }).toString();
         const data = (await (
-          await get(url, signal, { "X-Subscription-Token": env.BRAVE_API_KEY! })
+          await get("brave", url, signal, { "X-Subscription-Token": env.BRAVE_API_KEY! })
         ).json()) as {
           web?: {
             results: { url: string; title?: string; description?: string }[];
@@ -265,7 +284,7 @@ export function searchProviders(
         const url = new URL("https://html.duckduckgo.com/html/");
         url.searchParams.set("q", query);
         const html = await (
-          await get(url, signal, { "User-Agent": "Mozilla/5.0" })
+          await get("duckduckgo", url, signal, { "User-Agent": "Mozilla/5.0" })
         ).text();
         const { load } = await import("cheerio");
         signal?.throwIfAborted();

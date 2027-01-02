@@ -994,13 +994,13 @@ it('stops recoverPublications cleanly when relay disconnects and waits via waitU
       get ready() { return ready; },
       waitUntilReady: async () => { ready = true; },
       request: async (type, payload) => {
+        if (!ready) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
         if (type === 'agent.message.status') {
           statusCalls.push(String(payload.operation_id));
           ready = false;
           throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
         }
         if (type === 'agent.message') {
-          if (!ready) throw new RelayDeliveryError('Relay is not ready', 'not-sent');
           return { type: 'ack', payload: { message_id: 'm-recovered', conversation_id: 'c' } };
         }
         return { type: `${type}.result`, payload: { ok: true, result: { target: 'c', type: 'direct', channel: 'web' } } };
@@ -1039,7 +1039,10 @@ it('skips waitUntilReady for external channels and preserves cancelled_by_disabl
   const { store, inbox, binding } = agentSessionStores();
   const waitCalls: number[] = [];
   let publishExternalCalled = false;
+  let relayReady = false;
   let onWaitStarted: (() => void) | undefined;
+  let blockOnCallNumber = 1;
+  let waitCountForCurrentOp = 0;
   let notifyRuntime: ((method: string, params: unknown) => void) | undefined;
   const product = createGlobalAgent({
     agents: [testAgent('global')],
@@ -1054,15 +1057,17 @@ it('skips waitUntilReady for external channels and preserves cancelled_by_disabl
     },
     uploadScreenshot: async () => ({ url: '/im/v1/conversations/c/images/one', content_type: 'image/png', file_name: 'a.png' }),
     relay: {
-      get ready() { return false; },
+      get ready() { return relayReady; },
       waitUntilReady: async (_timeoutMs?: number, signal?: AbortSignal) => {
         waitCalls.push(1);
-        if (onWaitStarted) {
+        waitCountForCurrentOp++;
+        if (onWaitStarted && waitCountForCurrentOp >= blockOnCallNumber) {
           return await new Promise<void>((_resolve, reject) => {
             signal?.addEventListener('abort', () => reject(new RelayDeliveryError('Relay wait aborted before sending', 'not-sent')), { once: true });
             onWaitStarted!();
           });
         }
+        if (relayReady) return;
         throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
       },
       request: async (type, payload) => {
@@ -1073,6 +1078,7 @@ it('skips waitUntilReady for external channels and preserves cancelled_by_disabl
         if (type === 'conversation.query' && String(payload.target ?? '').startsWith('external:feishu:')) {
           return { type: `${type}.result`, payload: { ok: true, result: { target: 'external:feishu:oc_offline_1', type: 'direct', channel: 'feishu' } } };
         }
+        if (!relayReady) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
         return { type: `${type}.result`, payload: { ok: true, result: { target: 'c', type: 'direct', channel: 'web' } } };
       },
     },
@@ -1094,11 +1100,14 @@ it('skips waitUntilReady for external channels and preserves cancelled_by_disabl
     expect(publishExternalCalled).toBe(true);
     expect(waitCalls).toHaveLength(0);
 
-    // 2. Abort + disableAgent during waitUntilReady (both plain-text and local_images) rethrows and preserves cancelled_by_disable (never unknown or unknownScreenshotReceipt).
+    // 2. Abort + disableAgent during post-prepare waitUntilReady (both plain-text and local_images) rethrows and preserves cancelled_by_disable.
+    relayReady = true;
+    blockOnCallNumber = 2;
     for (const [opId, extraArgs] of [
       ['main:abort-text', {}],
       ['main:abort-media', { local_images: ['/tmp/shot.png'] }],
     ] as const) {
+      waitCountForCurrentOp = 0;
       const waitEntered = new Promise<void>(resolve => { onWaitStarted = resolve; });
       const pending = product.call({
         method: 'send_message',
@@ -1116,6 +1125,27 @@ it('skips waitUntilReady for external channels and preserves cancelled_by_disabl
       await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
       expect(inbox.publication(opId)?.state).toBe('cancelled_by_disable');
     }
+
+    // 3. Abort during pre-query waitUntilReady when relay is disconnected also rethrows AbortError without creating an unknown publication.
+    relayReady = false;
+    blockOnCallNumber = 1;
+    waitCountForCurrentOp = 0;
+    const preQueryWaitEntered = new Promise<void>(resolve => { onWaitStarted = resolve; });
+    const preQueryPending = product.call({
+      method: 'send_message',
+      args: { target: 'conversation:c', text: 'Aborted before query' },
+      operationId: 'main:abort-pre-query',
+      callId: 'abort-pre-query',
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      agentId: 'a',
+      ownerId: 'owner',
+    });
+    await preQueryWaitEntered;
+    inbox.cancelAgent('a', [binding.sessionId]);
+    notifyRuntime?.('product.cancel', { operationId: 'main:abort-pre-query' });
+    await expect(preQueryPending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(inbox.publication('main:abort-pre-query')).toBeUndefined();
   } finally {
     await product.stop();
     inbox.close();

@@ -853,9 +853,14 @@ it("preserves private and Tailscale SEARXNG_URL hostnames in NO_PROXY under Desk
   expect(isLocalOrPrivateHostname("192.168.1.50")).toBe(true);
   expect(isLocalOrPrivateHostname("10.0.0.2")).toBe(true);
   expect(isLocalOrPrivateHostname("172.20.1.5")).toBe(true);
+  expect(isLocalOrPrivateHostname("[::ffff:6458:227a]")).toBe(true);
+  expect(isLocalOrPrivateHostname("[::ffff:808:808]")).toBe(false);
   expect(isLocalOrPrivateHostname("search.example.com")).toBe(false);
   expect(mergeNoProxyWithPrivateSearxng("localhost,127.0.0.1,::1,[::1]", "http://127.0.0.1:8888")).toBe(
     "localhost,127.0.0.1,::1,[::1]",
+  );
+  expect(mergeNoProxyWithPrivateSearxng("localhost,127.0.0.1,::1,[::1]", "http://[fd7a:115c:a1e0::1]:8888")).toBe(
+    "localhost,127.0.0.1,::1,[::1],fd7a:115c:a1e0::1,[fd7a:115c:a1e0::1]",
   );
   expect(mergeNoProxyWithPrivateSearxng("localhost,127.0.0.1,::1,[::1]", "https://search.example.com")).toBe(
     "localhost,127.0.0.1,::1,[::1]",
@@ -896,6 +901,25 @@ it("preserves private and Tailscale SEARXNG_URL hostnames in NO_PROXY under Desk
     });
     expect(process.env.NO_PROXY).toBe("localhost,127.0.0.1,::1,[::1],100.88.34.122");
     expect(process.env.no_proxy).toBe("localhost,127.0.0.1,::1,[::1],100.88.34.122");
+
+    // Non-Desktop mode: empty uppercase NO_PROXY="" must NOT wipe existing lowercase no_proxy.
+    delete process.env.CREWDEN_DESKTOP_MANAGED;
+    delete process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL;
+    process.env.NO_PROXY = "";
+    process.env.no_proxy = "localhost,.corp";
+    applyGatewayEnvironment({
+      node: { node_id: "air", user_id: "owner", workspace_base: "/tmp" },
+      im_service: { url: "https://im.example.com", token: "tok" },
+      agents: [],
+      llm: { default_model: "", providers: [] },
+      gateway: {
+        environment: {
+          SEARXNG_URL: "http://100.88.34.122:8888",
+        },
+      },
+    });
+    expect(process.env.NO_PROXY).toBe("localhost,.corp,100.88.34.122");
+    expect(process.env.no_proxy).toBe("localhost,.corp,100.88.34.122");
   } finally {
     for (const k of keys) {
       if (saved[k] === undefined) delete process.env[k];

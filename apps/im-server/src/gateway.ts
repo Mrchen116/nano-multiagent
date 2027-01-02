@@ -616,8 +616,9 @@ export class Gateway {
 
     if (type === 'agent.config.boundary') return ack(recordConfigBoundary(this, c, p));
     if (rpcReplyTypes.has(type)) {
+      const safeRequestId = String(p.request_id ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').slice(0, 128);
       nodeProcess.stderr.write(
-        `[im-gateway] node=${c.node_id} uncorrelated_rpc_reply type=${type} request_id=${String(p.request_id ?? '')}\n`,
+        `[im-gateway] node=${c.node_id} uncorrelated_rpc_reply type=${type} request_id=${safeRequestId}\n`,
       );
       fail(400, 'uncorrelated_rpc_reply');
     }

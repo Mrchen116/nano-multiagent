@@ -23,7 +23,7 @@ import lockfile from "proper-lockfile";
 import { windowsHost, windowsStopTimeoutMs } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
-import { cliEnvironmentKey, cliSearchPath } from "@nano/cli-runtime";
+import { cliEnvironmentKey, cliSearchPath, isDirectPrivateHost } from "@nano/cli-runtime";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
 import { gatewayStatePublisher, type GatewayState } from "./gateway-state-publisher.js";
@@ -642,33 +642,7 @@ export function shouldKeepGatewayReadyOnOrdinaryUnavailable(input: {
 const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
 const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
 
-/** Check whether a hostname targets loopback, RFC1918 private LAN, or Tailscale CGNAT (`100.64.0.0/10`).
- *
- * Args:
- *   hostname: URL hostname (with or without IPv6 brackets).
- * Returns:
- *   True when the host should bypass HTTP proxies.
- */
-export function isLocalOrPrivateHostname(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!normalized) return false;
-  if (normalized === "localhost" || normalized === "::1") return true;
-  if (normalized.startsWith("::ffff:")) return isLocalOrPrivateHostname(normalized.slice("::ffff:".length));
-  if (normalized.includes(":")) {
-    return /^f[cd][0-9a-f]{2}:/.test(normalized) || /^fe[89ab][0-9a-f]:/.test(normalized);
-  }
-  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) return false;
-  const octets = normalized.split(".").map(Number);
-  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = octets as [number, number, number, number];
-  return (
-    a === 127 ||
-    a === 10 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
-}
+export { isDirectPrivateHost as isLocalOrPrivateHostname };
 
 /** Append a private/loopback/Tailscale `SEARXNG_URL` hostname to a `NO_PROXY` list without duplicates.
  *
@@ -687,14 +661,22 @@ export function mergeNoProxyWithPrivateSearxng(baseNoProxy: string | undefined, 
   } catch {
     return baseNoProxy;
   }
-  if (!isLocalOrPrivateHostname(host)) return baseNoProxy;
+  if (!isDirectPrivateHost(host)) return baseNoProxy;
   const entries = (baseNoProxy ?? "")
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
-  const normalizedHost = host.toLowerCase();
-  if (entries.some((item) => item.toLowerCase() === normalizedHost)) return entries.join(",");
-  return [...entries, host].join(",");
+  const seen = new Set(entries.map((item) => item.toLowerCase()));
+  const bare = host.replace(/^\[|\]$/g, "");
+  const additions = bare.includes(":") ? [bare, `[${bare}]`] : [host];
+  for (const candidate of additions) {
+    const lower = candidate.toLowerCase();
+    if (!seen.has(lower)) {
+      entries.push(candidate);
+      seen.add(lower);
+    }
+  }
+  return entries.join(",");
 }
 
 /** Apply configured environment and refresh clients created before config loading.
@@ -737,8 +719,9 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
     process.env.NO_PROXY = noProxy;
     process.env.no_proxy = noProxy;
   } else {
-    const merged = mergeNoProxyWithPrivateSearxng(process.env.NO_PROXY ?? process.env.no_proxy, process.env.SEARXNG_URL);
-    if (merged !== undefined && merged !== (process.env.NO_PROXY ?? process.env.no_proxy)) {
+    const existingNoProxy = process.env.NO_PROXY?.trim() || process.env.no_proxy?.trim() || undefined;
+    const merged = mergeNoProxyWithPrivateSearxng(existingNoProxy, process.env.SEARXNG_URL);
+    if (merged !== undefined && merged !== existingNoProxy) {
       process.env.NO_PROXY = merged;
       process.env.no_proxy = merged;
     }

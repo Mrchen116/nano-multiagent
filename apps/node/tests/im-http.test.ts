@@ -68,3 +68,23 @@ it('rejects HTML 502 and non-JSON 200 responses cleanly without SyntaxError in r
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+it('propagates AbortError instead of misreporting invalid JSON when aborted while reading body', async () => {
+  const controller = new AbortController();
+  const server = createServer((_req, res) => {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json');
+    res.write('{"partial":');
+    setTimeout(() => controller.abort(new DOMException('aborted mid-body', 'AbortError')), 20);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    await expect(
+      requestIm(base, 'tok', '/im/v1/conversations/c/messages', { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

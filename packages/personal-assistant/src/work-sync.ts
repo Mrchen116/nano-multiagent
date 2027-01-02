@@ -95,6 +95,7 @@ export class WorkSync {
   private redactionGeneration = 0;
   private forbiddenRetry?: { key: string; count: number; eventIds: Set<string> };
   private lastLoggedOutage?: { key: string; at: number; suppressed: number };
+  private wakeDelay?: () => void;
 
   constructor(private readonly options: Options) {
     this.base = new URL(options.url);
@@ -119,6 +120,15 @@ export class WorkSync {
       this.task = undefined;
       if (this.dirty && this.started && !this.paused && (this.options.available?.() ?? true)) this.signal();
     });
+  }
+
+  /** Wake any pending outage backoff sleep after the relay transitions back to ready. */
+  reconnect(): void {
+    this.backoff = 1_000;
+    this.lastLoggedOutage = undefined;
+    this.dirty = true;
+    this.wakeDelay?.();
+    this.signal();
   }
 
   /** Re-read the cursor after a deletion replaced local bodies with acknowledged markers. */
@@ -157,7 +167,22 @@ export class WorkSync {
       this.lastLoggedOutage.suppressed++;
       return;
     }
+    const prevSuppressed = this.lastLoggedOutage?.key === key ? this.lastLoggedOutage.suppressed : 0;
     this.lastLoggedOutage = { key, at: now, suppressed: 0 };
+    if (prevSuppressed > 0 && error instanceof Error) {
+      const annotated = error instanceof SyncError
+        ? new SyncError(
+          error.code,
+          error.action,
+          error.retryAfterMs,
+          error.status,
+          `${error.message} (${prevSuppressed} similar errors suppressed)`,
+          error.preserveBackoff,
+        )
+        : new Error(`${error.message} (${prevSuppressed} similar errors suppressed)`, { cause: error });
+      this.options.onError(annotated);
+      return;
+    }
     this.options.onError(error);
   }
 
@@ -192,8 +217,15 @@ export class WorkSync {
 
   private delay(ms: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      const aborted = () => { clearTimeout(timer); reject(this.lifetime.signal.reason); };
-      const timer = setTimeout(() => { this.lifetime.signal.removeEventListener('abort', aborted); resolve(); }, ms);
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.lifetime.signal.removeEventListener('abort', aborted);
+        if (this.wakeDelay === wake) this.wakeDelay = undefined;
+      };
+      const aborted = () => { cleanup(); reject(this.lifetime.signal.reason); };
+      const wake = () => { cleanup(); resolve(); };
+      const timer = setTimeout(wake, ms);
+      this.wakeDelay = wake;
       this.lifetime.signal.addEventListener('abort', aborted, { once: true });
       if (this.lifetime.signal.aborted) aborted();
     });
@@ -216,9 +248,14 @@ export class WorkSync {
       if (scoped.length <= 8192) headers['x-work-ready-agents'] = scoped;
     }
     new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+    const requestSignal = AbortSignal.any([
+      this.lifetime.signal,
+      AbortSignal.timeout(limits.requestTimeoutMs),
+      ...(generation ? [generation] : []),
+    ]);
     const response = await fetchImHttp(new URL(path, this.base), {
       ...init, headers, ...(generation ? {redirect:'error'} : {}),
-      signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs), ...(generation ? [generation] : [])]),
+      signal: requestSignal,
     });
     generation?.throwIfAborted();
     if (!response.ok) {
@@ -245,6 +282,8 @@ export class WorkSync {
       result = await response.json();
     } catch (error) {
       generation?.throwIfAborted();
+      requestSignal.throwIfAborted();
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
       if (!this.started) throw new SyncError('work_sync_stopped');
       const code = `work_sync_http_${response.status}`;
       const reason = hasJsonContentType(response) ? 'invalid_json' : 'non_json';

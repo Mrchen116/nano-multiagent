@@ -18,9 +18,10 @@
 
 1. **Finding 1（`global-agent.ts:2248` 外部渠道误等 IM `waitUntilReady`）**：`closed` — 已限定 `if (!isExternalChannel)` 并补离线 IM 发飞书回归测试。
 2. **Finding 2（`settlePublication('sending')` 前置导致取消误标 `unknown` / 破坏 `cancelled_by_disable`）**：`closed` — 已将 `waitUntilReady` + `signal.throwIfAborted()` 前移至 `settlePublication('sending')` 之前并补齐纯文本与图片 × owner/commit 4 组回归测试。
+3. **PR #1089 v2 复核清单（Blocking-1/2、Major-1/2/3、Minor-1/2/3）**：`closed` — 已完成 `incident_ref` 瞬态 `not_sent` 重连补发（同文案/新文案均通，已送达与永久策略拒绝不重发）、`GlobalAgent.send` 与 `PersonalAssistant.send` 前置 IM RPC 宽限等待与严格 `!ready` 测试 mock、`web.ts` 统一直连 `undici.Agent` / `env` 路由诊断 / 私网 `host:port` 仅本地日志、`computerFailureCategory` 隐私白名单、`@nano/cli-runtime` 共享 `isDirectPrivateHost`（含 `::ffff:XXXX:XXXX`）与 `NO_PROXY=""`/IPv6 括号修复、`WorkSync.reconnect()` 与抑制计数汇报、`im-http`/`node-updater` `AbortError` 透传，以及 `gateway.ts` `request_id` 换行过滤。
 
 ## 流程收口
 
 - **最终结论**：Approved
 - **开放问题**：无
-- **验证状态**：`pnpm build && pnpm typecheck`、`test_runtime_dependency_contract.py`（17 passed）、全量相关套件（111 文件 892 用例）及复审实跑 6 文件 167 用例全部通过
+- **验证状态**：`pnpm build && pnpm typecheck`、`check_source_size.py`（0 阻断）、`test_test_naming_and_size_contract.py` + `test_runtime_dependency_contract.py`（19 passed）、`change_unit_ids.py check`、`docs_check.py`、以及 19 文件 272 用例定向 Vitest 回归全部通过

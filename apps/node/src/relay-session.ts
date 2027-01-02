@@ -202,7 +202,7 @@ export function createRelaySession(options: SessionOptions) {
               applyDeletion: (intent) => options.deletions.apply(intent),
               enableWork: () => {
                 workAvailable = true;
-                workSync.signal();
+                workSync.reconnect();
                 progressPublisher.reconnect();
               },
               onError: reportError,

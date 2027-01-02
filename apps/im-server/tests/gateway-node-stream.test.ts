@@ -66,6 +66,20 @@ it('absorbs only matching delayed configuration results on the registered connec
     await expect(
       gateway.handle(connection, 'agent.config.apply.result', { node_id: 'n', request_id: 'stale-apply-id' }),
     ).rejects.toMatchObject({ statusCode: 400, detail: 'uncorrelated_rpc_reply' });
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    });
+    try {
+      await expect(
+        gateway.handle(connection, 'agent.config', { node_id: 'n', request_id: 'bad\r\nforged-log-line' }),
+      ).rejects.toMatchObject({ statusCode: 400, detail: 'uncorrelated_rpc_reply' });
+    } finally {
+      stderrSpy.mockRestore();
+    }
+    expect(stderrChunks.join('')).toContain('request_id=bad forged-log-line\n');
+    expect(stderrChunks.join('')).not.toContain('bad\r\nforged-log-line');
     await expect(gateway.handle(connection, 'unknown.frame', payload)).rejects.toThrow('unsupported_message_type');
     for (let i = 0; i < 2; ++i) {
       expect(await gateway.handle(connection, 'agent.config', payload)).toMatchObject({

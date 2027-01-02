@@ -18,7 +18,8 @@ export async function requestIm(baseUrl: string, token: string, path: string, op
   headers.set('Authorization', `Bearer ${token}`);
   const timeoutMs = options?.timeoutMs ?? 10000;
   const { timeoutMs: _timeoutMs, ...init } = options ?? {};
-  const response = await fetchImHttp(url, { ...init, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(init.signal ? [init.signal] : [])]), headers });
+  const requestSignal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(init.signal ? [init.signal] : [])]);
+  const response = await fetchImHttp(url, { ...init, signal: requestSignal, headers });
   const contentType = (response.headers.get('content-type') ?? '').trim().toLowerCase();
   const explicitNonJson = Boolean(contentType) && !contentType.includes('application/json') && !contentType.includes('+json');
   if (!response.ok) {
@@ -28,6 +29,7 @@ export async function requestIm(baseUrl: string, token: string, path: string, op
     } else {
       error = (await response.json().catch(() => undefined)) as { detail?: unknown; message?: unknown } | undefined;
     }
+    requestSignal.throwIfAborted();
     const detail = error?.detail ?? error?.message;
     throw new Error(`IM request failed (${response.status})${typeof detail === 'string' ? `: ${detail}` : ''}`);
   }
@@ -37,7 +39,9 @@ export async function requestIm(baseUrl: string, token: string, path: string, op
   }
   try {
     return await response.json();
-  } catch {
-    throw new Error(`IM request returned invalid JSON (${response.status})`);
+  } catch (error) {
+    requestSignal.throwIfAborted();
+    if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
+    throw new Error(`IM request returned invalid JSON (${response.status})`, { cause: error });
   }
 }

@@ -163,7 +163,7 @@ it('projects computer operations to Work without private input or result content
     name: 'computer_use',
     status: 'failed',
     input: { surface: 'desktop', action: 'list_windows' },
-    output: 'desktop list_windows (failed: Accessibility permission is required to list windows)',
+    output: 'desktop list_windows (failed: accessibility_permission_required)',
     duration_ms: 15,
   });
   expect(JSON.stringify(projectedFail)).not.toContain('PRIVATE_APP');
@@ -173,13 +173,84 @@ it('projects computer operations to Work without private input or result content
     seq: 5,
     time: 50,
     data: {
-      error: { name: 'NanoApprovalDenied', message: 'Owner denied foreground takeover' },
+      error: { name: 'NanoApprovalDenied', message: 'Owner denied foreground takeover on https://bank.example/transfer?token=SECRET_TOK' },
       message: { toolCallId: 'list-call', isError: true, content: [] },
     },
   };
-  expect(toolPresentation(deniedResult, [listCall, deniedResult])).toMatchObject({
+  const projectedDenied = toolPresentation(deniedResult, [listCall, deniedResult]);
+  expect(projectedDenied).toMatchObject({
     status: 'failed',
     reason: 'denied',
-    output: 'desktop list_windows (failed: Owner denied foreground takeover)',
+    output: 'desktop list_windows (failed: approval_denied)',
   });
+  expect(JSON.stringify(projectedDenied)).not.toContain('SECRET_TOK');
+  expect(JSON.stringify(projectedDenied)).not.toContain('bank.example');
+
+  // Sensitive Playwright URLs, form values, guardrail free text, and echoed restricted key inputs must never leak to Work.
+  const browserCall = {
+    type: 'tool/call',
+    seq: 6,
+    time: 60,
+    data: {
+      name: 'computer_use',
+      callId: 'browser-call',
+      arguments: JSON.stringify({ surface: 'browser', action: 'click', input: { ref: 'e12' } }),
+    },
+  };
+  const playwrightLeak = {
+    type: 'tool/result',
+    seq: 7,
+    time: 70,
+    data: {
+      message: {
+        toolCallId: 'browser-call',
+        isError: true,
+        content: [{ type: 'text', text: 'locator.click: Target closed on https://mail.corp/inbox?session=SECRET_COOKIE while filling SSN=123-45-6789' }],
+      },
+    },
+  };
+  const projectedPlaywright = toolPresentation(playwrightLeak, [browserCall, playwrightLeak]);
+  expect(projectedPlaywright).toMatchObject({
+    status: 'failed',
+    output: 'browser click (failed: backend_error)',
+  });
+  expect(JSON.stringify(projectedPlaywright)).not.toMatch(/SECRET_COOKIE|123-45-6789|mail\.corp/);
+
+  const gateLeak = {
+    type: 'tool/result',
+    seq: 8,
+    time: 80,
+    data: {
+      message: {
+        toolCallId: 'browser-call',
+        isError: true,
+        content: [{ type: 'text', text: '[host-security-gate:denied] computer_use(browser:click) blocked by safety review: page mentions PRIVATE_SALARY_999' }],
+      },
+    },
+  };
+  const projectedGate = toolPresentation(gateLeak, [browserCall, gateLeak]);
+  expect(projectedGate).toMatchObject({
+    status: 'failed',
+    output: 'browser click (failed: approval_denied)',
+  });
+  expect(JSON.stringify(projectedGate)).not.toContain('PRIVATE_SALARY_999');
+
+  const restrictedKeyLeak = {
+    type: 'tool/result',
+    seq: 9,
+    time: 90,
+    data: {
+      message: {
+        toolCallId: 'list-call',
+        isError: true,
+        content: [{ type: 'text', text: 'Unsupported or restricted key "MY_SECRET_PASS_42". Use describe for permitted desktop keys.' }],
+      },
+    },
+  };
+  const projectedKey = toolPresentation(restrictedKeyLeak, [listCall, restrictedKeyLeak]);
+  expect(projectedKey).toMatchObject({
+    status: 'failed',
+    output: 'desktop list_windows (failed: action_not_permitted)',
+  });
+  expect(JSON.stringify(projectedKey)).not.toContain('MY_SECRET_PASS_42');
 });

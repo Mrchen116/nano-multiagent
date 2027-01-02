@@ -31,9 +31,10 @@ export async function reportUpdate(config: Pick<NodeConfigurationFile,"node" | "
   const request = nodeUpdateHttp.report.request({body:{node_id:config.node.node_id,operation_id:operation,...event}});
   const signal = authorize && await authorize();
   if (!authorize) await verifyLanIdentity(config.im_service);
+  const requestSignal = AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]);
   const response = await fetchImHttp(new URL(request.path, config.im_service.url), {
     ...request.init, headers:{...request.init.headers,Authorization: `Bearer ${config.im_service.token}`},
-    ...(config.im_service.lan_im_id ? {redirect:'error'} : {}), signal: AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]),
+    ...(config.im_service.lan_im_id ? {redirect:'error'} : {}), signal: requestSignal,
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
@@ -47,8 +48,10 @@ export async function reportUpdate(config: Pick<NodeConfigurationFile,"node" | "
   let payload: unknown;
   try {
     payload = await response.json();
-  } catch {
-    throw new Error(`Update report returned invalid JSON (${response.status})`);
+  } catch (error) {
+    requestSignal.throwIfAborted();
+    if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
+    throw new Error(`Update report returned invalid JSON (${response.status})`, { cause: error });
   }
   return request.decode(payload);
 }
