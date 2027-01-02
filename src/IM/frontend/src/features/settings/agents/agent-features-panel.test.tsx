@@ -173,6 +173,7 @@ describe("agent feature settings", () => {
     await screen.findByRole("heading", { name: "Settings Agent" });
     expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
     expect(document.querySelector('[data-feature-key="cron_scheduling"]')).toBeNull();
+    await user.click(screen.getByRole("button", {name: "Overview"}));
     await user.click(screen.getByRole("button", {name: "Automation"}));
     expect(await screen.findByText("No scheduled tasks pending")).toBeVisible();
 
@@ -341,7 +342,7 @@ it("ignores a late capability check after leaving and reopening the page", async
   const toggle = () => document.querySelector<HTMLInputElement>('[data-feature-key="intelligent_ui"]')!;
   await userEvent.click(toggle());
   await userEvent.click(screen.getByRole("button", {name:"Config"}));
-  await userEvent.click(screen.getByRole("button", {name:"Capabilities"}));
+  await userEvent.click(screen.getByRole("button", {name:"Back to Capabilities"}));
   await act(async()=>finish({checked_at:"now",active_tasks:0,active_schedules:0,busy:[]}));
   expect(toggle()).toBeChecked();
   expect(screen.queryByRole("button",{name:"Save Agent"})).toBeNull();

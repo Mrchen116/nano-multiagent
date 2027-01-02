@@ -41,7 +41,7 @@ describe("i18n", () => {
     setLanguage("zh");
     expect(getCurrentLanguage()).toBe("zh");
     expect(i18n.t("auth.login.submit")).toBe("登录");
-    expect(i18n.t("shell.tabs.agents")).toBe("智能体");
+    expect(i18n.t("shell.tabs.agents")).toBe("助手");
     expect(localStorage.getItem(I18N_STORAGE_KEY)).toBe("zh");
     vi.resetModules();
     const restored = await import("./index");
