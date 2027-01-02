@@ -4,8 +4,8 @@
 
 - 问题与修复记录：[fix.md](fix.md)
 - `executed_base`：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee`（`origin/develop`）
-- `validated_at`：`c4493f11a9f61731497a470e717b725a3f3797b2`（Round 1 `61d92c07fe06e61f8dfc460aa152369fd674baa5` → Round 2 修复并 closure 闭环 `c4493f11a9f61731497a470e717b725a3f3797b2`）
-- `effective_base` / `effective_through`：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee` / `c4493f11a9f61731497a470e717b725a3f3797b2`
+- `validated_at`：`4d74f717a57d5a131e288c547cb0395eb885edd8`（Round 1 `61d92c07fe06e61f8dfc460aa152369fd674baa5` → Round 2 闭环 `c4493f11a9f61731497a470e717b725a3f3797b2` → PR Review 修复与改号 `4d74f717a57d5a131e288c547cb0395eb885edd8`）
+- `effective_base` / `effective_through`：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee` / `4d74f717a57d5a131e288c547cb0395eb885edd8`
 - 整体结论：`Approved`
 
 ## 审查结果
