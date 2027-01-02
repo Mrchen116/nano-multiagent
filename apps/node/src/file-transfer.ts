@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { once } from 'node:events';
-import { basename, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { protectWindowsPrivateFile } from '@nano/cli-runtime';
 import { isRasterImageMime, nativeAttachmentMimeType, type ChatAttachment } from '@nano/product-contracts';
 import type { ImRequestOptions } from './im-http.js';
@@ -40,6 +40,44 @@ const WINDOWS_VERBATIM_DRIVE_RE = /^[\\/]{2}\?[\\/][a-zA-Z]:[\\/]/;
 const WINDOWS_VERBATIM_UNC_RE = /^[\\/]{2}\?[\\/]UNC[\\/][^\\/]+[\\/]+([^\\/]+)/i;
 const WINDOWS_UNC_SHARE_RE = /^[\\/]{2}[^\\/.?][^\\/]*[\\/]+([^\\/]+)/;
 
+function checkWindowsCandidatePath(candidate: string): void {
+  if (WINDOWS_DEVICE_PREFIX_RE.test(candidate)) {
+    throw new Error('Windows device or named pipe paths are not allowed for local media');
+  }
+  const segments = candidate.split(/[\\/]+/).filter(Boolean);
+  if (WINDOWS_VERBATIM_PREFIX_RE.test(candidate)) {
+    // Reject dot-segment traversal inside verbatim prefixes (e.g. \\?\C:\..\pipe\x or \\?\UNC\host\share\..\pipe\x)
+    // because Windows Node open() can resolve them into live named pipes or GLOBALROOT devices.
+    if (segments.some(seg => seg === '.' || seg === '..')) {
+      throw new Error('Windows device or named pipe paths are not allowed for local media');
+    }
+    const uncMatch = WINDOWS_VERBATIM_UNC_RE.exec(candidate);
+    if (uncMatch) {
+      const share = uncMatch[1]!.toLowerCase();
+      if (share === 'pipe' || share === 'mailslot') {
+        throw new Error('Windows device or named pipe paths are not allowed for local media');
+      }
+    } else if (!WINDOWS_VERBATIM_DRIVE_RE.test(candidate)) {
+      throw new Error('Windows device or named pipe paths are not allowed for local media');
+    }
+  } else {
+    const uncMatch = WINDOWS_UNC_SHARE_RE.exec(candidate);
+    if (uncMatch) {
+      const share = uncMatch[1]!.toLowerCase();
+      if (share === 'pipe' || share === 'mailslot' || segments.some(seg => seg === '.' || seg === '..')) {
+        throw new Error('Windows device or named pipe paths are not allowed for local media');
+      }
+    }
+  }
+  const leaf = segments.at(-1);
+  if (leaf) {
+    const stem = leaf.split('.')[0]?.replace(/[: ]+$/, '') ?? '';
+    if (WINDOWS_RESERVED_STEM_RE.test(stem)) {
+      throw new Error('Windows reserved device paths are not allowed for local media');
+    }
+  }
+}
+
 /** Reject Windows device, pipe, mailslot, and reserved DOS paths before calling open().
  *
  * On Windows Node.js, `O_NONBLOCK` is unavailable so opening a named pipe or reserved device
@@ -55,35 +93,10 @@ export function assertSafeLocalMediaPath(
 ): void {
   if (platform !== 'win32') return;
   const trimmed = filePath.trim();
-  if (WINDOWS_DEVICE_PREFIX_RE.test(trimmed)) {
-    throw new Error('Windows device or named pipe paths are not allowed for local media');
-  }
-  if (WINDOWS_VERBATIM_PREFIX_RE.test(trimmed)) {
-    const uncMatch = WINDOWS_VERBATIM_UNC_RE.exec(trimmed);
-    if (uncMatch) {
-      const share = uncMatch[1]!.toLowerCase();
-      if (share === 'pipe' || share === 'mailslot') {
-        throw new Error('Windows device or named pipe paths are not allowed for local media');
-      }
-    } else if (!WINDOWS_VERBATIM_DRIVE_RE.test(trimmed)) {
-      throw new Error('Windows device or named pipe paths are not allowed for local media');
-    }
-  } else {
-    const uncMatch = WINDOWS_UNC_SHARE_RE.exec(trimmed);
-    if (uncMatch) {
-      const share = uncMatch[1]!.toLowerCase();
-      if (share === 'pipe' || share === 'mailslot') {
-        throw new Error('Windows device or named pipe paths are not allowed for local media');
-      }
-    }
-  }
-  const segments = trimmed.split(/[\\/]+/).filter(Boolean);
-  const leaf = segments.at(-1);
-  if (leaf) {
-    const stem = leaf.split('.')[0]?.replace(/[: ]+$/, '') ?? '';
-    if (WINDOWS_RESERVED_STEM_RE.test(stem)) {
-      throw new Error('Windows reserved device paths are not allowed for local media');
-    }
+  checkWindowsCandidatePath(trimmed);
+  const normalized = win32.normalize(trimmed);
+  if (normalized !== trimmed) {
+    checkWindowsCandidatePath(normalized);
   }
 }
 

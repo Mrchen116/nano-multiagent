@@ -401,7 +401,7 @@ export class LocalWorkers {
       this.warmPool.dispose();
       await Promise.allSettled([...this.commands.values()]);
       for (const id of [...this.dshSeats.keys()]) this.releaseDshSeat(id);
-      await Promise.all([...this.active.keys()].map((id) => this.close(id)));
+      await Promise.allSettled([...this.active.keys()].map((id) => this.close(id)));
       await Promise.allSettled([...this.deliveries.values(), ...this.changes.values()]);
       await (await this.domain).close();
     })();

@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   HostCredentialVault,
@@ -42,6 +42,12 @@ function readWindowsAllowSids(targetPath: string, isDirectory: boolean): { user:
   return { user: user!, grants };
 }
 
+function decodeUtf16LeWithBom(raw: Buffer): string {
+  expect(raw[0]).toBe(0xff);
+  expect(raw[1]).toBe(0xfe);
+  return raw.subarray(2).toString('utf16le');
+}
+
 describe('windows-acl private file and directory hardening', () => {
   it('is a no-op on non-Windows platforms', async () => {
     const execFile = vi.fn();
@@ -54,7 +60,7 @@ describe('windows-acl private file and directory hardening', () => {
     expect(execFileSyncMock).not.toHaveBeenCalled();
   });
 
-  it('invokes System32 whoami and icacls with user-only inheritance-stripped grants and refuses symlinks/wrong kinds', async () => {
+  it('invokes System32 whoami and atomic icacls /restore SDDL and refuses symlinks/wrong kinds', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nano-winacl-unit-'));
     const dir = join(root, 'dir');
     const file = join(root, 'secret.tmp');
@@ -66,19 +72,23 @@ describe('windows-acl private file and directory hardening', () => {
       await symlink(file, linkFile);
       await symlink(dir, linkDir, 'dir');
 
-      const calls: Array<{ file: string; args: readonly string[] }> = [];
+      const restores: Array<{ parent: string; sddlText: string }> = [];
       const fakeExec = vi.fn(async (exe: string, args: readonly string[]) => {
-        calls.push({ file: exe, args });
         if (exe.toLowerCase().endsWith('whoami.exe')) {
           return { stdout: '"HOST\\Alice","S-1-5-21-111-222-333-1001"\r\n', stderr: '' };
         }
+        expect(exe.toLowerCase()).toMatch(/system32[\\/]icacls\.exe$/);
+        expect(args[1]).toBe('/restore');
+        restores.push({ parent: args[0]!, sddlText: decodeUtf16LeWithBom(readFileSync(args[2]!)) });
         return { stdout: 'processed 1 files', stderr: '' };
       });
       const fakeExecSync = vi.fn((exe: string, args: readonly string[]) => {
-        calls.push({ file: exe, args });
         if (exe.toLowerCase().endsWith('whoami.exe')) {
           return '"HOST\\Alice","S-1-5-21-111-222-333-1001"\r\n';
         }
+        expect(exe.toLowerCase()).toMatch(/system32[\\/]icacls\.exe$/);
+        expect(args[1]).toBe('/restore');
+        restores.push({ parent: args[0]!, sddlText: decodeUtf16LeWithBom(readFileSync(args[2]!)) });
         return 'processed 1 files';
       });
       const env = { SystemRoot: 'C:\\Windows' };
@@ -88,12 +98,12 @@ describe('windows-acl private file and directory hardening', () => {
       protectWindowsPrivateDirectorySync(dir, { platform: 'win32', env, execFileSync: fakeExecSync });
       protectWindowsPrivateFileSync(file, { platform: 'win32', env, execFileSync: fakeExecSync });
 
-      const icaclsCalls = calls.filter(c => c.file.toLowerCase().endsWith('icacls.exe'));
-      expect(icaclsCalls).toHaveLength(4);
-      expect(icaclsCalls[0]!.args.slice(1)).toEqual(['/inheritance:r', '/grant:r', '*S-1-5-21-111-222-333-1001:(OI)(CI)(F)']);
-      expect(icaclsCalls[1]!.args.slice(1)).toEqual(['/inheritance:r', '/grant:r', '*S-1-5-21-111-222-333-1001:(F)']);
-      expect(icaclsCalls[2]!.args.slice(1)).toEqual(['/inheritance:r', '/grant:r', '*S-1-5-21-111-222-333-1001:(OI)(CI)(F)']);
-      expect(icaclsCalls[3]!.args.slice(1)).toEqual(['/inheritance:r', '/grant:r', '*S-1-5-21-111-222-333-1001:(F)']);
+      expect(restores).toEqual([
+        { parent: dirname(dir), sddlText: `${basename(dir)}\r\nD:P(A;OICI;FA;;;S-1-5-21-111-222-333-1001)\r\n` },
+        { parent: dirname(file), sddlText: `${basename(file)}\r\nD:P(A;;FA;;;S-1-5-21-111-222-333-1001)\r\n` },
+        { parent: dirname(dir), sddlText: `${basename(dir)}\r\nD:P(A;OICI;FA;;;S-1-5-21-111-222-333-1001)\r\n` },
+        { parent: dirname(file), sddlText: `${basename(file)}\r\nD:P(A;;FA;;;S-1-5-21-111-222-333-1001)\r\n` },
+      ]);
 
       await expect(protectWindowsPrivateFile(linkFile, { platform: 'win32', env, execFile: fakeExec })).rejects.toThrow(/linked private file/);
       await expect(protectWindowsPrivateDirectory(linkDir, { platform: 'win32', env, execFile: fakeExec })).rejects.toThrow(/linked private directory/);
@@ -106,7 +116,7 @@ describe('windows-acl private file and directory hardening', () => {
     }
   });
 
-  it('strips inherited Windows TEMP ACEs on directories, files (preserved across rename), and HostCredentialVault', async () => {
+  it('strips inherited and explicit non-owner ACEs (including Default DACL and Everyone) on live Windows NTFS', async () => {
     if (process.platform !== 'win32') return;
     const root = mkdtempSync(join(tmpdir(), 'nano-winacl-live-中文 '));
     let vault: HostCredentialVault | undefined;
@@ -122,7 +132,27 @@ describe('windows-acl private file and directory hardening', () => {
       const childAcl = readWindowsAllowSids(childFile, false);
       expect(childAcl.grants).toEqual([childAcl.user]);
 
-      // 2. File hardening strips inherited TEMP ACEs and survives same-volume atomic rename.
+      // 2. Non-inheritable parent directory -> new file gets explicit Default DACL ACEs -> stripped cleanly.
+      const nonInhParent = join(root, 'non-inh-parent');
+      await mkdir(nonInhParent);
+      execFileSync('icacls.exe', [nonInhParent, '/inheritance:r', '/grant:r', `*${dirAcl.user}:(F)`], { windowsHide: true });
+      const defaultDaclFile = join(nonInhParent, 'from-default-dacl.tmp');
+      await writeFile(defaultDaclFile, '');
+      await protectWindowsPrivateFile(defaultDaclFile);
+      const strippedDefaultAcl = readWindowsAllowSids(defaultDaclFile, false);
+      expect(strippedDefaultAcl.grants).toEqual([strippedDefaultAcl.user]);
+
+      // 3. Pre-existing directory with explicit Everyone:(OI)(CI)(R) and existing child -> stripped atomically.
+      const existingDir = join(root, 'pre-existing-vault');
+      await mkdir(existingDir);
+      const existingSecret = join(existingDir, 'vault.key');
+      await writeFile(existingSecret, 'secret');
+      execFileSync('icacls.exe', [existingDir, '/grant', '*S-1-1-0:(OI)(CI)(R)'], { windowsHide: true });
+      protectWindowsPrivateDirectorySync(existingDir);
+      expect(readWindowsAllowSids(existingDir, true).grants).toEqual([dirAcl.user]);
+      expect(readWindowsAllowSids(existingSecret, false).grants).toEqual([dirAcl.user]);
+
+      // 4. File hardening strips inherited TEMP ACEs and survives same-volume atomic rename.
       const tmpFile = join(root, 'atomic.tmp');
       const finalFile = join(root, 'final.yaml');
       await writeFile(tmpFile, '');
@@ -132,7 +162,7 @@ describe('windows-acl private file and directory hardening', () => {
       const fileAcl = readWindowsAllowSids(finalFile, false);
       expect(fileAcl.grants).toEqual([fileAcl.user]);
 
-      // 3. Sync file hardening + rename.
+      // 5. Sync file hardening + rename.
       const tmpSync = join(root, 'sync.tmp');
       const finalSync = join(root, 'sync.key');
       writeFileSync(tmpSync, '');
@@ -142,7 +172,7 @@ describe('windows-acl private file and directory hardening', () => {
       const syncAcl = readWindowsAllowSids(finalSync, false);
       expect(syncAcl.grants).toEqual([syncAcl.user]);
 
-      // 4. HostCredentialVault hardens credentials dir and vault.key under TEMP.
+      // 6. HostCredentialVault hardens credentials dir and vault.key under TEMP.
       const nodeStateDir = join(root, 'node-state');
       vault = new HostCredentialVault({ nodeStateDir });
       const vaultDirAcl = readWindowsAllowSids(vault.credentialsDir, true);
