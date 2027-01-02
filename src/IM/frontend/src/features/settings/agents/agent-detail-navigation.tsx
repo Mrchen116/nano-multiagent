@@ -332,6 +332,13 @@ export function AgentSettingsSidebarNav({
     return () => scroller.removeEventListener("scroll", update);
   }, [activeSection]);
 
+  useEffect(() => {
+    const activeButton = nav.current?.querySelector<HTMLElement>(
+      activeSection === "channels" ? '[aria-current="page"]' : '[aria-current="location"]',
+    );
+    activeButton?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }, [activeSection]);
+
   function selectGroup(id: string) {
     setActiveGroup(id);
     if (activeSection === "config") {

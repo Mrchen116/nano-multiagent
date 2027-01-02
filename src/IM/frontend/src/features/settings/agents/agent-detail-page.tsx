@@ -1244,7 +1244,10 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     // Navigation has already resolved any edits. Never carry normalized form values to another page,
     // but preserve optimistic capability toggle state while an async capability change is settling.
     if (baseConfig.current && !localCapBusy) setDraft(baseConfig.current);
-    if(!jumpTarget.current)return;
+    if (!jumpTarget.current) {
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      return;
+    }
     const wanted = jumpTarget.current;
     jumpTarget.current=undefined;
     if (wanted === "delete") {
@@ -2313,7 +2316,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
           {t("agents.settings.retry")}
         </button>
       </div>}
-      <div ref={bodyRef} key={activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : (editing || inSettings) ? "im-settings-config" : ""}`}>
+      <div ref={bodyRef} key={inSettings ? "settings" : activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : (editing || inSettings) ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
           <AgentWorkPanel agentId={agentId} agentName={draft.display_name} agentStatus={detailDisplayStatus} canManage />
         ) : activeSection === "skills" ? (
