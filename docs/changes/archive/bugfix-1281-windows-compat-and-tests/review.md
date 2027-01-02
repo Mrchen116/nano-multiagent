@@ -14,6 +14,13 @@
 | Batch 1 四个 Windows 生产修复是否保住全部原始不变量（`pwsh` 审批与非自动放行、`WindowsJobRunner` 零竞态且保留 exit 0 release、`external.ts` 拦截 Windows 设备/管道且不误伤正常路径、`stop_receipts` 路径键规范化） | `change-code-review`，独立子代理 `2b0c95d6-e6f2-4c20-8b90-b83f7e399a6d`，full + 2 轮 closure/patch 复审 | pass | 审查全量 diff `8f013da75..429fec977`，核对 `sensitiveTools` 全调用方（`managementNeedsApproval`/`pa-create-agent`/`personal-agent-creation`）、`NanoApproval`、`WindowsJobRunner.cs` 嵌套 `hStartupJob`+`hJob` 全分支、`stop_receipts.rs` 复用 `strip_windows_verbatim_prefix`；独立针对活体 Windows 命名管道验证 `external.ts` 白名单修复覆盖全部绕过向量且零误报；核验 15x `WindowsJobRunner` 压测（0 失败）、`cargo test stop_receipts`（2/2, 0 warning）、11 组定向 Vitest（127/127）。限制：未在本地运行 Linux/macOS 宿主，跨平台行为通过平台守卫静态核对 |
 | Batch 3 Windows 测试与 Python 工具链修复是否未削弱原有回归保护且符合 CI 静态检查 | `change-code-review`，独立子代理 `2b0c95d6-e6f2-4c20-8b90-b83f7e399a6d`，full | pass | 核对 `deepseek-official`、`pythonBin`（4 份 TS 测试）、`cli-dreaming` `.cmd` shim、`device-pairing` `uname()`、`computer-desktop` `{ platform: 'darwin' }`、`windows-security-guards-and-paths` `NANO_EVAL_PIPE_TOKEN`、9 份 POSIX `pytest.importorskip`、junction `.resolve()`、`shutil.which("pnpm")`、`encoding="utf-8"`、回环 `trust_env=False` 与 `test_ci_change_scope_contract` 缓存；验证 `PYTHONUTF8=0` 下 140 passed / 9 skipped、`critical-im-client.mjs` exit 0，并独立运行 `ruff check` 与 `ruff format --check`（16 个 `.py` 文件全部通过） |
 
+### 关键场景复核
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | 仅在服务端 `apps/im-server/src/personal-agent-management.ts` 的 `sensitiveTools` 补齐 Windows 壳工具名 `'pwsh'`，未改动助手设置 HTTP 协议、字段或前端交互；核对 `src/IM/frontend/src/` 无服务端 `sensitiveTools` 副本，现有 Web 助手设置与审批卡片流程完整保留 |
+| settings/iOS | retained | src/IM/ios/Tests/AgentContractsTests.swift | 仅在服务端 `sensitiveTools` 补齐 `'pwsh'`，未改动 `AgentProfile` / `tool_allowlist` / PA 审批卡片的客户端契约；核对 `src/IM/ios/NanoIM/` 不维护服务端敏感工具白名单，现有 iOS 助手设置与审批卡片渲染完整保留 |
+
 ## Findings 与关闭
 
 - **F1（Blocking / High，CONFIRMED）**：`packages/personal-assistant/src/external.ts:31-57` — 首轮独立审查在活体 Windows 命名管道上复现了 UNC 管道路径（`\\localhost\pipe\<name>` 等）和混合斜杠前缀（`\/./pipe/<name>`、`/\\?\\pipe\\<name>`）绕过 `assertSafeLocalOutboundPath()`。
