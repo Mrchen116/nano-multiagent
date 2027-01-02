@@ -66,11 +66,15 @@ export class ProductSignalStore {
 
   /** Reconcile a live `pa.product_signals.read` response into local SQLite state. */
   applyReadResult(agentId: string, result: ProductSignalsReadResult, nowMs: number): void {
+    if (!result || typeof result !== 'object') return;
+    const resolvedKeys = Array.isArray(result.resolved_object_keys) ? result.resolved_object_keys : [];
+    const revokedKeys = Array.isArray(result.revoked_object_keys) ? result.revoked_object_keys : [];
+    const signals = Array.isArray(result.signals) ? result.signals : [];
     const nextEligibleMs = parseIsoMs(result.next_eligible_at);
     writeTransaction(this.db, () => {
       const del = this.db.prepare('DELETE FROM pa_product_signals WHERE agent_id=? AND object_key=?');
-      for (const key of result.resolved_object_keys) del.run(agentId, key);
-      for (const key of result.revoked_object_keys) del.run(agentId, key);
+      for (const key of resolvedKeys) del.run(agentId, key);
+      for (const key of revokedKeys) del.run(agentId, key);
 
       const getExisting = this.db.prepare(
         'SELECT last_seen_version, delivered_version, woken_episode_id FROM pa_product_signals WHERE agent_id=? AND object_key=?',
@@ -83,7 +87,7 @@ export class ProductSignalStore {
            payload_json=excluded.payload_json,
            updated_at=excluded.updated_at`,
       );
-      for (const signal of result.signals) {
+      for (const signal of signals) {
         const existing = getExisting.get(agentId, signal.object_key) as
           | { last_seen_version: number; delivered_version: number; woken_episode_id: string | null }
           | undefined;
