@@ -730,9 +730,13 @@ impl TauriUiCoordinator {
         };
         let app_clone = app.clone();
         let taskbar_attention = self.taskbar_attention.clone();
-        let tray_icon = self.tray_icon.lock().unwrap().clone();
+        let fallback_tray_icon = self.tray_icon.lock().unwrap().clone();
         let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
+            let tray_icon = app_clone
+                .try_state::<Arc<TauriUiCoordinator>>()
+                .and_then(|c| c.inner().tray_icon.lock().unwrap().clone())
+                .or(fallback_tray_icon);
             Self::apply_taskbar_attention_on_main_thread(
                 &app_clone,
                 &taskbar_attention,
@@ -879,11 +883,20 @@ impl DesktopUiBridge for TauriUiCoordinator {
             return;
         };
         let app_clone = app.clone();
-        let status_item = self.status_item.lock().unwrap().clone();
-        let tray_icon = self.tray_icon.lock().unwrap().clone();
+        let fallback_status_item = self.status_item.lock().unwrap().clone();
+        let fallback_tray_icon = self.tray_icon.lock().unwrap().clone();
         let taskbar_attention = self.taskbar_attention.clone();
         let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
+            let live_coord = app_clone.try_state::<Arc<TauriUiCoordinator>>();
+            let status_item = live_coord
+                .as_ref()
+                .and_then(|c| c.inner().status_item.lock().unwrap().clone())
+                .or(fallback_status_item);
+            let tray_icon = live_coord
+                .as_ref()
+                .and_then(|c| c.inner().tray_icon.lock().unwrap().clone())
+                .or(fallback_tray_icon);
             #[cfg(not(target_os = "windows"))]
             if let Some(win) = app_clone.get_window(MAIN_WINDOW_LABEL) {
                 crate::taskbar_badge::apply_macos_dock_badge(&win, total_unread);
@@ -915,11 +928,20 @@ impl DesktopUiBridge for TauriUiCoordinator {
             return;
         };
         let app_clone = app.clone();
-        let status_item = self.status_item.lock().unwrap().clone();
-        let tray_icon = self.tray_icon.lock().unwrap().clone();
+        let fallback_status_item = self.status_item.lock().unwrap().clone();
+        let fallback_tray_icon = self.tray_icon.lock().unwrap().clone();
         let taskbar_attention = self.taskbar_attention.clone();
         let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
+            let live_coord = app_clone.try_state::<Arc<TauriUiCoordinator>>();
+            let status_item = live_coord
+                .as_ref()
+                .and_then(|c| c.inner().status_item.lock().unwrap().clone())
+                .or(fallback_status_item);
+            let tray_icon = live_coord
+                .as_ref()
+                .and_then(|c| c.inner().tray_icon.lock().unwrap().clone())
+                .or(fallback_tray_icon);
             #[cfg(not(target_os = "windows"))]
             if let Some(win) = app_clone.get_window(MAIN_WINDOW_LABEL) {
                 crate::taskbar_badge::apply_macos_dock_badge(&win, 0);

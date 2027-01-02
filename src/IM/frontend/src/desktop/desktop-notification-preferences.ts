@@ -46,16 +46,21 @@ function readBootMode(): DesktopNotificationPopupMode | null {
 }
 
 function writeModeCache(next: DesktopNotificationPopupMode): DesktopNotificationPopupMode {
-  stateVersion += 1;
+  const changed = cachedMode !== next;
   cachedMode = next;
+  if (changed) {
+    stateVersion += 1;
+  }
   if (typeof window !== "undefined") {
     (window as NotificationPrefsWindow).__CREWDEN_NOTIFICATION_PREFS__ = {
       popup_mode: next,
       popups_paused: next === "none",
     };
   }
-  for (const listener of listeners) {
-    listener(next);
+  if (changed) {
+    for (const listener of listeners) {
+      listener(next);
+    }
   }
   return next;
 }
@@ -120,9 +125,14 @@ export function setDesktopNotificationPopupMode(
 ): Promise<DesktopNotificationPopupMode> {
   const run = mutationChain.then(async () => {
     pendingMutations += 1;
+    const versionBefore = stateVersion;
     try {
       const reply = await updateDesktopNotificationPreferences({ popup_mode: popupMode });
-      return writeModeCache(reply.popup_mode);
+      // Only commit the HTTP response when no newer native tray event superseded it.
+      if (stateVersion === versionBefore) {
+        return writeModeCache(reply.popup_mode);
+      }
+      return getDesktopNotificationPopupMode();
     } finally {
       pendingMutations = Math.max(0, pendingMutations - 1);
     }

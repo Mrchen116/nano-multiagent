@@ -138,4 +138,45 @@ describe("DesktopNotificationPreferencesCard", () => {
       expect(screen.queryByTestId("desktop-notification-error")).toBeNull();
     });
   });
+
+  it("ignores stale PUT responses superseded by a concurrent tray toggle event", async () => {
+    setDesktopBoot({ notificationPopupMode: "all" });
+    let resolvePut!: (value: { popup_mode: "important"; popups_paused: false }) => void;
+    updatePrefsMock.mockImplementationOnce(
+      () =>
+        new Promise<{ popup_mode: "important"; popups_paused: false }>(resolve => {
+          resolvePut = resolve;
+        }),
+    );
+
+    render(<DesktopNotificationPreferencesCard />);
+    const importantRadio = screen.getByTestId("desktop-notification-option-important").querySelector("input")!;
+    const noneRadio = screen.getByTestId("desktop-notification-option-none").querySelector("input")!;
+
+    fireEvent.click(importantRadio);
+    await waitFor(() => {
+      expect(updatePrefsMock).toHaveBeenCalledWith({ popup_mode: "important" });
+    });
+
+    // While PUT("important") is still in flight, user pauses desktop popups from the system tray.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(desktopWindowEvents.notifications, {
+          detail: { popup_mode: "none", popups_paused: true },
+        }),
+      );
+    });
+    expect(noneRadio.checked).toBe(true);
+    expect(getDesktopNotificationPopupMode()).toBe("none");
+
+    // Stale PUT response settles afterwards and must not roll back the newer tray state.
+    await act(async () => {
+      resolvePut({ popup_mode: "important", popups_paused: false });
+      await Promise.resolve();
+    });
+
+    expect(noneRadio.checked).toBe(true);
+    expect(importantRadio.checked).toBe(false);
+    expect(getDesktopNotificationPopupMode()).toBe("none");
+  });
 });

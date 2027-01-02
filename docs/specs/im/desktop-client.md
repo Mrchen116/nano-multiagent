@@ -1,6 +1,6 @@
 # IM - Desktop Client Specification
 
-> 对齐: feat-1270
+> 对齐: feat-1279
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
