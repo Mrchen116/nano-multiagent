@@ -115,3 +115,23 @@ it('does not turn a client command or a protected draft into a delegated request
  }
  expect(f.db.prepare('SELECT count(*) n FROM pa_delegated_operations').get()).toEqual({n:0});
 });
+
+it('describes only the requested domain or operation within the current owner and tool scope',async()=>{
+ const f=catalog();
+ const describe=(operation?:string)=>f.call({action:'describe',operation});
+ const all=await describe();
+ const chat=await describe('chat');
+ expect(chat.operations).toEqual(Object.fromEntries(Object.entries(all.operations).filter(([k])=>k.startsWith('chat.'))));
+ expect(chat.queries).toEqual(all.queries.filter((k:string)=>k.startsWith('chat.')));
+ expect(await describe('chat.people')).toEqual({operations:{'chat.people':all.operations['chat.people']},queries:['chat.people']});
+ expect(await describe('chat.rename')).toEqual({operations:{'chat.rename':all.operations['chat.rename']},queries:[]});
+ for(const partial of ['cha','chat.create','chat.','__proto__'])await expect(describe(partial)).rejects.toThrow('unavailable_operation');
+ expect((await describe('team')).queries).toContain('team.members');
+ f.db.exec(`UPDATE users SET is_company_admin=0 WHERE id='u1';
+   UPDATE agent_profiles SET tool_allowlist_json='["crewden","agent_creation"]' WHERE agent_id='a'`);
+ for(const hidden of ['team','node','task'])await expect(describe(hidden)).rejects.toThrow('unavailable_operation');
+ expect(Object.keys((await describe('agent')).operations)).toEqual(['agent.create']);
+ expect((await describe('account')).operations).not.toHaveProperty(['account.update_policies']);
+ await expect(f.call({action:'query',operation:'chat'})).rejects.toThrow('unknown_query');
+ expect(f.db.prepare('SELECT count(*) n FROM pa_delegated_operations').get()).toEqual({n:0});
+});

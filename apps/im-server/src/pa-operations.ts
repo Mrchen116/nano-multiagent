@@ -157,8 +157,15 @@ export class PaOperations {
       if(tools.includes('agent_creation')){
         operations['agent.create']=createAgentGuide;
       }
-      if(operation&&!Object.hasOwn(operations,operation))fail(422,'unavailable_operation');
-      return {operations:operation?{[operation]:operations[operation]}:operations,queries:[...Object.keys(taskQueries),'account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"].filter(key=>Object.hasOwn(operations,key))};
+      // Scope discovery only after applying role and tool visibility. Never leak other queries.
+      if(operation){
+        for(const name of Object.keys(operations)){
+          if(name!==operation && name.split('.')[0]!==operation)delete operations[name];
+        }
+        if(!Object.keys(operations).length)fail(422,'unavailable_operation');
+      }
+      const queries=[...Object.keys(taskQueries),'account.usage_consent','solo.hosting','solo.devices','pa.incidents','pa.blocks',...settingQueries,...accountQueries,...connectionQueries,...(owner.is_company_admin?adminQueries:[]),...chatQueries,"pa.profile","work.active_turns","work.history"];
+      return {operations,queries:queries.filter(key=>Object.hasOwn(operations,key))};
     }
     if(input.action==='query'){
       if(Object.hasOwn(taskQueries,operation)){

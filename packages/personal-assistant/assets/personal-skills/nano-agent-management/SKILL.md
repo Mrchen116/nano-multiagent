@@ -1,6 +1,6 @@
 ---
 name: nano-agent-management
-description: "仅主 PA：在任一轮次按需自主查看主人名下其他独立 Agent 的运行电脑、与界面一致的在线/离线/运行异常、启停状态、工作目录（workspace）、配置、职责约定（ROLE.md），或按主人明确要求修改配置、启用/停用或重连独立 Agent 主引擎时使用。管理电脑本身使用 node_management / nano-node-management；新建 Agent 使用 agent_creation / nano-agent-creation；删除、跨电脑迁移、修改 workspace_root 或修改 PA 自身配置不通过此工具执行。"
+description: "仅主 PA。查看其他自有助手的配置、工作目录、职责与运行状态，或修改设置、启停、重连。"
 ---
 
 # 查看与修改主人名下已有独立 Agent

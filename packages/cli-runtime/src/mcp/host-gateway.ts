@@ -1,4 +1,4 @@
-import { crewdenTool } from '@nano/product-contracts/capabilities';
+import { crewdenTool, paToolDescriptions } from '@nano/product-contracts/capabilities';
 import { readWorkerTool } from '../worker-read-tool.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
@@ -471,7 +471,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   crewdenTool,
   {
     name: 'agent_creation',
-    description: 'Main PA only. Check options and status independently in any turn. A missing chat link does not imply creation failed. Load nano-agent-creation before creating on explicit owner request. Create with node_id, source_message_id, new request_key and configuration from the available options. For unknown results check status with the same request_key.',
+    description: paToolDescriptions.agent_creation,
     inputSchema: {
       type: 'object',
       properties: {
@@ -491,7 +491,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'agent_management',
-    description: 'Main PA only. Load nano-agent-management first. Use list/get/get_role independently in any turn. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never set force_unverified. After verification_uncertain and a new explicit owner request, use crewden agent.reconnect for approval. Never bypass verification_failed.',
+    description: paToolDescriptions.agent_management,
     inputSchema: {
       type: 'object',
       properties: {
@@ -518,7 +518,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'node_management',
-    description: 'Main PA only. Load nano-node-management first. Use list/get independently in any turn. Writes require explicit owner authorization + source_message_id. Use describe in crewden if enabled for other operations. Never request secrets. Report errors/degraded failure_category only in owner-only chats.',
+    description: paToolDescriptions.node_management,
     inputSchema: {
       type: 'object',
       properties: {

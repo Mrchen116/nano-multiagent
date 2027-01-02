@@ -1,6 +1,6 @@
 ---
 name: nano-agent-creation
-description: "仅主 PA 在任一轮次自主查询创建选项和原请求状态，或按主人明确要求创建长期独立 Agent。普通需求讨论不触发创建；临时执行子 Agent、修改或删除已有 Agent 不属于此能力。"
+description: "仅主 PA。查创建选项、创建长期助手、核对创建结果。临时派工用委派工具。"
 ---
 
 # 在聊天中创建独立 Agent
