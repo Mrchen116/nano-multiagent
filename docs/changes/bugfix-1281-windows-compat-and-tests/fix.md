@@ -30,7 +30,7 @@
    - Windows 上不同大小写、分隔符或 `\\?\` 路径前缀会导致 `forget()` / `confirmed()` 失配。
 5. **P2 Windows 测试与工具链确定性失败**：
    - `packages/dsh-integration/tests/deepseek-official.test.ts:83` 无平台判断直接断言 `stat().mode & 0o777 === 0o600`（Windows 固定返回 `0o666` / `438`）。
-   - 6 个 TS 测试硬编码调用 `python3`（在 Windows 命中 Microsoft Store stub 退出码 `9009`）：`packages/personal-assistant/tests/global-work-recovery.test.ts:303`、`packages/personal-assistant/tests/inbox.test.ts:377`、`apps/node/tests/logical-clock.test.ts:136`、`packages/cli-runtime/tests/computer-cua-probe-and-repair.test.ts:102`、`packages/cli-runtime/tests/computer-desktop-upgrade-and-windows.test.ts:215`、`packages/dsh-integration/tests/evaluation-worker-wire.test.ts:31,66`。
+   - 4 个 TS 测试硬编码调用 `python3`（在 Windows 命中 Microsoft Store stub 退出码 `9009`）：`packages/personal-assistant/tests/global-work-recovery.test.ts:303`、`packages/personal-assistant/tests/inbox.test.ts:377`、`apps/node/tests/logical-clock.test.ts:136`、`packages/dsh-integration/tests/evaluation-worker-wire.test.ts:31,66`。
    - `packages/cli-runtime/tests/cli-dreaming-schedule-and-retry.test.ts` 将带 `#!/usr/bin/env node` 的 `.mjs` 文件直接传给 `spawn`（Windows 无法直接执行，2/2 失败）。
    - `apps/node/tests/device-pairing.test.ts:352` 在 Windows 运行 `assets/install.sh`（报错 `Use macOS, Linux, or WSL on Windows.`）；`packages/cli-runtime/tests/computer-desktop.test.ts` 4 个 macOS 用例未传/守卫平台导致在 Windows 失败。
    - `packages/dsh-integration/tests/windows-security-guards-and-paths.test.ts:221` 调用 `applyHaloRuntime` 触发 `listenForEvaluationControl` 异步未捕获拒绝（`Missing evaluation pipe credential`），令 Vitest 报 Unhandled Rejection 退出非零。

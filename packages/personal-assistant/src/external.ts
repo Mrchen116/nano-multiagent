@@ -28,8 +28,12 @@ import {
 import { controlText } from './attention.js';
 import { NodeStore } from './store.js';
 
-const WINDOWS_DEVICE_NAMESPACE_RE = /^(?:\\\\|\/\/)\.(?:\\|\/)/;
-const WINDOWS_NT_PIPE_OR_GLOBAL_RE = /^(?:\\\\|\/\/)\?(?:\\|\/)(?:pipe|globalroot)(?:\\|\/|$)/i;
+const WINDOWS_DEVICE_NAMESPACE_RE = /^[\\/]{2}\.[\\/]/;
+const WINDOWS_NT_PREFIX_RE = /^[\\/]{2}\?[\\/]/;
+const WINDOWS_VERBATIM_DRIVE_RE = /^\\\\\?\\[A-Za-z]:\\.+/;
+const WINDOWS_VERBATIM_UNC_RE = /^\\\\\?\\UNC\\[^\\/]+\\([^\\/]+)\\.+/i;
+const WINDOWS_UNC_SHARE_RE = /^[\\/]{2}[^\\/]+[\\/]([^\\/]+)(?:[\\/]|$)/;
+const WINDOWS_BLOCKED_SHARES_RE = /^(?:pipe|mailslot)$/i;
 const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /** Reject Windows device/named-pipe paths before `open()` where `O_NONBLOCK` is unavailable.
@@ -38,14 +42,29 @@ const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
  *   filePath: Absolute local path supplied for outbound external media/file staging.
  *   platform: Platform override for deterministic cross-platform tests.
  * Returns:
- *   The validated path when it does not target a Windows device or named pipe.
+ *   The validated path when it does not target a Windows device, mailslot, or named pipe.
  */
 export function assertSafeLocalOutboundPath(filePath: string, platform: NodeJS.Platform = process.platform): string {
   if (platform !== 'win32') return filePath;
-  if (WINDOWS_DEVICE_NAMESPACE_RE.test(filePath) || WINDOWS_NT_PIPE_OR_GLOBAL_RE.test(filePath)) {
+  if (WINDOWS_DEVICE_NAMESPACE_RE.test(filePath)) {
     throw new Error('Use a regular local file path, not a Windows device or named pipe');
   }
-  const withoutVerbatim = filePath.replace(/^(?:\\\\|\/\/)\?(?:\\|\/)(?:UNC(?:\\|\/))?/i, '');
+  if (WINDOWS_NT_PREFIX_RE.test(filePath)) {
+    const uncMatch = WINDOWS_VERBATIM_UNC_RE.exec(filePath);
+    if (uncMatch) {
+      if (WINDOWS_BLOCKED_SHARES_RE.test(uncMatch[1]!)) {
+        throw new Error('Use a regular local file path, not a Windows device or named pipe');
+      }
+    } else if (!WINDOWS_VERBATIM_DRIVE_RE.test(filePath)) {
+      throw new Error('Use a regular local file path, not a Windows device or named pipe');
+    }
+  } else {
+    const uncShare = WINDOWS_UNC_SHARE_RE.exec(filePath)?.[1];
+    if (uncShare && WINDOWS_BLOCKED_SHARES_RE.test(uncShare)) {
+      throw new Error('Use a regular local file path, not a Windows device or named pipe');
+    }
+  }
+  const withoutVerbatim = filePath.replace(/^\\\\\?\\(?:UNC\\)?/i, '');
   const normalized = withoutVerbatim.replace(/\\/g, '/');
   const leaf = normalized.split('/').filter(Boolean).at(-1) ?? '';
   const withoutStream = leaf.split(':')[0] ?? '';

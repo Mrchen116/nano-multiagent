@@ -1,4 +1,4 @@
-use super::{LocalAdminCommand, LocalAdminResult};
+use super::{strip_windows_verbatim_prefix, LocalAdminCommand, LocalAdminResult};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -10,16 +10,7 @@ static STOPPED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::defau
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn normalize_windows_key(raw: &str) -> PathBuf {
-    let stripped = if let Some(unc) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-    {
-        format!(r"\\{unc}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        raw.to_string()
-    };
+    let stripped = strip_windows_verbatim_prefix(raw);
     PathBuf::from(stripped.replace('/', r"\").to_lowercase())
 }
 
@@ -99,6 +90,10 @@ mod tests {
         );
         assert_eq!(
             normalize_windows_key(r"\\?\UNC\Server\Share\config.yaml"),
+            normalize_windows_key(r"\\server\share\config.yaml")
+        );
+        assert_eq!(
+            normalize_windows_key(r"\\?\Unc\Server\Share\config.yaml"),
             normalize_windows_key(r"\\server\share\config.yaml")
         );
     }
