@@ -19,6 +19,7 @@ const fields = {
   initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
   work_mode:'Only global is available for new agents. If the owner explicitly requests single_thread, explain it is unavailable and do not create a substitute.',
   main_runtime:'Main execution engine: Use defaults.main_runtime for this computer. If null, do not create. Configure an API model or a ready local engine first. External CLI and acp:<slug> require ready_for_main.',
+  runtime_mode:'Optional engine-native permission mode ID from capabilities.main_runtimes[].available_modes, or null to inherit the computer engine default. Specifying a non-empty runtime_mode requires owner confirmation via crewden agent.create.',
   default_model:'For dsh use defaults.default_model or a name from capabilities.models. External engines accept a model ID or null to follow the engine default.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
   execution_mode:'Native (native, default) works directly with engine-native assistance. Super (super) enables Crewden background Workers.',
@@ -60,7 +61,7 @@ export class PersonalAgentCreation {
       })), roleFeatures);
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
       const defaultScope = isSoloPersonalOnly(ctx) ? 'owner_only' : 'team';
-      const defaults={main_runtime:runtime ?? null,work_mode:'global',collaboration_scope:defaultScope,default_model:choice?.default_model ?? null,
+      const defaults={main_runtime:runtime ?? null,runtime_mode:null,work_mode:'global',collaboration_scope:defaultScope,default_model:choice?.default_model ?? null,
         model_fallbacks:[],reasoning_effort:null,execution_mode:'native',worker_policy:null,workspace_root:null,features,
         skills_selection_mode:'explicit_denylist' as const,
         skills:[] as string[],
@@ -97,6 +98,9 @@ export class PersonalAgentCreation {
       } else {
         requireCreationMode(configuration.work_mode);
         if(!this.approvedPlan){
+          if(configuration.runtime_mode != null){
+            fail(409,{code:'owner_card_required',message:'Use crewden agent.create with runtime_mode for owner approval.'});
+          }
           const extraTools=(configuration.tool_allowlist??[]).filter((t:string)=>sensitiveTools.has(t)||t.startsWith('mcp__'));
           const extraFeatures=['computer_use','plugin_management'].filter(k=>(configuration.features as Row|undefined)?.[k]);
           if(extraTools.length||extraFeatures.length){

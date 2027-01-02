@@ -59,7 +59,7 @@ import {
   type TaskCardRef,
 } from '@nano/product-contracts';
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
-import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
+import { MessageRecords, isHiddenOwnerOnlySystemNotice, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
 import { contactDetail, contactPage, mentionContactNames, peoplePage, personProfile } from './contacts.js';
 import { resolveMessagePreviews, sanitizeMessagePreviewLinks } from './message-previews.js';
@@ -252,8 +252,10 @@ export class Messaging {
   private publishEvent(frame:MessageEventFrame,publish:boolean):void {
     if(!publish)return;
     this.publishCommitted(frame);
-    // The PA source-event trigger does not observe streaming text.
+    // The PA source-event trigger does not observe streaming text or owner-only permission notices.
     if(frame.event_type==='message.delta')return;
+    const notice = (frame.data?.system_notice ?? null) as { kind?: unknown } | null;
+    if (notice?.kind === 'agent_permission_mode_changed') return;
     this.wakePersonalEvent(frame.event_id);
   }
   /** Wake active PA bindings with newly persisted observation events for a committed event ID. */
@@ -270,7 +272,12 @@ export class Messaging {
    */
   publishCommitted(frame:MessageEventFrame):void {
     this.ctx.usageFacts?.message(frame);
-    this.ctx.gateway.broadcast('conversation-readers',frame);
+    const notice = (frame.data?.system_notice ?? null) as { kind?: unknown; owner_user_id?: unknown } | null;
+    if (notice?.kind === 'agent_permission_mode_changed' && typeof notice.owner_user_id === 'string' && notice.owner_user_id) {
+      this.ctx.gateway.broadcast([notice.owner_user_id], frame);
+    } else {
+      this.ctx.gateway.broadcast('conversation-readers',frame);
+    }
     if (frame.message_id) {
       const unhidden = this.records.takeDeferredUnhidden(frame.message_id);
       if (unhidden) this.publishUnhidden(unhidden.conversationId, unhidden.userIds);
@@ -2663,7 +2670,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const {conversation_id, message_id}=params(req);
     const principal = s.principal(req);
     s.access(principal,conversation_id,query(req, chatHttp.getMessageDetail.route).agent_id);
-    const res = {message:s.records.senderView(s.records.conversationMessage(conversation_id,message_id),principal.id),execution_cleanup_revision:executionCleanupRevision(ctx,conversation_id)};
+    const rawMsg = s.records.conversationMessage(conversation_id,message_id);
+    const viewerId = principal.kind === 'gateway' ? s.agentUser(query(req, chatHttp.getMessageDetail.route).agent_id).id : principal.id;
+    if (isHiddenOwnerOnlySystemNotice(rawMsg, viewerId)) fail(404, 'message not found');
+    const res = {message:s.records.senderView(rawMsg,viewerId),execution_cleanup_revision:executionCleanupRevision(ctx,conversation_id)};
     return principal.kind === 'gateway' ? res : attachHumanAvatars(db, res);
   } });
   app.route({ ...chatRelayHttp.thread.route, handler: (req) => {
@@ -2694,8 +2704,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (limit !== undefined) rows.reverse();
     const follow = one(db, 'SELECT following FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', id, root, reader);
     // Preserve the memory profile of legacy unbounded reads.
+    const rootMsg = s.message(root);
+    if (isHiddenOwnerOnlySystemNotice(rootMsg, reader)) fail(404, 'message not found');
     const replies = limit === undefined
-      ? rows.map(row => s.records.senderView(s.message(row.id),reader))
+      ? rows.map(row => s.message(row.id)).filter(m => !isHiddenOwnerOnlySystemNotice(m, reader)).map(m => s.records.senderView(m, reader))
       : s.records.historyPage(id,rows.map(row => row.id),false,reader);
     const threadUnreadAnchor = !q.before && !q.from_cursor && p.kind !== 'gateway'
       ? resolveThreadUnreadAnchor(db, id, root, reader)
@@ -2706,7 +2718,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       ...(resolvedTitle.title ? { title: resolvedTitle.title } : {}),
       title_source: resolvedTitle.title_source,
       ...(threadUnreadAnchor ?? {}),
-      root:s.records.senderView(s.message(root),reader), following:follow?.following===1,
+      root:s.records.senderView(rootMsg,reader), following:follow?.following===1,
       items:replies.map(message => ({type:'message',message})),
     };
     return chatRelayHttp.thread.response.parse(p.kind === 'gateway' ? res : attachHumanAvatars(db,res));
@@ -2757,6 +2769,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!chatHttp.messageContext.query.shape.direction.safeParse(direction).success) fail(400, "invalid direction");
     const anchor = one(db, "SELECT id,rowid FROM messages WHERE conversation_id=? AND id=? AND thread_root_id IS NULL", id, messageId);
     if (!anchor) fail(404, "message not found");
+    if (isHiddenOwnerOnlySystemNotice(s.records.conversationMessage(id, messageId), viewer.id)) {
+      fail(404, "message not found");
+    }
 
     const radius = 25;
     const beforeLimit = direction === "before" ? radius * 2 : radius;

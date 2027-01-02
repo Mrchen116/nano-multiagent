@@ -31,7 +31,7 @@ export interface ConfigurationConflictDiagnostic {
   candidate_fingerprint: string;
   differing_fields: string[];
 }
-interface Receipt { switch?: RuntimeSwitch; transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+interface Receipt { switch?: RuntimeSwitch; transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; mode_apply_timing?: 'immediate' | 'next_turn'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
   resolve(candidate: CanonicalAgentConfiguration, creating: boolean, intent?: Intent): Promise<CanonicalAgentConfiguration>;
@@ -39,7 +39,7 @@ interface Options {
   persist(candidate: CanonicalAgentConfiguration): Promise<void>;
   prepare?(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition, priorSwitch?: RuntimeSwitch, persisted?: boolean): Promise<ConfigurationPreparation>;
   release?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
-  apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition, runtimeSwitch?: RuntimeSwitch): Promise<void>;
+  apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition, runtimeSwitch?: RuntimeSwitch): Promise<void | { mode_apply_timing?: 'immediate' | 'next_turn' }>;
   onConflict?(diagnostic: ConfigurationConflictDiagnostic): void;
   /** Optional grace period (ms) once `apply()` starts waiting for idle before returning `status: 'pending'` while continuing in background. */
   pendingGraceMs?: number;
@@ -54,6 +54,7 @@ function fingerprintComparableProjection(payload: Record<string, unknown>): Reco
   if (canonical.heartbeat_json === '{}') canonical.heartbeat_json = null;
   const projected: Record<string, unknown> = { ...canonical };
   if (canonical.main_runtime === 'dsh') delete projected.main_runtime;
+  if (canonical.runtime_mode === null) delete projected.runtime_mode;
   if (canonical.approval_mode === null) delete projected.approval_mode;
   if (canonical.execution_mode !== 'native') delete projected.execution_mode;
   if (canonical.worker_policy === null) delete projected.worker_policy;
@@ -119,6 +120,7 @@ export class ConfigurationOperations {
       : undefined;
     return { operation_id: receipt.intent.operation_id, candidate_fingerprint: receipt.intent.candidate_fingerprint, status: receipt.status,
       ...(activeReason ? { reason: activeReason } : {}),
+      ...(receipt.mode_apply_timing ? { mode_apply_timing: receipt.mode_apply_timing } : {}),
       ...(receipt.status === 'applied' ? { agent: receipt.candidate } : {}),
       ...(receipt.error_code ? { error_code: receipt.error_code, message: receipt.message, ...(receipt.blocks ? {blocks: receipt.blocks} : {}) } : {}) };
   }
@@ -312,9 +314,12 @@ export class ConfigurationOperations {
     }
     // A crash or disconnected runtime keeps a pending receipt, recoverable by the same intent.
     onEnteringApply?.();
-    await this.options.apply(receipt.candidate, receipt.intent, receipt.transition, receipt.switch);
+    const applyOutcome = await this.options.apply(receipt.candidate, receipt.intent, receipt.transition, receipt.switch);
     delete receipt.transition;
     delete receipt.switch;
+    if (applyOutcome && typeof applyOutcome === 'object' && applyOutcome.mode_apply_timing) {
+      receipt.mode_apply_timing = applyOutcome.mode_apply_timing;
+    }
     receipt.status = 'applied'; this.save(receipt);
     await this.options.release?.(receipt.candidate, receipt.intent);
     return this.result(receipt);

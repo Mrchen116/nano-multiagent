@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
 import {agentHealthSummarySchema} from './agent-health.js';
 import { settingsHttp } from './im-settings-http.js';
+import { runtimeModeRiskTierSchema } from './worker-runtimes.js';
 
 const id = z.string().min(1);
 const conversation = z.object({conversation_id:id});
@@ -20,6 +21,12 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
     operation_id:id,
     status:z.enum(['committed','rejected']),
     changed_keys:z.array(z.string()).optional(),
+    main_runtime:z.string().optional(),
+    runtime_mode:z.string().nullable().optional(),
+    effective_runtime_mode:z.string().nullable().optional(),
+    effective_runtime_mode_label:z.string().nullable().optional(),
+    effective_runtime_mode_risk:runtimeModeRiskTierSchema.nullable().optional(),
+    mode_apply_timing:z.enum(['immediate','next_turn']).optional(),
     error_code:z.string().optional(),
     message:z.string().optional(),
   }),
@@ -34,6 +41,7 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
     lifecycle_stopping:z.boolean().optional(),
   }),
   'node.status_changed':presence,
+  'node.capabilities.updated':z.object({node_id:id}),
   'node.update_changed':z.object({node_id:id}),
   'node.update_wait_changed':conversation.extend({message_id:id,update_wait:z.enum(['updating','recovery_required']).nullable()}),
   'conversation.membership_changed':conversation,

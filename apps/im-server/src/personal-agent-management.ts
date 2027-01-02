@@ -51,6 +51,7 @@ const ALLOWED_CHANGE_KEYS = new Set([
   'display_name',
   'description',
   'main_runtime',
+  'runtime_mode',
   'default_model',
   'model_fallbacks',
   'reasoning_effort',
@@ -81,6 +82,7 @@ interface ParsedAgentChanges {
   display_name?: string;
   description?: string;
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
   default_model?: string | null;
   model_fallbacks?: string[];
   reasoning_effort?: string | null;
@@ -104,6 +106,11 @@ function projectManagedAgent(view: AgentProfileView) {
     workspace_is_default: view.workspace_is_default,
     work_mode: view.work_mode,
     main_runtime: view.main_runtime,
+    runtime_mode: view.runtime_mode,
+    runtime_mode_inherited: view.runtime_mode == null,
+    effective_runtime_mode: view.effective_runtime_mode,
+    effective_runtime_mode_label: view.effective_runtime_mode_label,
+    effective_runtime_mode_risk: view.effective_runtime_mode_risk,
     collaboration_scope: view.collaboration_scope,
     default_model: view.default_model,
     model_fallbacks: view.model_fallbacks,
@@ -282,6 +289,12 @@ export function parsePartialAgentChanges(value: unknown): ParsedAgentChanges {
     }
     parsed.main_runtime = value.main_runtime;
   }
+  if (Object.hasOwn(value, 'runtime_mode')) {
+    if (value.runtime_mode !== null && (typeof value.runtime_mode !== 'string' || !value.runtime_mode.trim() || value.runtime_mode.trim().length > 80 || /[\r\n\0]/.test(value.runtime_mode))) {
+      fail(422, { code: 'invalid_runtime_mode', message: 'runtime_mode must be a single-line mode ID string (<= 80 chars) or null' });
+    }
+    parsed.runtime_mode = value.runtime_mode === null ? null : value.runtime_mode.trim();
+  }
   if (Object.hasOwn(value, 'default_model')) {
     if (value.default_model !== null && (typeof value.default_model !== 'string' || !value.default_model.trim())) {
       fail(422, { code: 'invalid_configuration_field', message: 'default_model must be a non-empty string or null' });
@@ -424,7 +437,8 @@ export function managementNeedsApproval(profile: AgentProfileRecord, changes: Pa
   const previous = fromProfile(profile);
   const rank = { owner_only: 0, project: 1, team: 2 };
   return Boolean(
-    changes.collaboration_scope && rank[changes.collaboration_scope] > rank[previous.collaboration_scope]
+    Object.hasOwn(changes, 'runtime_mode')
+    || changes.collaboration_scope && rank[changes.collaboration_scope] > rank[previous.collaboration_scope]
     || changes.tool_allowlist?.some(tool => (sensitiveTools.has(tool) || tool.startsWith('mcp__')) && !previous.tool_allowlist.includes(tool))
     || ['computer_use', 'plugin_management'].some(name => changes.features?.[name] && !previous.features?.[name])
   );
@@ -849,6 +863,7 @@ export class PersonalAgentManagement {
               : {}),
             ...(changes.execution_mode ? {execution_mode:changes.execution_mode} : {}),
             ...(Object.hasOwn(changes, 'worker_policy') ? { worker_policy: changes.worker_policy } : {}),
+            ...(Object.hasOwn(changes, 'runtime_mode') ? { runtime_mode: changes.runtime_mode } : {}),
             ...(Object.hasOwn(changes, 'heartbeat')
               ? { heartbeat_json: changes.heartbeat === null ? null : JSON.stringify(changes.heartbeat) }
               : {}),

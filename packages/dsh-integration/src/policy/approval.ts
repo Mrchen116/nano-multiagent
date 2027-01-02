@@ -76,6 +76,7 @@ export type NanoApprovalOptions =
       configOf: (agent: Agent) => AgentConfiguration | undefined;
       readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
       boundOwnerOf?: (agent: Agent) => string | undefined;
+      boundOwnerIdsOf?: (agent: Agent) => readonly string[];
     };
 
 /** Classify the latest root turn's dispatch attendance and provenance from durable session events. */
@@ -130,8 +131,10 @@ export class NanoApproval extends Service {
   private readonly configOf: (agent: Agent) => AgentConfiguration | undefined;
   private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
   private readonly boundOwnerOf?: (agent: Agent) => string | undefined;
+  private readonly boundOwnerIdsOf?: (agent: Agent) => readonly string[];
   private readonly circuitStates = new Map<string, TurnCircuitState>();
   private readonly agentTurnKeys = new Map<string, string>();
+  private readonly turnApproval = new Map<string, { turnSeq: number; approval: ApprovalConfiguration }>();
   readonly sources: ApprovalSources;
   constructor(ctx: Context, options: NanoApprovalOptions) {
     super(ctx, 'nanoApproval');
@@ -141,14 +144,31 @@ export class NanoApproval extends Service {
       this.configOf = options.configOf;
       this.readRole = options.readRole;
       this.boundOwnerOf = options.boundOwnerOf;
+      this.boundOwnerIdsOf = options.boundOwnerIdsOf;
     }
     this.sources = new ApprovalSources(agent => Boolean(this.configOf(agent)?.personal));
     this.audit = ctx.storageDomain.open(approvalDomain);
     ctx.effect(() => async () => { await (await this.audit).close(); });
     ctx.permissionPresets.registerAuto(() => {});
     ctx.on('tools/pre-execute', (exec, next) => this.review(exec, next), { prepend: true });
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/start' && event.type !== 'turn/end') return;
+      const agent = ctx.agents.get(session.id);
+      if (!agent) return;
+      const cfg = this.config(agent);
+      if (event.type === 'turn/start') {
+        if (cfg?.approval) {
+          this.syncSessionPreset(agent, cfg);
+          this.turnApproval.set(agent.id, { turnSeq: event.seq, approval: { ...cfg.approval } });
+        }
+      } else {
+        this.turnApproval.delete(agent.id);
+        if (cfg?.approval) this.syncSessionPreset(agent, cfg);
+      }
+    });
     ctx.on('agent/disposed', ({ agent }) => {
       this.sources.release(agent.id);
+      this.turnApproval.delete(agent.id);
       this.clearCircuitForAgent(agent.id);
     });
     ctx.on('approval/request', async (request, next) => {
@@ -176,10 +196,83 @@ export class NanoApproval extends Service {
       await delegated.put(agent.id, { epoch: this.epoch, entries: [...await this.inherited(parent.id), ...await this.sources.history(parent, undefined, this.config(parent)?.mode !== 'global')],
         codexEntries: [...await this.inherited(parent.id, true), ...retainInstructions(parent, [], this.config(parent)?.personal?.ownerId).units.map(retained_instruction=>({retained_instruction})), ...await this.sources.history(parent, undefined, this.config(parent)?.mode !== 'global', { toolResults: true, fullAssistant: true, filterNoise: true })] });
     }
-    if (config.approval.enabled || config.approval.dangerouslySkipPermissions) this.ctx.permissionPresets.set(agent.session, 'auto');
+    this.syncSessionPreset(agent, config);
+  }
+  /** Synchronize DSH permission preset and approval override with the Agent's active approval config. */
+  syncSessionPreset(agent: Agent, config: AgentConfiguration): void {
+    if (!config.approval) return;
+    if (config.approval.rules !== 'codex') {
+      void this.ctx.codexApproval?.release?.(agent.id);
+    }
+    if (config.approval.enabled || config.approval.localFullAuto || config.approval.dangerouslySkipPermissions) {
+      this.ctx.permissionPresets.set?.(agent.session, 'auto');
+    } else if (typeof this.ctx.permissionPresets.catalog === 'function') {
+      const cat = this.ctx.permissionPresets.catalog();
+      const nonAuto = cat.defaultPreset !== 'auto'
+        ? cat.defaultPreset
+        : cat.defaultOptions.find(option => option.value !== 'auto')?.value;
+      if (nonAuto) this.ctx.permissionPresets.set?.(agent.session, nonAuto);
+    }
     // Auto selects ask as a preset side effect; restore the native delegation boundary afterward.
     const approvalPolicy = agent.session.header.origin === 'subagent' ? 'never' : 'ask';
     if (this.ctx.approval.overrideOf(agent.session) !== approvalPolicy) setApprovalPolicy(agent.session, approvalPolicy);
+  }
+  private effectivePolicy(agent: Agent, config: AgentConfiguration): ApprovalConfiguration | undefined {
+    if (!config.approval) return undefined;
+    const events = agent.session.snapshotEvents();
+    const lastStart = events.findLast(event => event.type === 'turn/start');
+    const lastEnd = events.findLast(event => event.type === 'turn/end');
+    if (lastStart && (!lastEnd || lastEnd.seq < lastStart.seq)) {
+      const existing = this.turnApproval.get(agent.id);
+      if (existing && existing.turnSeq === lastStart.seq) return existing.approval;
+      const frozen = { ...config.approval };
+      this.turnApproval.set(agent.id, { turnSeq: lastStart.seq, approval: frozen });
+      return frozen;
+    }
+    return config.approval;
+  }
+  /** Determine whether a Global/PA session in DSH `ask` mode is handling an interactive owner-direct turn. */
+  isGlobalAskOwnerDirectTurn(agent: Agent, config: AgentConfiguration): boolean {
+    if (agent.session.header.origin === 'subagent') return false;
+    if (config.mode !== 'global') return false;
+    const policy = this.effectivePolicy(agent, config);
+    if (!policy || policy.enabled !== false) return false;
+    if (this.isExternalEventTurn(agent)) return false;
+    const events = agent.session.snapshotEvents();
+    const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
+    const userMessages = events
+      .filter(event => event.seq > start && event.type === 'user/message')
+      .map(event => event.data as UserMessage);
+    if (userMessages.some(input =>
+      isRestartContinuation(input.source)
+      || input.source?.kind === 'schedule'
+      || (input.source?.kind === 'nano-system'
+        && ['schedule', 'heartbeat', 'proactive_review', 'proactive_nightly', 'external_event', 'event-source-diagnostic'].includes(String(input.source.channel))),
+    )) return false;
+    if (config.personal) {
+      const participantInputs = this.sources.humanInputs(agent, { personal: true, participantInboxOnly: true });
+      if (participantInputs.some(input => input.sender?.is_owner === true && !input.pa_agent_id)) {
+        return true;
+      }
+      return userMessages.some(input =>
+        isHumanSource(input.source)
+        && !(input.source as { pa_agent_id?: unknown }).pa_agent_id
+        && (input.source as { sender?: { is_owner?: unknown } }).sender?.is_owner === true,
+      );
+    }
+    const ownerIds = new Set(
+      this.boundOwnerIdsOf?.(agent)
+      ?? (this.boundOwnerOf?.(agent) ? [this.boundOwnerOf(agent)!] : []),
+    );
+    if (ownerIds.size === 0) return false;
+    const liveInputs = this.sources.humanInputs(agent, { personal: false });
+    return liveInputs.some(input => {
+      if (input.pa_agent_id) return false;
+      if (input.sender?.type !== 'user') return false;
+      const senderId = typeof input.sender.id === 'string' ? input.sender.id : undefined;
+      const senderUserId = typeof input.sender.user_id === 'string' ? input.sender.user_id : undefined;
+      return Boolean((senderId && ownerIds.has(senderId)) || (senderUserId && ownerIds.has(senderUserId)));
+    });
   }
   private config(agent: Agent) { return this.configOf(agent); }
   private async inherited(sessionId: string, codex = false): Promise<unknown[]> {
@@ -203,7 +296,9 @@ export class NanoApproval extends Service {
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
     if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['schedule', 'heartbeat', 'proactive_review', 'proactive_nightly', 'external_event', 'event-source-diagnostic'].includes(String(input.source.channel)))) return 'unattended';
-    if (config.mode === 'global') return 'return_to_agent';
+    if (config.mode === 'global') {
+      return this.isGlobalAskOwnerDirectTurn(agent, config) ? 'interactive' : 'return_to_agent';
+    }
     if (inputs.some(input =>
       isHumanSource(input.source)
       || input.source?.kind === 'nano-system' && input.source.channel === 'task-notice'
@@ -274,7 +369,8 @@ export class NanoApproval extends Service {
         };
   }
   private async review(exec: ToolExecution, next: () => Promise<PreToolDecision>): Promise<PreToolDecision> {
-    const agent = exec.agent; const config = agent && this.config(agent); const policy = config?.approval;
+    const agent = exec.agent; const rawConfig = agent && this.config(agent); const policy = agent && rawConfig ? this.effectivePolicy(agent, rawConfig) : undefined;
+    const config = rawConfig && policy ? { ...rawConfig, approval: policy } : rawConfig;
     const allowInternalSend = !(config?.mode === 'global' && config.executionMode !== 'native' && !isOrdinaryChild(agent) && !globalWorkRole(agent, config));
     if (exec.name === 'send_user_message' || exec.name === 'send_message' && !(allowInternalSend && isInternalSendArgs(exec.arguments))) exec = {...exec, arguments:normalizeMessageArguments(exec.arguments, exec.name === 'send_message')};
     if (exec.name === 'thread_reply') exec = { ...exec, arguments: normalizeThreadReplyArguments(exec.arguments) };
@@ -415,6 +511,34 @@ export class NanoApproval extends Service {
         ? await this.ctx.nanoProduct.call('send_message.context', { target: (exec.arguments as { target?: unknown }).target }, exec) as MessageApprovalContext : undefined;
       if (messageContext?.recipient.kind === 'owner') return allow('owner_message');
       if (!policy.enabled) return finishComputerDecision(await this.escalate(exec, config, `Permission required for ${exec.name}`, 'manual_required'));
+      // DSH `full-auto` (`localFullAuto`) sits strictly after all product-safety layers (PA governance,
+      // event-source/credential/dynamic-MCP fail-closed, computer_use, thread_reply, send_message disclosure)
+      // and explicitly blocks external-event turns and unattended fail-closed turns.
+      if (
+        policy.localFullAuto
+        && exec.name !== 'computer_use'
+        && exec.name !== 'send_message'
+        && exec.name !== 'send_user_message'
+        && exec.name !== 'thread_reply'
+        && exec.name !== 'external_credential'
+        && exec.name !== 'dynamic_mcp'
+        && exec.name !== 'propose_event_source'
+        && !exec.name.startsWith('mcp__')
+        && !['personal_sources', 'crewden', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)
+      ) {
+        if (this.isExternalEventTurn(agent)) {
+          await this.record(exec, 'external_event', 'deny', 'local_tool_forbidden_in_external_event_turn', policy);
+          return finishComputerDecision({
+            kind: 'deny',
+            reason: 'local_tool_forbidden_in_external_event_turn',
+            info: { name: 'NanoApprovalDenied', code: 'external_event' },
+          });
+        }
+        const currentRoute = this.route(agent, config);
+        if (currentRoute !== 'unattended' || policy.unattendedFallback === 'allow') {
+          return allow('local_full_auto');
+        }
+      }
       const cwd = agent.session.header.cwd;
       const effectiveCwd = cwd ? (this.ctx.get('workingDirectory')?.get(agent.session) || cwd) : undefined;
       if (cwd && await codexFileAllowed({ workspaceRoot: cwd, effectiveCwd }, exec.name, exec.arguments, policy)) {

@@ -16,6 +16,7 @@ export interface AgentProfileRecord {
   approval_mode: 'cc' | 'codex' | null;
   work_mode: string;
   main_runtime: import('@nano/product-contracts').MainAgentRuntime;
+  runtime_mode: string | null;
   execution_mode?: 'native' | 'super';
   worker_policy_json: string | null;
   workspace_root: string | null;

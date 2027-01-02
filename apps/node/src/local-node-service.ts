@@ -328,6 +328,7 @@ export function createLocalNodeService(options: LocalOptions) {
       ...(rawState?.runtime_pid ? { runtime_pid: rawState.runtime_pid } : {}),
       worker_runtime: workerRuntimesList[0] ?? 'dsh',
       worker_runtimes: workerRuntimesList,
+      runtime_default_modes: configuration.runtimeDefaultModes(),
       ...(workers !== undefined ? { workers } : {}),
       ...(browser !== undefined ? { browser } : {}),
       proxy,
@@ -396,6 +397,7 @@ export function createLocalNodeService(options: LocalOptions) {
       const result = await applyNodeRuntimeSettings({
         ...(patch.worker_runtimes !== undefined ? { worker_runtimes: patch.worker_runtimes } : {}),
         ...(patch.tool_approval_model !== undefined ? { tool_approval_model: patch.tool_approval_model } : {}),
+        ...(patch.runtime_default_modes !== undefined ? { runtime_default_modes: patch.runtime_default_modes } : {}),
       });
       workerProbeCache = undefined;
       await recordOwnConfigMtime();

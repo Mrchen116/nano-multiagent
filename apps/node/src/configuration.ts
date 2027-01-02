@@ -34,6 +34,7 @@ import {
   isCustomAcpWorkerRuntime,
   normalizeCustomAcpWorkerUpsert,
   normalizeNodeWorkerRuntimes,
+  normalizeRuntimeDefaultModes,
 } from '@nano/product-contracts/worker-runtimes';
 
 export interface StoredAcpWorkerConfig {
@@ -102,6 +103,7 @@ export { acpWorkerConfigFingerprint } from '@nano/cli-runtime';
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
   execution_mode?: 'native'|'super';
   approval_mode?: 'cc' | 'codex' | null;
   worker_policy?: AgentWorkerPolicy | null;
@@ -112,7 +114,7 @@ export interface NodeConfigurationFile {
   node: { node_id: string; node_name?: string; user_id: string; workspace_base?: string };
   im_service: { lan_im_id?: string; url: string; token: string;username?:string;password?:string;refresh_token?:string };
   agents: LocalAgent[];
-  gateway?: {worker_runtime?:WorkerRuntime;worker_runtimes?:WorkerRuntime[];acp_workers?:StoredAcpWorkerConfig[];autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
+  gateway?: {worker_runtime?:WorkerRuntime;worker_runtimes?:WorkerRuntime[];runtime_default_modes?:Partial<Record<WorkerRuntime,string|null>>;acp_workers?:StoredAcpWorkerConfig[];autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
   display?: { runtime_footer?: { enabled?: boolean }; platforms?: { feishu?: { runtime_footer?: { enabled?: boolean } }; wechat?: { runtime_footer?: { enabled?: boolean } } } };
   channels?: { name: string; enabled?: boolean; settings: Record<string, string> }[];
   llm: ModelConfiguration;
@@ -347,6 +349,60 @@ export class NodeConfiguration {
       ...(personal ? [{ path: join(builtinRoot, 'personal'), source: 'builtin' as const, audience: 'root_only' as const }] : []),
     ];
   }
+  /** Return configured node-level default permission mode overrides keyed by runtime. */
+  runtimeDefaultModes(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(this.value.gateway?.runtime_default_modes ?? {})) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+    return out;
+  }
+  private resolveDshApproval(
+    workspace: string,
+    runtimeMode: string | null | undefined,
+    legacyApprovalMode: 'cc' | 'codex' | null,
+  ) {
+    const approval = this.inheritedApproval(workspace);
+    const applyMode = (mode: string) => {
+      if (mode === 'ask') {
+        approval.enabled = false;
+        approval.localFullAuto = false;
+        return approval;
+      }
+      if (mode === 'smart') {
+        approval.enabled = true;
+        approval.rules = 'codex';
+        approval.localFullAuto = false;
+        return approval;
+      }
+      if (mode === 'full-auto') {
+        approval.enabled = true;
+        approval.rules = 'codex';
+        approval.localFullAuto = true;
+        return approval;
+      }
+      return undefined;
+    };
+    if (runtimeMode) {
+      const applied = applyMode(runtimeMode);
+      if (applied) return applied;
+    }
+    if (legacyApprovalMode === 'cc') {
+      approval.rules = 'cc';
+      approval.localFullAuto = false;
+      return approval;
+    }
+    const nodeDefault = this.value.gateway?.runtime_default_modes?.dsh;
+    if (typeof nodeDefault === 'string' && nodeDefault) {
+      const applied = applyMode(nodeDefault);
+      if (applied) return applied;
+    }
+    if (legacyApprovalMode !== null) {
+      approval.rules = legacyApprovalMode;
+      approval.localFullAuto = false;
+    }
+    return approval;
+  }
   runtime(agent: LocalAgent | CanonicalAgentConfiguration): AgentConfiguration {
     const canonical = canonicalAgentConfiguration(agent);
     const mainRuntime: MainAgentRuntime = canonical.main_runtime ?? 'dsh';
@@ -368,6 +424,7 @@ export class NodeConfiguration {
         agentHome,
         sharedToolsRoot,
         mainRuntime,
+        runtimeMode: canonical.runtime_mode ?? null,
         ...(customAcpMeta ? { mainRuntimeDisplayName: customAcpMeta.display_name } : {}),
         workerRuntime: effectiveDefaultRuntime,
         workerRuntimes: enabledRuntimes,
@@ -414,8 +471,7 @@ export class NodeConfiguration {
       const accepts = resolvedReasoning.levels.includes(effort) || resolvedReasoning.levels.includes(normalized);
       if (!accepts) throw new Error(`Unsupported reasoning effort for ${model}`);
     }
-    const approval = this.inheritedApproval(workspace);
-    if (canonical.approval_mode !== null) approval.rules = canonical.approval_mode;
+    const approval = this.resolveDshApproval(workspace, canonical.runtime_mode, canonical.approval_mode);
     if (this.value.llm.tool_approval_model) {
       const reviewer = this.value.llm.providers.find(provider => provider.models.some(model => model.name === this.value.llm.tool_approval_model));
       if (!reviewer) throw new Error(`llm.tool_approval_model is not registered: ${this.value.llm.tool_approval_model}`);
@@ -423,7 +479,7 @@ export class NodeConfiguration {
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
-    return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
+    return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', runtimeMode: canonical.runtime_mode ?? null, workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: effectiveDshProvider(provider), model: selected.id ?? model,
@@ -461,6 +517,32 @@ export class NodeConfiguration {
       throw Object.assign(new Error('SingleThread agents do not support worker_policy'), { error_code: 'invalid_agent_config' });
     }
     const mainRuntime = candidate.main_runtime ?? 'dsh';
+    if (candidate.runtime_mode !== null && candidate.runtime_mode !== undefined) {
+      const requestedMode = candidate.runtime_mode;
+      if (mainRuntime === 'dsh') {
+        if (!['ask', 'smart', 'full-auto'].includes(requestedMode)) {
+          throw Object.assign(
+            new Error(`Invalid DSH runtime_mode "${requestedMode}"; expected ask, smart, or full-auto`),
+            { error_code: 'invalid_runtime_mode' },
+          );
+        }
+      } else {
+        const catalogEntry = workerCatalog?.find(item => item.runtime === mainRuntime);
+        const supportedModes = catalogEntry?.available_modes?.length
+          ? catalogEntry.available_modes.map(m => m.id)
+          : mainRuntime === 'claude'
+            ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
+            : mainRuntime === 'codex'
+              ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
+              : undefined;
+        if (supportedModes && !supportedModes.includes(requestedMode)) {
+          throw Object.assign(
+            new Error(`Unsupported runtime_mode "${requestedMode}" for ${mainRuntime}; supported: ${supportedModes.join(', ')}`),
+            { error_code: 'unsupported_runtime_mode' },
+          );
+        }
+      }
+    }
     const enabledRuntimes = new Set(compatibleWorkerRuntimes(this.enabledWorkerRuntimes(), mainRuntime));
     if (candidate.execution_mode !== 'native' && candidate.worker_policy !== null) {
       if (mainRuntime !== 'dsh' && candidate.worker_policy.allowed_runtimes.includes('dsh')) {
@@ -525,6 +607,32 @@ export class NodeConfiguration {
               { error_code: 'invalid_agent_config' },
             );
           }
+        }
+      }
+    }
+    if (candidate.runtime_mode !== null && candidate.runtime_mode !== undefined) {
+      const requestedMode = candidate.runtime_mode;
+      if (mainRuntime === 'dsh') {
+        if (!['ask', 'smart', 'full-auto'].includes(requestedMode)) {
+          throw Object.assign(
+            new Error(`Invalid DSH runtime_mode "${requestedMode}"; expected ask, smart, or full-auto`),
+            { error_code: 'invalid_runtime_mode' },
+          );
+        }
+      } else {
+        const catalogEntry = workerCatalog?.find(item => item.runtime === mainRuntime);
+        const supportedModes = catalogEntry?.available_modes?.length
+          ? catalogEntry.available_modes.map(m => m.id)
+          : mainRuntime === 'claude'
+            ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
+            : mainRuntime === 'codex'
+              ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
+              : undefined;
+        if (supportedModes && !supportedModes.includes(requestedMode)) {
+          throw Object.assign(
+            new Error(`Unsupported runtime_mode "${requestedMode}" for ${mainRuntime}; supported: ${supportedModes.join(', ')}`),
+            { error_code: 'unsupported_runtime_mode' },
+          );
         }
       }
     }
@@ -848,17 +956,24 @@ export class NodeConfiguration {
     this.persistence = task.catch(() => {});
     return task;
   }
-  /** Validate and atomically persist online node runtime settings (worker_runtimes and/or tool_approval_model) on the shared write queue. */
-  persistRuntimeSettings(patch: {
-    worker_runtimes?: readonly WorkerRuntime[];
-    tool_approval_model?: string | null;
-  }): Promise<{
+  /** Validate and atomically persist online node runtime settings (worker_runtimes, tool_approval_model, and/or runtime_default_modes) on the shared write queue. */
+  persistRuntimeSettings(
+    patch: {
+      worker_runtimes?: readonly WorkerRuntime[];
+      tool_approval_model?: string | null;
+      runtime_default_modes?: Record<string, string | null>;
+    },
+    workerCatalog?: readonly WorkerRuntimeCatalogItem[],
+  ): Promise<{
     workerRuntimes: WorkerRuntime[];
     workerRuntimesChanged: boolean;
     newlyEnabledRuntimes: WorkerRuntime[];
     approvalModel: string | null;
     approvalModelChanged: boolean;
     approvalReviewer: { provider: string; model: string } | null;
+    runtimeDefaultModes: Record<string, string>;
+    runtimeDefaultModesChanged: boolean;
+    changedDefaultModeRuntimes: WorkerRuntime[];
   }> {
     const task = this.persistence.then(async () => {
       const prevRuntimes = this.enabledWorkerRuntimes();
@@ -892,12 +1007,72 @@ export class NodeConfiguration {
         nextApproval = trimmed;
       }
 
+      const prevDefaultModes: Record<string, string> = this.runtimeDefaultModes();
+      const nextDefaultModes: Record<string, string> = { ...prevDefaultModes };
+      const changedDefaultModeRuntimes: WorkerRuntime[] = [];
+      let nextAcpWorkers = this.value.gateway?.acp_workers ? this.value.gateway.acp_workers.map(w => ({ ...w })) : undefined;
+      if (patch.runtime_default_modes !== undefined) {
+        let normalizedPatch: Partial<Record<WorkerRuntime, string | null>>;
+        try {
+          normalizedPatch = normalizeRuntimeDefaultModes(patch.runtime_default_modes);
+        } catch (error) {
+          throw Object.assign(
+            new Error(error instanceof Error ? error.message : 'Invalid runtime_default_modes'),
+            { error_code: 'invalid_runtime_mode' },
+          );
+        }
+        for (const [rt, mode] of Object.entries(normalizedPatch) as [WorkerRuntime, string | null][]) {
+          if (mode !== null) {
+            if (rt === 'dsh') {
+              if (!['ask', 'smart', 'full-auto'].includes(mode)) {
+                throw Object.assign(
+                  new Error(`Invalid DSH default mode "${mode}"`),
+                  { error_code: 'invalid_runtime_mode' },
+                );
+              }
+            } else {
+              const entry = workerCatalog?.find(item => item.runtime === rt);
+              const supported = entry?.available_modes?.length
+                ? entry.available_modes.map(m => m.id)
+                : rt === 'claude'
+                  ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
+                  : rt === 'codex'
+                    ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
+                    : undefined;
+              if (supported && !supported.includes(mode)) {
+                throw Object.assign(
+                  new Error(`Unsupported default mode "${mode}" for ${rt}`),
+                  { error_code: 'unsupported_runtime_mode' },
+                );
+              }
+            }
+          }
+          const prevVal = prevDefaultModes[rt] ?? null;
+          if (mode === null) {
+            delete nextDefaultModes[rt];
+          } else {
+            nextDefaultModes[rt] = mode;
+          }
+          if (prevVal !== (nextDefaultModes[rt] ?? null)) {
+            changedDefaultModeRuntimes.push(rt);
+          }
+          if (isCustomAcpWorkerRuntime(rt) && nextAcpWorkers) {
+            const matched = nextAcpWorkers.find(item => item.id === rt);
+            if (matched) {
+              if (mode) matched.mode = mode;
+              else delete matched.mode;
+            }
+          }
+        }
+      }
+
       const prevSet = new Set(prevRuntimes);
       const workerRuntimesChanged =
         nextRuntimes.length !== prevRuntimes.length ||
         nextRuntimes.some((rt, idx) => rt !== prevRuntimes[idx]);
       const newlyEnabledRuntimes = nextRuntimes.filter(rt => !prevSet.has(rt));
       const approvalModelChanged = nextApproval !== prevApproval;
+      const runtimeDefaultModesChanged = changedDefaultModeRuntimes.length > 0;
 
       const nextLlm: ModelConfiguration = { ...this.value.llm };
       if (nextApproval) nextLlm.tool_approval_model = nextApproval;
@@ -907,7 +1082,12 @@ export class NodeConfiguration {
         ...(this.value.gateway ?? {}),
         worker_runtimes: nextRuntimes,
         worker_runtime: nextRuntimes[0],
+        ...(Object.keys(nextDefaultModes).length > 0 ? { runtime_default_modes: nextDefaultModes } : {}),
+        ...(nextAcpWorkers ? { acp_workers: nextAcpWorkers } : {}),
       };
+      if (Object.keys(nextDefaultModes).length === 0) {
+        delete (nextGateway as Record<string, unknown>).runtime_default_modes;
+      }
 
       const nextValue: NodeConfigurationFile = {
         ...this.value,
@@ -916,7 +1096,7 @@ export class NodeConfiguration {
       };
       this.validateNodeSettings(nextValue);
 
-      if (workerRuntimesChanged || approvalModelChanged) {
+      if (workerRuntimesChanged || approvalModelChanged || runtimeDefaultModesChanged) {
         await this.writeFile(nextValue);
         this.value.llm = nextLlm;
         this.value.gateway = nextGateway;
@@ -938,6 +1118,9 @@ export class NodeConfiguration {
         approvalModel: nextApproval,
         approvalModelChanged,
         approvalReviewer,
+        runtimeDefaultModes: nextDefaultModes,
+        runtimeDefaultModesChanged,
+        changedDefaultModeRuntimes,
       };
     });
     this.persistence = task.then(() => {}, () => {});
@@ -1036,12 +1219,26 @@ export class NodeConfiguration {
         nextRuntimes.length !== prevRuntimes.length ||
         nextRuntimes.some((rt, idx) => rt !== prevRuntimes[idx]);
 
+      const nextDefaultModes: Record<string, string> = {
+        ...this.runtimeDefaultModes(),
+      };
+      if (body.mode) {
+        nextDefaultModes[id] = body.mode;
+      } else {
+        delete nextDefaultModes[id];
+      }
       const nextGateway = {
         ...(this.value.gateway ?? {}),
         acp_workers: nextAcpWorkers,
         worker_runtimes: nextRuntimes,
         worker_runtime: nextRuntimes[0],
+        ...(Object.keys(nextDefaultModes).length > 0
+          ? { runtime_default_modes: nextDefaultModes }
+          : { runtime_default_modes: undefined }),
       };
+      if (Object.keys(nextDefaultModes).length === 0) {
+        delete nextGateway.runtime_default_modes;
+      }
       const nextValue: NodeConfigurationFile = {
         ...this.value,
         gateway: nextGateway,
@@ -1195,10 +1392,13 @@ export class NodeConfiguration {
       skills: candidate.skills ?? [], skills_selection_mode: 'explicit_denylist',
       workspace_root: candidate.workspace_root!, title: candidate.display_name, default_model: candidate.default_model ?? undefined,
       reasoning_effort: candidate.reasoning_effort ?? undefined,
+      runtime_mode: candidate.runtime_mode ?? undefined,
       worker_policy: candidate.worker_policy ?? undefined,
       heartbeat: candidate.heartbeat_json ? JSON.parse(candidate.heartbeat_json) as Record<string, unknown> : undefined };
     delete agent.heartbeat_json;
     if (candidate.worker_policy === null) delete agent.worker_policy;
+    if (candidate.runtime_mode === null) delete agent.runtime_mode;
+    else delete agent.approval_mode;
     const created = this.preparedWorkspaces.get(agent.agent_id)?.created;
     if (created) agent.workspace_deletion_identity=created;
     else if (previous?.workspace_root!==agent.workspace_root) delete agent.workspace_deletion_identity;

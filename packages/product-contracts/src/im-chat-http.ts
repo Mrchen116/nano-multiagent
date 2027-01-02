@@ -14,6 +14,7 @@ import type { RelayInput } from './index.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { MESSAGE_RECEIPT_STATUSES, type UnreadThreadSummary, type ChatProcessSummary, type ChatThinking } from './chat.js';
 import { messageStickerSchema } from './default-emojis.js';
+import { runtimeModeRiskTierSchema } from './worker-runtimes.js';
 import type { InteractionDraft, InteractionReplyInput, MessageInteractive } from './interactive-types.js';
 import type { imHttpRoutes } from './im-http-routes.js';
 
@@ -43,6 +44,12 @@ export const chatSystemNoticeSchema = z.object({
   failed_model:text,turn_id:text,failed_at:string.optional(),
   retry_state:agentRetryStateSchema.optional(),retry_interrupted:bool.optional(),retry_count:number.int().nonnegative().optional(),
   detail:text,can_retry:bool.optional(),notify_agent_id:text,
+  runtime:text,runtime_display_name:text,
+  previous_runtime_mode:text,previous_runtime_mode_label:text,
+  runtime_mode:text,runtime_mode_label:text,
+  runtime_mode_risk:runtimeModeRiskTierSchema.nullish(),
+  mode_apply_timing:z.enum(['immediate','next_turn']).nullish(),
+  owner_user_id:text,
 });
 export type ChatSystemNotice = z.infer<typeof chatSystemNoticeSchema>;
 const notice = chatSystemNoticeSchema;

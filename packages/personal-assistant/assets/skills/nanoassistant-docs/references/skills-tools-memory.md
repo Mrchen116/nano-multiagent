@@ -34,7 +34,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 
 ## Tools 与执行权限
 
-每个 Agent 的实际可用工具由「模式固定工具面 + `tool_allowlist`（静态白名单）+ 已启用的 Agent 私有/节点共享插件工具」共同决定：
+每个 Agent 的实际可用工具由「模式固定工具面 + `tool_allowlist`（静态白名单）+ 已启用的 Agent 私有/节点共享插件工具」共同决定；单个 Agent 的权限模式（`runtime_mode`）仅调节该助手的常规工具审批松紧（同引擎切换保留会话上下文），与 PA 入站/出站安全审核、外部事件写拦截、凭据与动态 MCP 边界、`computer_use` 电脑操作边界等产品安全红线完全解耦：
 
 - **固定工具面**：`global` 根主 Agent 固定具备 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`send_message`、`read_handoff`、`external_credential`、`dynamic_mcp`（PA 另固定 `personal_sources`、`send_user_message`）；仅 Super 额外提供 `delegate_worker`、`read_worker`；`single_thread` 根主 Agent 亦固定具备 `read_handoff`、`external_credential` 与 `dynamic_mcp`。
 - **主引擎交接**：`read_handoff` 只读本次切换关联且仍允许查看的历史，可按引用或游标补读。它不会消费未读、执行旧命令或恢复旧授权。没有可用前任时不会提供历史。

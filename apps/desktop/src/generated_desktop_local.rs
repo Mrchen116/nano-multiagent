@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 17 } else { 16 };
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 18 } else { 17 };
 
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
@@ -322,6 +322,7 @@ fn admin_config_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
+        && obj.get("runtime_default_modes").is_none_or(|v| v.is_object())
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
@@ -413,7 +414,8 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -426,6 +428,12 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -445,6 +453,7 @@ fn admin_inspect_output(v: &Value) -> bool {
         obj.get("profile").is_some_and(|v| v.is_string())
         && obj.get("extension_installed").is_some_and(|v| v.is_boolean())))))
         && obj.get("last_checked_at").is_none_or(|v| v.is_string())))
+        && obj.get("runtime_default_modes").is_none_or(|v| v.is_object())
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
@@ -484,7 +493,8 @@ fn admin_probe_workers_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -497,6 +507,12 @@ fn admin_probe_workers_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -519,7 +535,8 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -532,6 +549,12 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -550,7 +573,8 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -564,6 +588,12 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -589,7 +619,8 @@ fn admin_acp_worker_probe_output(v: &Value) -> bool {
         && obj.get("available_modes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string())))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
@@ -609,7 +640,8 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -622,6 +654,12 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -640,7 +678,8 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -654,6 +693,12 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -671,7 +716,8 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -685,6 +731,12 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -707,7 +759,8 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -720,6 +773,12 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -738,7 +797,8 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -752,6 +812,12 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -929,6 +995,7 @@ fn ipc_update_runtime_settings(v: &Value) -> bool {
         && obj.get("ownerId").is_some_and(|v| v.is_string())
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("runtime_default_modes").is_none_or(|v| v.is_object())
         && obj.get("environment").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("key").is_some_and(|v| v.is_string())
         && obj.get("value").is_some_and(|v| v.is_string()))))))
@@ -1123,7 +1190,8 @@ fn reply_inspect(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -1136,6 +1204,12 @@ fn reply_inspect(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1155,6 +1229,7 @@ fn reply_inspect(v: &Value) -> bool {
         obj.get("profile").is_some_and(|v| v.is_string())
         && obj.get("extension_installed").is_some_and(|v| v.is_boolean())))))
         && obj.get("last_checked_at").is_none_or(|v| v.is_string())))
+        && obj.get("runtime_default_modes").is_none_or(|v| v.is_object())
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
@@ -1197,7 +1272,8 @@ fn reply_refresh_workers(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -1211,6 +1287,12 @@ fn reply_refresh_workers(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1228,7 +1310,8 @@ fn reply_refresh_workers(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -1241,6 +1324,12 @@ fn reply_refresh_workers(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1266,7 +1355,8 @@ fn reply_update_runtime_settings(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -1280,6 +1370,12 @@ fn reply_update_runtime_settings(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1290,7 +1386,8 @@ fn reply_update_runtime_settings(v: &Value) -> bool {
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("explicit" | "default_model" | "none")))
         && obj.get("model").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("model_display_name").is_none_or(|v| v.is_string() || v.is_null())) || v.is_null()))))
+        && obj.get("model_display_name").is_none_or(|v| v.is_string() || v.is_null())) || v.is_null())
+        && obj.get("runtime_default_modes").is_none_or(|v| v.is_object()))))
 }
 
 fn reply_probe_acp_worker(v: &Value) -> bool {
@@ -1313,7 +1410,8 @@ fn reply_probe_acp_worker(v: &Value) -> bool {
         && obj.get("available_modes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string()))))))
 }
@@ -1335,7 +1433,8 @@ fn reply_upsert_acp_worker(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -1349,6 +1448,12 @@ fn reply_upsert_acp_worker(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1366,7 +1471,8 @@ fn reply_upsert_acp_worker(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -1380,6 +1486,12 @@ fn reply_upsert_acp_worker(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1397,7 +1509,8 @@ fn reply_upsert_acp_worker(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -1410,6 +1523,12 @@ fn reply_upsert_acp_worker(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1435,7 +1554,8 @@ fn reply_delete_acp_worker(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
@@ -1449,6 +1569,12 @@ fn reply_delete_acp_worker(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
@@ -1466,7 +1592,8 @@ fn reply_delete_acp_worker(v: &Value) -> bool {
         && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
         && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
-        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))))))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
         && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -1479,6 +1606,12 @@ fn reply_delete_acp_worker(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("available_modes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80))
+        && obj.get("name").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 120))
+        && obj.get("description").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 240))
+        && obj.get("risk_tier").is_none_or(|v| matches!(v.as_str(), Some("conservative" | "balanced" | "elevated")))))))
+        && obj.get("default_mode").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())

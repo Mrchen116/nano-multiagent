@@ -96,7 +96,7 @@ export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
   | 'executionMode' | 'agentId' | 'agentHome' | 'sharedToolsRoot' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
   | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
   | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
-  | 'extensions' | 'approval' | 'collaborationScope'
+  | 'extensions' | 'approval' | 'collaborationScope' | 'runtimeMode'
 > {
   workspace?: ProductAgentConfiguration['workspace'];
   mode?: ProductAgentConfiguration['mode'];
@@ -527,6 +527,7 @@ export default class NanoRuntime {
         return role && 'content' in role && role.content && role.content.length <= 2000 ? role.content : undefined;
       },
       boundOwnerOf,
+      boundOwnerIdsOf,
     });
     const approval = new Promise<NanoApproval>(resolve => { ctx.inject(['nanoApproval'], child => { resolve(child.nanoApproval); }); });
     const configuration = new Promise<ConfigurationScopes>(resolve => { ctx.inject(['nanoConfiguration'], child => { configurationService = child.nanoConfiguration; resolve(configurationService); }); });
@@ -753,12 +754,22 @@ export default class NanoRuntime {
         && event.data.source.channel === 'credential-handoff'
         && (event.data.source as { credentialResume?: { status?: string } }).credentialResume?.status === 'authorized',
       );
-      if (request.agent.session.header.origin === 'subagent' || config?.mode === 'global' || (!human && !taskTurn && !credResumeTurn)) return 'rejected';
+      const approvalService = ctx.get('nanoApproval');
+      const isGlobalAskOwnerDirect = Boolean(
+        config?.mode === 'global'
+        && approvalService?.isGlobalAskOwnerDirectTurn(request.agent, config),
+      );
+      if (
+        request.agent.session.header.origin === 'subagent'
+        || (config?.mode === 'global' && !isGlobalAskOwnerDirect)
+        || (!isGlobalAskOwnerDirect && !human && !taskTurn && !credResumeTurn)
+      ) return 'rejected';
       const approvalSessionId = request.agent.id;
       if(!this.bindings.has(approvalSessionId)) return 'rejected';
       const {outcome, reason, requestId} = await this.waitForApproval({
         sessionId:approvalSessionId, toolName:request.toolName, callId:request.callId, reason:request.reason,
         toolInput:history.findLast(event=>event.type==='tool/call'&&event.data.callId===request.callId)?.data,
+        ...(isGlobalAskOwnerDirect ? { isMainAgent: true, runtimeDisplayName: 'Crewden 内置' } : {}),
       }, request.signal, config?.approval?.askTimeoutSec ?? 600);
       if (outcome === 'rejected' && reason?.trim()) request.agent.inject(freezeMessage({ id: MessageId(randomUUID()), role: 'user' as const, content: [{ type: 'text', text: `The human rejected ${request.toolName} (${request.callId ?? requestId}). Their reason: ${reason}` }],
         source: { kind: 'user-approval', form: 'notice', summary: 'The human rejected this tool call with a reason.' } }));
@@ -1373,8 +1384,14 @@ export default class NanoRuntime {
       // A display-name revision does not change execution and must not wait for a long-running goal.
       const scopes = await configuration, modelPolicy = await models;
       const metadataOnly = previous && scopes.applyRevisionOnly(next);
+      const approvalOnly = previous && !metadataOnly ? scopes.applyApprovalOnly(next) : { applied: false, busy: false };
+      let modeApplyTiming: 'immediate' | 'next_turn' | undefined;
       if (metadataOnly) await modelPolicy.advanceRevision(next);
-      if (previous && !metadataOnly) {
+      if (approvalOnly.applied) {
+        await modelPolicy.advanceRevision(next);
+        modeApplyTiming = approvalOnly.busy ? 'next_turn' : 'immediate';
+      }
+      if (previous && !metadataOnly && !approvalOnly.applied) {
         if (next.personal || next.mode === 'global') {
           const nextEffective = effectiveFeatures(next.features, definitionsForRole(Boolean(next.personal), undefined, 'global'), capabilityDraft(next));
           if (nextEffective.proactive_planning !== true) {
@@ -1422,8 +1439,8 @@ export default class NanoRuntime {
       }
       await this.configureSchedules(next);
       this.peer.notify('heartbeat.subscription', { agentId: next.agentId, enabled: next.features?.heartbeat === true });
-      if (!metadataOnly) this.tasks.changed(next.agentId);
-      return { effective: true, revision: next.revision };
+      if (!metadataOnly && !approvalOnly.applied) this.tasks.changed(next.agentId);
+      return { effective: true, revision: next.revision, ...(modeApplyTiming ? { mode_apply_timing: modeApplyTiming } : {}) };
       } finally { this.capabilities.release(next.agentId, operationId); this.chatScope.release(next.agentId, operationId); }
     });
     for (const method of ['configuration.features', 'schedule.enabled']) handle(method, () => {
@@ -2444,6 +2461,7 @@ export default class NanoRuntime {
 
   private waitForApproval(request: {sessionId:string; toolName:string; callId?:string; reason?:string; toolInput?:unknown;
     actionKind?:string; actionTitle?:string; locations?:string[]; reasonCode?:string; requestReason?:string;
+    isMainAgent?:boolean; runtimeDisplayName?:string;
     worker?:{workerId:string; label:string; runtime:string; runtimeDisplayName?:string}}, signal: AbortSignal | undefined, timeoutSec: number) {
     const requestId = randomUUID();
     const expiresAt = Date.now() + Math.max(0, timeoutSec * 1000);
@@ -2452,7 +2470,7 @@ export default class NanoRuntime {
         if (!this.approvals.delete(requestId)) return;
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
-        const expired = timedOut || (!!request.worker && Date.now() >= expiresAt);
+        const expired = timedOut || ((!!request.worker || !!request.isMainAgent) && Date.now() >= expiresAt);
         const outcome: ApprovalOutcome = expired ? 'unavailable' : answer;
         resolve({outcome, requestId, reason: expired ? 'Owner approval timed out; the action was not executed.' : reason});
         this.peer.notify('approval.resolved', {requestId, sessionId:request.sessionId, outcome: expired ? 'timed_out' : outcome});

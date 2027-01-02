@@ -330,6 +330,7 @@ export class NodeRegistration {
     }
     if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
     else catalogs.invalidateNode(c.node_id);
+    this.ctx.gateway.publishNodeCapabilitiesUpdated?.(c.owner_id, c.node_id);
     const hasAgents = Boolean(
       one(
         this.ctx.db,

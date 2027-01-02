@@ -9,6 +9,8 @@ export const imHttpErrorDetail = z.strictObject({
   message: text.optional(),
   runtime: text.optional(),
   runtime_display_name: text.optional(),
+  requested_mode: text.optional(),
+  supported_modes: z.array(text).optional(),
   agent_id: text.optional(),
   agent_ids: z.array(text).optional(),
   membership_status: text.optional(),

@@ -41,6 +41,8 @@ export interface CliWorkerOptions {
   sessionId?: string;
   model?: string;
   reasoningEffort?: string;
+  /** Effective native runtime permission mode ID (or null/undefined to use engine default). */
+  runtimeMode?: string | null;
   instructions: string;
   mcp?: WorkerMcpLaunch;
   hostMcp?: HostedMcpServerSpec;
@@ -503,13 +505,20 @@ async function codex(options: CliWorkerOptions, executable: string) {
       });
       for (const name of Object.keys(config.mcp_servers ?? {})) disabledServers[name] = { enabled: false };
     }
+    const codexPermission = options.verification
+      ? {
+          sandbox: 'read-only',
+          approvalPolicy: 'never',
+          ephemeral: true,
+          allowProviderModelFallback: false,
+          baseInstructions: options.instructions,
+        }
+      : resolveCodexModeParams(options.runtimeMode);
     const common = {
       cwd: options.cwd,
       ...(options.model ? { model: options.model } : {}),
       developerInstructions: options.instructions,
-      sandbox: options.verification ? 'read-only' : 'workspace-write',
-      approvalPolicy: options.verification ? 'never' : 'on-request',
-      ...(options.verification ? { ephemeral: true, allowProviderModelFallback: false, baseInstructions: options.instructions } : { approvalsReviewer: 'auto_review' }),
+      ...codexPermission,
       config: options.verification ? {
         mcp_servers: disabledServers, web_search: 'disabled', project_doc_max_bytes: 0, 'skills.include_instructions': false,
         'features.memories': false, 'features.plugins': false, 'features.skip_host_skill_discovery': true,
@@ -548,6 +557,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
   return {
     get ended() { return proc.ended; },
     sessionId: threadId,
+    setMode: undefined as ((modeId: string) => Promise<void>) | undefined,
     async send(text: string): Promise<string | void> {
       const input = [{ type: 'text', text, text_elements: [] }];
       const messageId = randomUUID();
@@ -617,6 +627,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
     ...tools.map((tool) => `mcp__${server}__${tool}`),
   ]);
   const disallowedTools = options.disallowedTools?.filter(Boolean) ?? [];
+  const effectivePermissionMode = options.verification ? 'dontAsk' : (options.runtimeMode?.trim() || 'auto');
   const buildArgs = (includeDisallowed: boolean) => [
     '--print',
     '--verbose',
@@ -627,7 +638,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
     ...(options.streamPartial ? ['--include-partial-messages'] : []),
     '--replay-user-messages',
     '--permission-mode',
-    options.verification ? 'dontAsk' : 'auto',
+    effectivePermissionMode,
     ...(options.verification ? ['--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'] : []),
     '--permission-prompt-tool',
     'stdio',
@@ -868,7 +879,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
   };
   try {
     await control('initialize');
-    if (!options.verification) await control('set_permission_mode', { mode: 'auto' });
+    if (!options.verification) await control('set_permission_mode', { mode: effectivePermissionMode });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     await proc.close();
@@ -880,6 +891,10 @@ async function claude(options: CliWorkerOptions, executable: string) {
   return {
     get ended() { return proc.ended; },
     sessionId,
+    async setMode(modeId: string): Promise<void> {
+      if (proc.ended) throw new Error('Worker process is closing');
+      await control('set_permission_mode', { mode: modeId });
+    },
     async send(text: string): Promise<string | void> {
       const uuid = randomUUID();
       if (proc.ended) throw new Error('Worker process is closing');
@@ -931,7 +946,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     args: ['acp', '--process-per-session', ...(options.verification ? ['--include-default-customizations=false', '--sandbox'] : [])],
     displayName: 'Antigravity',
     isAntigravity: true,
-    mode: options.verification ? null : 'auto',
+    mode: options.verification ? null : (options.runtimeMode?.trim() || 'auto'),
     events: new TurnEvents(options),
     actionTarget,
     redact: options.redact,
@@ -949,12 +964,33 @@ async function customAcp(options: CliWorkerOptions, executable: string) {
     args: [...launch.args],
     displayName: launch.display_name,
     isAntigravity: false,
-    mode: launch.mode ?? null,
+    mode: options.verification ? null : (options.runtimeMode?.trim() || launch.mode || null),
     customEnv: launch.env,
     events: new TurnEvents(options),
     actionTarget,
     redact: options.redact,
   });
+}
+
+/** Map a Crewden Codex `runtime_mode` ID to native Codex thread sandbox/approvalPolicy/approvalsReviewer params. */
+export function resolveCodexModeParams(modeId: string | null | undefined): {
+  sandbox: string;
+  approvalPolicy: string;
+  approvalsReviewer?: string;
+} {
+  switch (modeId?.trim()) {
+    case 'read-only':
+      return { sandbox: 'read-only', approvalPolicy: 'on-request' };
+    case 'on-request':
+      return { sandbox: 'workspace-write', approvalPolicy: 'on-request' };
+    case 'workspace-full-auto':
+      return { sandbox: 'workspace-write', approvalPolicy: 'never' };
+    case 'danger-full-access':
+      return { sandbox: 'danger-full-access', approvalPolicy: 'never' };
+    case 'auto-review':
+    default:
+      return { sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' };
+  }
 }
 
 const builtinCliDrivers = { codex, claude, antigravity };

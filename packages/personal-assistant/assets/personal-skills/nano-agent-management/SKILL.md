@@ -49,7 +49,7 @@ description: "仅主 PA。查看其他自有助手的配置、工作目录、职
    - **切换主运行引擎（`main_runtime`）**：先用 `get` 核对目标电脑。内置 `dsh` 需已配置 API 模型，外部 CLI（含 `acp:<slug>`）须 `ready_for_main=true`。用 `changes.main_runtime` 切换时，未指定的模型与推理档位回到新引擎默认，勿照搬原配置。切换后开启新上下文。新消息到达时按会话和当前权限选取相关历史原文、操作结果和回执，不额外生成摘要。根主会话可用 `read_handoff` 只读补查，旧记录不构成新授权。
    - 从 `dsh` 切往外部 CLI 会自动清理备用模型链、`approval_mode`和 `plugin_management`。Super 至少需要一个电脑已开放且兼容的后台引擎。选择主引擎不授予后台资格。若显式策略含不兼容的 `dsh`，先请主人选择兼容策略，不擅自恢复为跟随全部。Native 保留休眠策略。须先获得主人明确指令或确认后再提交。
    - **放宽协作范围**：如从私有（`owner_only`）或项目级（`project`）放宽为团队公开（`team`），简述将对哪些人开放可见性、联系与 Work 轨迹。
-   - **放宽权限与安全边界**：如开启高敏能力（如 `computer_use`）。
+   - **放宽权限与安全边界**：如开启高敏能力（如 `computer_use`）或修改独立助手的权限模式（`runtime_mode`）。修改 `runtime_mode` 需通过 `crewden` 的 `agent.update` 交主人点卡确认（切往高权限模式前简要说明风险；共享给团队/项目的助手额外提醒影响范围）；同引擎切换保留会话上下文，若该助手正在处理当前轮次则在下一轮生效。切换主运行引擎时 `runtime_mode` 自动重置为跟随新引擎默认。不得通过 `pa.update` 修改 PA 自身的 `runtime_mode`（须由主人在聊天页权限胶囊或设置页亲自操作）。权限模式变更与当前档位仅对主人本人可见，不在非主人会话泄露。
    - **改写职责**。明确要求的非空改写有上一版保护时直接办理。返回 `recoverable=true` 后告知可要求恢复上一版。主人另行提出恢复时通过 `crewden` 提交 `agent.restore_role`，使用原改写返回的版本作 `expected_role_version`。后来又有变化时停止，不能用更新后的版本覆盖。清空将回到未设置状态。
 
 3. **启用 / 停用独立助手（`action="set_enabled"`）**：
@@ -67,8 +67,8 @@ description: "仅主 PA。查看其他自有助手的配置、工作目录、职
 
 ## 局部修改规则与硬边界
 
-- 内置引擎新建时固定 Codex 审批策略，暂时不可修改，即使主人确认也不要提交或清空 `approval_mode`。这不影响切换主运行引擎。
-- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。可修改字段清单（与服务端 `ALLOWED_CHANGE_KEYS` 对齐）：`display_name`、`description`（私人简介）、`main_runtime`、`default_model`、`model_fallbacks`、`reasoning_effort`、`collaboration_scope`、`skills`（禁用名单）、`tool_allowlist`、`features`、`execution_mode`（Global 专属：`native` | `super`，切换需无活跃任务并开启新上下文）、`worker_policy`、`heartbeat`（`approval_mode` 为只读不可修改，`skills_selection_mode` 固定为 `explicit_denylist`）。
+- **权限模式（`runtime_mode`）**：所有主引擎（内置 `dsh` 与外部 CLI / 自定义 ACP）统一通过 `runtime_mode` 配置权限模式（`null` 表示跟随电脑默认），读取结果同时包含 `effective_runtime_mode` 与风险级别；内置引擎支持 `ask`（手动确认）、`smart`（智能守护，默认）、`full-auto`（本地全自动），外部引擎沿用各自原生模式名（从 `get` 返回的 `capabilities.worker_runtimes[].available_modes` 核对）。不要再提交旧的 `approval_mode`。修改独立助手的 `runtime_mode` 须通过 `crewden` 的 `agent.update` 交主人审批；不得通过 `pa.update` 修改 PA 自身 `runtime_mode`。
+- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`runtime_mode`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。可修改字段清单（与服务端 `ALLOWED_CHANGE_KEYS` 对齐）：`display_name`、`description`（私人简介）、`main_runtime`、`runtime_mode`、`default_model`、`model_fallbacks`、`reasoning_effort`、`collaboration_scope`、`skills`（禁用名单）、`tool_allowlist`、`features`、`execution_mode`（Global 专属：`native` | `super`，切换需无活跃任务并开启新上下文）、`worker_policy`、`heartbeat`（`skills_selection_mode` 固定为 `explicit_denylist`）。
 - **`skills` 是禁用名单（`explicit_denylist`）**：`changes.skills` **只列要禁用的 Skill 名称**，`[]` 表示启用全部已发现 Skill。切勿把全部已启用 Skill 填入 `changes.skills`。
 - **Feature 静态依赖须同次满足**：参考 `get` 返回的 `capabilities.features[].requires`。开启带依赖的 Feature（例如开启 `cron_scheduling` 需同时在 `tool_allowlist` 包含 `schedule_create`/`schedule_list`/`schedule_view`/`schedule_edit`；开启 `computer_use` 需包含 `computer_use` 工具且不禁用 `nano-computer-use`；开启 `task_graph` 需同时开启 `cron_scheduling` 并包含 `task_graph` 工具）时，在同一 `changes` 中补齐所需 `features`/`tool_allowlist` 并确保依赖 Skill 未被禁用。
 - **职责约定（`update_role`）**：遵循 `nano-role-agreement` 的统一角色标准（克制正面、不复制无关私人历史或密钥），长度不超过 2,000 个 UTF-16 码元；传入空字符串 `""` 表示清空。始终携带从 `get` / `get_role` 取得的 `expected_role_version`（未设置时传 `null`）。

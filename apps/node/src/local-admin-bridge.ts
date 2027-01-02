@@ -245,17 +245,18 @@ export type BridgeRuntimeUpdateOutcome =
       worker_runtimes: WorkerRuntimeCatalogItem[];
       tool_approval_model: string | null;
       guardrail?: GuardrailStatus | null;
+      runtime_default_modes?: Record<string, string | null>;
     }
   | { kind: 'error'; status: number; code: string; message: string }
   | { kind: 'timeout' }
   | { kind: 'receipt_lost'; error: string }
   | { kind: 'unreachable' };
 
-/** Request an online hot update of `worker_runtimes` / `tool_approval_model` over `LocalNodeBridge` IPC. */
+/** Request an online hot update of `worker_runtimes` / `tool_approval_model` / `runtime_default_modes` over `LocalNodeBridge` IPC. */
 export async function requestBridgeUpdateRuntimeSettings(
   configPath: string,
   ownerId: string,
-  patch: { worker_runtimes?: WorkerRuntime[]; tool_approval_model?: string | null },
+  patch: { worker_runtimes?: WorkerRuntime[]; tool_approval_model?: string | null; runtime_default_modes?: Record<string, string | null> },
   timeoutMs = DEFAULT_RUNTIME_SETTINGS_BRIDGE_TIMEOUT_MS,
 ): Promise<BridgeRuntimeUpdateOutcome> {
   const transport = await sendBridgeRpcFrame(
@@ -283,6 +284,8 @@ export async function requestBridgeUpdateRuntimeSettings(
           ? 409
           : code === 'invalid_worker_runtimes' ||
               code === 'unregistered_approval_model' ||
+              code === 'invalid_runtime_mode' ||
+              code === 'unsupported_runtime_mode' ||
               code === 'invalid_node_runtime_settings'
             ? 422
             : 500;

@@ -11,6 +11,7 @@ import { isMainAgentRuntime, normalizeAgentWorkerPolicy, type AgentWorkerPolicy,
 export type AgentConfigurationFields = {
   agent_id?: string;
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
   display_name?: string | null;
   skills?: string[] | null;
   skills_selection_mode?: 'explicit_denylist' | null;
@@ -53,6 +54,7 @@ export interface ConfigurationResult {
   candidate_fingerprint?: string;
   status?: string;
   reason?: 'applying' | 'waiting_idle';
+  mode_apply_timing?: 'immediate' | 'next_turn';
   agent?: AgentConfigurationFields | null;
   error_code?: string;
   message?: string;
@@ -76,7 +78,7 @@ function record(value: unknown): Record<string, unknown> {
 export function parseAgentConfigurationFields(value: unknown): AgentConfigurationFields {
   const p = record(value);
   for (const key of ['agent_id','work_mode','create_operation_id'] as const) field(p, key, text);
-  for (const key of ['display_name','default_model','reasoning_effort','workspace_root','heartbeat_json'] as const) field(p, key, nullableText);
+  for (const key of ['display_name','default_model','reasoning_effort','workspace_root','heartbeat_json','runtime_mode'] as const) field(p, key, nullableText);
   field(p, 'skills_selection_mode', value => value === null || value === 'explicit_denylist');
   for (const key of ['tool_allowlist','model_fallbacks'] as const) field(p, key, strings);
   field(p, 'collaboration_scope', isCollaborationScope);

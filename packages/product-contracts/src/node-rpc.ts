@@ -52,6 +52,7 @@ const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previ
   runtime_verification:runtimeVerification.optional(),authorization_deadline:z.number().optional(),authorization_timeout_ms:z.number().nonnegative().optional(),agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
   reason:z.enum(['applying','waiting_idle']).optional(),
+  mode_apply_timing:z.enum(['immediate','next_turn']).optional(),
   agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
 export const desktopPermissionState = z.enum([
@@ -305,11 +306,13 @@ export const nodeCommands = {
     z.object({
       worker_runtimes:z.array(workerRuntimeSchema).nonempty().optional(),
       tool_approval_model:text.nullable().optional(),
-    }).refine(value => value.worker_runtimes !== undefined || value.tool_approval_model !== undefined),
+      runtime_default_modes:z.record(text,text.nullable()).optional(),
+    }).refine(value => value.worker_runtimes !== undefined || value.tool_approval_model !== undefined || value.runtime_default_modes !== undefined),
     z.object({
       worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
       tool_approval_model:text.nullish(),
       guardrail:guardrailStatusSchema.nullish(),
+      runtime_default_modes:z.record(text,text.nullable()).optional(),
       ...failure,
     }).refine(
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,

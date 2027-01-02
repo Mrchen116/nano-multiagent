@@ -309,7 +309,7 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
     ).run(personalBinding.node_id, personalBinding.owner_id, personalBinding.node_id, personalBinding.owner_id);
   }
   db.prepare(`UPDATE agent_profiles SET is_stale=1,staled_at=datetime('now'),description='',workspace_root=NULL,
-    workspace_is_default=NULL,default_model=NULL,model_fallbacks_json='[]',reasoning_effort=NULL,approval_mode=NULL,
+    workspace_is_default=NULL,default_model=NULL,model_fallbacks_json='[]',reasoning_effort=NULL,approval_mode=NULL,runtime_mode=NULL,
     features_json='{}',skills_json='[]',skills_selection_mode='explicit_denylist',tool_allowlist_json='[]',heartbeat_json=NULL
     WHERE agent_id=?`).run(id);
   return affected;

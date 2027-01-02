@@ -6,6 +6,7 @@ import {
   acpLaunchSignature,
   approvalDefaults,
   DEFAULT_DREAMING_SCHEDULE,
+  defaultModeForBuiltinRuntime,
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
   presentPermissionRequest,
@@ -182,6 +183,8 @@ interface LiveSessionSlot {
   closing?: Promise<void>;
   driver?: CliDriver;
   acpLaunchSignature?: string;
+  appliedRuntimeMode?: string | null;
+  pendingModeApply?: string | null;
   gateway?: HostMcpGateway;
   retiring?: RetiringSessionResources;
   workers?: LocalCliWorkers;
@@ -441,34 +444,112 @@ export class CliMainRuntime {
     this.started = true;
   }
 
-  /** Add or update a managed agent configuration inside this partition. */
-  registerAgent(config: AgentConfiguration): void {
-    const prev = this.agents.get(config.agentId);
-    this.agents.set(config.agentId, config);
-    if (prev) {
-      const modelChanged = prev.model !== config.model || prev.reasoningEffort !== config.reasoningEffort || prev.revision !== config.revision;
-      if (modelChanged) {
-        for (const slot of this.sessions.values()) {
-          if (slot.agentId !== config.agentId) continue;
-          if (slot.activeTurn) slot.activeTurn.handoffRevision = (slot.activeTurn.handoffRevision ?? 0) + 1;
-          const ledger = this.ledgerFor(config.agentId);
-          // A resumed native session can retain its explicit model or effort. Clearing either
-          // requires a fresh session to use the same defaults as the verified candidate.
-          if (prev.mainRuntime === config.mainRuntime && ((prev.model && !config.model)
-            || (prev.reasoningEffort && !config.reasoningEffort)) && ledger.getSession(slot.sessionId)?.cliSessionId) {
-            ledger.updateCliSessionId(slot.sessionId, null);
-            slot.rehydrated = 'reset';
-          }
-          ledger.updateModelAndEffort(slot.sessionId, config.model || null, config.reasoningEffort ?? null);
-          ledger.setConfigDirty(slot.sessionId, !!slot.controller);
-          if (slot.state === 'idle_warm') {
-            void this.hibernateSession(slot).catch(error => {
-              console.warn(`[CliMainRuntime] Failed to hibernate session ${slot.sessionId} after config update:`, error);
-            });
-          }
+  private resolveEffectiveRuntimeMode(cfg: AgentConfiguration | undefined): string | null {
+    if (!cfg) return null;
+    if (typeof cfg.runtimeMode === 'string' && cfg.runtimeMode.trim()) {
+      return cfg.runtimeMode.trim();
+    }
+    const mainRt = cfg.mainRuntime;
+    if (!mainRt || mainRt === 'dsh') return null;
+    const catalogItem = this.workerCatalog?.find(item => item.runtime === mainRt);
+    if (typeof catalogItem?.default_mode === 'string' && catalogItem.default_mode.trim()) {
+      return catalogItem.default_mode.trim();
+    }
+    if (isCustomAcpWorkerRuntime(mainRt)) {
+      return this.acpWorkers.get(mainRt)?.mode?.trim() || null;
+    }
+    return defaultModeForBuiltinRuntime(mainRt);
+  }
+
+  private hasPendingApprovalsForSession(sessionId: string): boolean {
+    for (const entry of this.pendingApprovals.values()) {
+      if (entry.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+
+  private async applyRuntimeModeToSlot(
+    slot: LiveSessionSlot,
+    effectiveMode: string | null,
+  ): Promise<'immediate' | 'next_turn'> {
+    if (slot.state === 'running' || slot.activeTurn || this.hasPendingApprovalsForSession(slot.sessionId)) {
+      slot.pendingModeApply = effectiveMode;
+      return 'next_turn';
+    }
+    slot.pendingModeApply = undefined;
+    if (slot.state === 'idle_warm' && slot.driver && !slot.driver.ended) {
+      if (effectiveMode && typeof slot.driver.setMode === 'function') {
+        try {
+          await slot.driver.setMode(effectiveMode);
+          slot.appliedRuntimeMode = effectiveMode;
+          return 'immediate';
+        } catch (error) {
+          // Fall back to session-preserving hibernate (retaining cliSessionId) if live setMode is unsupported or fails.
+          console.warn(`[CliMainRuntime] Live setMode failed for session ${slot.sessionId}, hibernating with preserved session:`, error);
+          await this.hibernateSession(slot);
+          return 'immediate';
         }
       }
+      await this.hibernateSession(slot);
+      return 'immediate';
     }
+    return 'immediate';
+  }
+
+  private async applyAgentConfiguration(config: AgentConfiguration): Promise<'immediate' | 'next_turn' | undefined> {
+    const prev = this.agents.get(config.agentId);
+    this.agents.set(config.agentId, config);
+    if (!prev) return undefined;
+    const runtimeChanged = prev.mainRuntime !== config.mainRuntime;
+    const executionChanged = runtimeChanged
+      || prev.model !== config.model
+      || prev.reasoningEffort !== config.reasoningEffort
+      || prev.workspace !== config.workspace
+      || prev.systemPrompt !== config.systemPrompt
+      || prev.executionMode !== config.executionMode
+      || JSON.stringify(prev.toolAllowlist ?? null) !== JSON.stringify(config.toolAllowlist ?? null)
+      || JSON.stringify(prev.features ?? null) !== JSON.stringify(config.features ?? null)
+      || JSON.stringify(prev.skillSelection ?? null) !== JSON.stringify(config.skillSelection ?? null)
+      || JSON.stringify(prev.workerPolicy ?? null) !== JSON.stringify(config.workerPolicy ?? null);
+    if (executionChanged) {
+      for (const slot of this.sessions.values()) {
+        if (slot.agentId !== config.agentId) continue;
+        if (slot.activeTurn) slot.activeTurn.handoffRevision = (slot.activeTurn.handoffRevision ?? 0) + 1;
+        const ledger = this.ledgerFor(config.agentId);
+        // A resumed native session can retain its explicit model or effort. Clearing either
+        // requires a fresh session to use the same defaults as the verified candidate.
+        if (prev.mainRuntime === config.mainRuntime && ((prev.model && !config.model)
+          || (prev.reasoningEffort && !config.reasoningEffort)) && ledger.getSession(slot.sessionId)?.cliSessionId) {
+          ledger.updateCliSessionId(slot.sessionId, null);
+          slot.rehydrated = 'reset';
+        }
+        ledger.updateModelAndEffort(slot.sessionId, config.model || null, config.reasoningEffort ?? null);
+        ledger.setConfigDirty(slot.sessionId, !!slot.controller);
+        if (slot.state === 'idle_warm') {
+          void this.hibernateSession(slot).catch(error => {
+            console.warn(`[CliMainRuntime] Failed to hibernate session ${slot.sessionId} after config update:`, error);
+          });
+        }
+      }
+      return undefined;
+    }
+    const prevMode = this.resolveEffectiveRuntimeMode(prev);
+    const nextMode = this.resolveEffectiveRuntimeMode(config);
+    if (prevMode === nextMode) return undefined;
+    let timing: 'immediate' | 'next_turn' = 'immediate';
+    for (const slot of this.sessions.values()) {
+      if (slot.agentId !== config.agentId) continue;
+      const slotTiming = await this.applyRuntimeModeToSlot(slot, nextMode);
+      if (slotTiming === 'next_turn') timing = 'next_turn';
+    }
+    return timing;
+  }
+
+  /** Add or update a managed agent configuration inside this partition. */
+  registerAgent(config: AgentConfiguration): void {
+    void this.applyAgentConfiguration(config).catch(error => {
+      console.warn(`[CliMainRuntime] Failed to apply agent configuration for ${config.agentId}:`, error);
+    });
   }
 
   /** Remove an agent from this partition (closing active CLI processes & ledgers). */
@@ -965,14 +1046,29 @@ export class CliMainRuntime {
         return { nowMs: Math.max(0, Math.trunc(this.nowMs())) };
       }
 
-      case 'runtime.workers.catalog.updated':
+      case 'runtime.workers.catalog.updated': {
+        const previousModes = new Map<string, string | null>();
+        for (const cfg of this.agents.values()) {
+          if (!cfg.runtimeMode) previousModes.set(cfg.agentId, this.resolveEffectiveRuntimeMode(cfg));
+        }
         if (Array.isArray(params.workerCatalog)) {
           this.workerCatalog = params.workerCatalog as WorkerRuntimeCatalogItem[];
         }
         if (Array.isArray(params.acpWorkers)) {
           this.setAcpWorkers(params.acpWorkers as ResolvedAcpWorkerLaunchConfig[]);
         }
+        for (const cfg of this.agents.values()) {
+          if (cfg.runtimeMode) continue;
+          const prevMode = previousModes.get(cfg.agentId) ?? null;
+          const nextMode = this.resolveEffectiveRuntimeMode(cfg);
+          if (prevMode === nextMode) continue;
+          for (const slot of this.sessions.values()) {
+            if (slot.agentId !== cfg.agentId) continue;
+            await this.applyRuntimeModeToSlot(slot, nextMode);
+          }
+        }
         return { ok: true };
+      }
 
       case 'runtime.approval.reviewer.updated':
         return { ok: true };
@@ -1393,8 +1489,12 @@ export class CliMainRuntime {
             if (architectureChanged) this.sessions.delete(slot.sessionId);
           }
         }
-        this.registerAgent(cfg);
-        return { effective: true, revision: cfg.revision };
+        const modeApplyTiming = await this.applyAgentConfiguration(cfg);
+        return {
+          effective: true,
+          revision: cfg.revision,
+          ...(modeApplyTiming ? { mode_apply_timing: modeApplyTiming } : {}),
+        };
       }
 
       case 'configuration.restrictChat': {
@@ -2433,11 +2533,30 @@ export class CliMainRuntime {
       ledger.setConfigDirty(slot.sessionId, false);
       detachNeeded = true;
     }
+    const pendingMode = slot.pendingModeApply;
+    const hasDeferredMode = pendingMode !== undefined && !this.hasPendingApprovalsForSession(slot.sessionId);
+    if (hasDeferredMode) {
+      slot.pendingModeApply = undefined;
+      if (!detachNeeded && slot.driver && !slot.driver.ended && !(pendingMode && typeof slot.driver.setMode === 'function')) {
+        detachNeeded = true;
+      }
+    }
     if (!slot.interrupting && !this.recovering.has(slot.agentId) && slot.queuedInputs.length) {
       if (detachNeeded) {
         void this.detachDriver(slot).catch(error => {
           console.warn(`[CliMainRuntime] Failed to detach dirty CLI driver for session ${slot.sessionId}:`, error);
         });
+        this.startQueuedTurn(slot);
+        return;
+      }
+      if (hasDeferredMode && pendingMode && slot.driver && !slot.driver.ended && typeof slot.driver.setMode === 'function') {
+        void slot.driver.setMode(pendingMode).then(
+          () => { slot.appliedRuntimeMode = pendingMode; },
+          () => this.detachDriver(slot),
+        ).finally(() => {
+          this.startQueuedTurn(slot);
+        });
+        return;
       }
       this.startQueuedTurn(slot);
       return;
@@ -2447,6 +2566,12 @@ export class CliMainRuntime {
     if (canStayWarm) {
       slot.state = 'idle_warm';
       this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
+      if (hasDeferredMode && pendingMode && slot.driver && typeof slot.driver.setMode === 'function') {
+        void slot.driver.setMode(pendingMode).then(
+          () => { slot.appliedRuntimeMode = pendingMode; },
+          () => this.hibernateSession(slot),
+        );
+      }
       this.scheduleIdleHibernation(slot);
       return;
     }
@@ -2715,6 +2840,7 @@ export class CliMainRuntime {
       ownerId: sessionHeader?.ownerId || cfg.personal?.ownerId || undefined,
     });
 
+    const effectiveRuntimeMode = this.resolveEffectiveRuntimeMode(cfg);
     const launchDriver = async (cliSessionId?: string) =>
       openCliWorker({
         signal, onActivity,
@@ -2728,6 +2854,7 @@ export class CliMainRuntime {
         sessionId: cliSessionId,
         model: cfg.model || undefined,
         reasoningEffort: cfg.reasoningEffort,
+        runtimeMode: effectiveRuntimeMode,
         instructions: promptData.prompt,
         hostMcp: {
           server: 'nano-host',
@@ -2899,6 +3026,7 @@ export class CliMainRuntime {
 
     try {
       slot.driver = await launchDriver(resumeCliSessionId);
+      slot.appliedRuntimeMode = effectiveRuntimeMode;
       ledger.updateCliSessionId(slot.sessionId, slot.driver.sessionId);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

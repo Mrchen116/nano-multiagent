@@ -256,9 +256,11 @@ it('executes refresh_workers, update_runtime_settings, upsert_acp_worker, and de
   const opencodeWithModes = getWithModes.runtime_settings.worker_runtimes.find((r: any) => r.runtime === 'acp:opencode');
   expect(opencodeWithModes.acp.default_mode).toBe('default');
   expect(opencodeWithModes.acp.available_modes).toEqual([
-    { id: 'default', name: 'Default', description: 'Ask before edits.' },
-    { id: 'auto', name: 'Auto', description: 'Approve routine actions automatically.' },
+    { id: 'default', name: 'Default', description: 'Ask before edits.', risk_tier: 'conservative' },
+    { id: 'auto', name: 'Auto', description: 'Approve routine actions automatically.', risk_tier: 'balanced' },
   ]);
+  expect(opencodeWithModes.available_modes).toEqual(opencodeWithModes.acp.available_modes);
+  expect(opencodeWithModes.default_mode).toBe('default');
   f.ctx.gateway.request = originalRequest;
 
   expect(await f.call({ action: 'delete_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:kimi' })).toMatchObject({ status: 'deleted', runtime_id: 'acp:kimi' });

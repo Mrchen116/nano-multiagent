@@ -350,6 +350,8 @@ export function installWorkerCatalog(options: WorkerOptions) {
         model_probe_status: item.model_probe_status,
         default_model: item.default_model,
         models: item.models,
+        available_modes: item.available_modes ?? [],
+        default_mode: item.default_mode ?? null,
         acp: item.acp ?? null,
       })),
     );
@@ -405,10 +407,14 @@ export function installWorkerCatalog(options: WorkerOptions) {
   async function applyNodeRuntimeSettings(patch: {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
+    runtime_default_modes?: Record<string, string | null>;
   }) {
     return mutate(async () => {
-      const applied = await configuration.persistRuntimeSettings(patch);
+      const currentCatalog = await workerModelCatalog.immediateSnapshot();
+      const applied = await configuration.persistRuntimeSettings(patch, currentCatalog);
       const guardrail = configuration.guardrailStatus();
+      const changedModesSet = new Set<WorkerRuntime>(applied.changedDefaultModeRuntimes);
+      const inheritingDshUpdates: AgentConfiguration[] = [];
       for (const agentCfg of projectedAgents()) {
         if (applied.workerRuntimesChanged) {
           refreshWorkerGrants(agentCfg, applied.workerRuntimes);
@@ -420,14 +426,39 @@ export function installWorkerCatalog(options: WorkerOptions) {
             delete agentCfg.approval.reviewer;
           }
         }
+        if (
+          applied.runtimeDefaultModesChanged
+          && (agentCfg.mainRuntime ?? 'dsh') === 'dsh'
+          && !agentCfg.runtimeMode
+          && changedModesSet.has('dsh')
+        ) {
+          const stored = configuration.current(agentCfg.agentId);
+          if (stored && !stored.runtime_mode && stored.approval_mode === null) {
+            const refreshed = configuration.runtime(stored);
+            agentCfg.approval = refreshed.approval;
+            inheritingDshUpdates.push(refreshed);
+          }
+        }
         agentCfg.guardrailEnabled = agentCfg.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? guardrail.enabled : true;
       }
       // Never block hot-apply on cold executable discovery or slow CLI auth probes.
       const probesWarm = workerModelCatalog.hasCachedProbes();
       const catalog = await workerModelCatalog.immediateSnapshot();
       const propagationTasks: Promise<unknown>[] = [];
-      if (applied.workerRuntimesChanged && probesWarm) {
+      if ((applied.workerRuntimesChanged && probesWarm) || applied.runtimeDefaultModesChanged) {
         propagationTasks.push(fanOutWorkerCatalog(catalog, applied.workerRuntimes).catch(reportError));
+      }
+      for (const refreshedDsh of inheritingDshUpdates) {
+        const part = runtime.forAgent(refreshedDsh.agentId);
+        if (part.key !== 'cli-main' && part.runtime.available) {
+          propagationTasks.push(
+            withPartitionTimeout(
+              part.key,
+              'configuration.apply',
+              part.runtime.request('configuration.apply', refreshedDsh),
+            ).catch(reportError),
+          );
+        }
       }
       if (applied.approvalModelChanged) {
         const revision = ++approvalRevision;
@@ -445,8 +476,8 @@ export function installWorkerCatalog(options: WorkerOptions) {
       if (propagationTasks.length > 0) {
         await awaitBounded(Promise.allSettled(propagationTasks), propagationWaitMs);
       }
-      if (applied.workerRuntimesChanged || applied.approvalModelChanged) {
-        // worker_runtimes and tool_approval_model are projected outside ConfigurationInspector;
+      if (applied.workerRuntimesChanged || applied.approvalModelChanged || applied.runtimeDefaultModesChanged) {
+        // worker_runtimes, tool_approval_model, and runtime_default_modes are projected outside ConfigurationInspector;
         // notify IM without invalidating the warm tool/skill inspector or aborting in-flight inspections.
         notifyImCapabilitiesChanged();
       }
@@ -469,6 +500,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
         worker_runtimes: catalog,
         tool_approval_model: applied.approvalModel,
         guardrail,
+        runtime_default_modes: applied.runtimeDefaultModes,
       };
     });
   }
