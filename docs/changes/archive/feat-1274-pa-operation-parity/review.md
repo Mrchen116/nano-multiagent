@@ -1,6 +1,8 @@
-# 1270 委托能力实施审查
+# 1274 委托能力实施审查
 
 ## 范围与版本
+
+- 编号沿革。原 PR [#1075](https://github.com/Mrchen116/nano-multiagent/pull/1075) 在 `23ff75d79` 完成验证。其间 [#1071](https://github.com/Mrchen116/nano-multiagent/pull/1071) 先合入并登记 1270。此单改为 1274，保留历史提交、当时的编号及证据路径。
 
 - validated_at: `c4180dd07`
 - effective_through: `e6e614e70`

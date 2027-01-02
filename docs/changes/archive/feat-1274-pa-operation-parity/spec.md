@@ -1,4 +1,4 @@
-# feat-1270 让主人通过 PA 完成 Crewden 中合理可委托的操作
+# feat-1274 让主人通过 PA 完成 Crewden 中合理可委托的操作
 
 ## Relations
 

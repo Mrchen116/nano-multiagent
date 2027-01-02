@@ -1,4 +1,4 @@
-# 1270 给主 PA 的操作清单与调用方式
+# 1274 给主 PA 的操作清单与调用方式
 
 以 PR [#1075](https://github.com/Mrchen116/nano-multiagent/pull/1075) 的 `e6e614e70` 为准。这里的 PA 指与主人绑定的主个人助手。普通助手、子 Agent 和后台 Worker 不因此获得主人的代办权限。
 

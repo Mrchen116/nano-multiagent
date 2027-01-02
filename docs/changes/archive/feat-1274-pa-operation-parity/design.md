@@ -1,4 +1,4 @@
-# feat-1270 让主人通过 PA 办理 Crewden 操作 — 技术方案
+# feat-1274 让主人通过 PA 办理 Crewden 操作 — 技术方案
 
 > 按首文档的原子操作和客户端例外修正更新。原方案基线 origin/develop@db08dd311，实施集成基线 aa4b06ae9。
 
