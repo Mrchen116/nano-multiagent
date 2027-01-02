@@ -296,6 +296,7 @@ export function assemblePersonalAssistantRuntime(
             agent_id: string;
             conversation_id: string;
             schedule_id: string;
+            bound_session_id?: string;
           }),
         },
       };

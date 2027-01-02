@@ -98,7 +98,17 @@ it.each([
       await expect.poll(async () => (await rpc.request('session.lookup', { sessionId, inputId: sessionId }) as { terminal?: unknown }).terminal,
         { timeout: 10000 }).toBeTruthy();
     }
-    expect(scheduler.catalog('a', 'group')).toHaveLength(1);
+    const [groupTask] = scheduler.catalog('a', 'group');
+    expect(groupTask).toBeTruthy();
+    // Host-bridged DSH wait inspection must distinguish cross-session mismatch from missing schedules.
+    expect(await rpc.request('schedule.wait.inspect', {
+      agentId: 'a',
+      sessionId: 'dm',
+      scheduleId: groupTask!.id,
+    })).toMatchObject({
+      valid: false,
+      reason_code: 'owner_or_session_mismatch',
+    });
     const due = start + 3600000;
     if (loseAck) {
       expect(await scheduler.tickDue(due)).toBe(0);

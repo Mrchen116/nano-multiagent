@@ -163,3 +163,29 @@ it('advances a recurring schedule to the next recurrence when an unverified prio
     inputId: `schedule:${task.id}:${nextDue}`,
   });
 });
+
+it('suppresses repeated -32004 missing-binding lookup errors across ticks while preserving recurrence recovery', async () => {
+  const { bind, scheduler, submit, lookup } = setup();
+  const task = await scheduler.create('a', 'group', {
+    title: 'Hourly', prompt: 'Ping', rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=HOURLY',
+  });
+  submit.mockRejectedValueOnce(Error('ACK lost before admission'));
+  expect(await scheduler.tickDue(due)).toBe(0);
+  bind('replacement', 'replacement-chat');
+  scheduler.rebindAgentSessions('a', 'replacement', 'group');
+  lookup.mockRejectedValue(Object.assign(new Error('Session has no trusted product binding'), { code: -32004 }));
+
+  // Repeated ticks before next recurrence must not throw error storms or replay unconfirmed 09:00.
+  await expect(scheduler.tickDue(due + 2_000)).resolves.toBe(0);
+  await expect(scheduler.tickDue(due + 4_000)).resolves.toBe(0);
+  expect(submit).toHaveBeenCalledTimes(1);
+
+  // Next recurrence abandons unconfirmed 09:00 and delivers 10:00 cleanly.
+  const nextDue = due + 3_600_000;
+  await expect(scheduler.tickDue(nextDue)).resolves.toBe(1);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[1]?.[0]).toMatchObject({
+    sessionId: 'replacement',
+    inputId: `schedule:${task.id}:${nextDue}`,
+  });
+});
