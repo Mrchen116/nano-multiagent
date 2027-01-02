@@ -1,7 +1,7 @@
 import {postViewerFrame, viewerHostMessage} from '@nano/product-contracts/window-bridge';
 import * as React from 'react';
 import * as Cordis from '@deepseek-ai/cordis';
-import { staticModules } from './static-modules.js';
+import { createViewerModules, staticModules } from './static-modules.js';
 import sessionRemote from '@deepseek-ai/dsh-api-session-controller/remote';
 import trajectoryRemote from '@deepseek-ai/dsh-client-ui-trajectory/remote';
 import commandsRemote from '@deepseek-ai/dsh-commands/remote';
@@ -24,7 +24,8 @@ Object.defineProperty(window, 'localStorage', { value: {
 } });
 const status = (state, message) => postViewerFrame(parent, { type: 'viewer-status', state, message });
 let dispose = () => {};
-window.addEventListener('pagehide', () => dispose(), { once: true });
+const onPageHide = () => dispose();
+window.addEventListener('pagehide', onPageHide, { once: true });
 
 function loadScript(url) {
   return new Promise((resolve, reject) => {
@@ -38,19 +39,8 @@ function loadScript(url) {
 }
 
 async function loadNativeModules() {
-  const base = new URL('./', location.href);
-  const target = { mode: 'queue', pendingQueue: [], load(registration) { this.pendingQueue.push(registration); } };
-  window.__ModuleLoader__ = target;
-  const manifest = structuredClone(__NANO_TRAJECTORY_MANIFEST__);
-  for (const entry of manifest.modules) entry.url = new URL(entry.url, base).href;
-  await loadScript(new URL(`plugins/@deepseek-ai/dsh-client-modules/client.js?rev=${encodeURIComponent(manifest.rev)}`, base).href);
-  const registration = target.pendingQueue.shift();
-  const bootstrap = registration.factory(id => staticModules[id]);
-  const modules = new bootstrap.ClientModuleSystem({
-    manifest, staticModules, registrationTarget: target,
-    bootstrapModule: { id: registration.id, exports: bootstrap },
-    loadBundle: url => loadScript(url.replace('/plugins/??', '/plugins/').replace('&rev=', '?rev=')),
-  });
+  const manifest = __NANO_TRAJECTORY_MANIFEST__;
+  const modules = await createViewerModules(manifest, staticModules, loadScript);
   const load = id => modules.import(`${id.startsWith('@') ? id : '@deepseek-ai/' + id}/client`);
   const exports = await Promise.all([
     'dsh-client-ui-renderer', 'dsh-client-ui-conversation', 'dsh-client-ui-session',
@@ -58,7 +48,7 @@ async function loadNativeModules() {
     'dsh-api-session-controller', 'dsh-client-connection', 'dsh-api-gateway', 'dsh-typert-registry',
   ].map(load));
   performance.mark('nano-trajectory:modules-ready');
-  return { manifest, exports };
+  return { manifest, modules, exports };
 }
 
 // Static code can load while the parent authenticates and pairs the node.
@@ -70,8 +60,8 @@ void nativeModules.catch(() => {}); // Initialization reports component failures
 async function start(init, port) {
   performance.mark('nano-trajectory:initialized');
   const en = init.language === 'en';
-  if (init.version !== '0.2.2-rc.5') throw new Error(en ? 'Trajectory viewer version mismatch' : '轨迹组件版本不一致');
-  const { manifest, exports } = await nativeModules;
+  if (init.version !== '0.4.0-rc.2') throw new Error(en ? 'Trajectory viewer version mismatch' : '轨迹组件版本不一致');
+  const { manifest, modules, exports } = await nativeModules;
   if (manifest.rev !== init.version) throw new Error(en ? 'Trajectory asset version mismatch' : '轨迹组件资源版本不一致');
   const [renderer, conversation, session, trajectory, attachment, locale, theme, api, connection, gateway, typert] = exports;
   const ctx = new Cordis.Context();
@@ -92,19 +82,22 @@ async function start(init, port) {
       transport.dispose();
     });
   };
+  ctx.provide('modules', modules);
   renderer.apply(ctx);
-  ctx.provide('configForms', createReadonlyConfigForms({ language: init.language, theme: init.theme }));
+  const forms = createReadonlyConfigForms({ language: init.language, theme: init.theme });
+  ctx.provide('configForms', forms);
   await locale.apply(ctx);
   theme.apply(ctx);
   connection.installConnection(ctx, { transport: { rpc: transport.rpc }, location: { hostname: 'readonly-viewer.invalid' } });
   typert.apply(ctx);
   gateway.apply(ctx);
   for (const contribution of [sessionRemote, commandsRemote, subagentRemote, trajectoryRemote]) await ctx.remote.$mount(contribution);
-  ctx.provide('fileUpload', { upload: readonly });
+  ctx.provide('fileUpload', { upload: readonly, uploadImage: readonly });
   api.apply(ctx);
   await ctx.sessions.refresh();
   performance.mark('nano-trajectory:catalog-ready');
-  reference = ctx.sessions.retain(init.sessionId, { source: 'mainView' });
+  // Without the conversation facet DSH follows events but publishes no trajectory rows.
+  reference = ctx.sessions.retain(init.sessionId, { source: 'mainView', facets: { conversation: true } });
   await reference.ready;
   const { session: retainedSession, eventSource: retainedEvents } = reference.binding;
   performance.mark('nano-trajectory:first-window-ready');
@@ -119,7 +112,10 @@ async function start(init, port) {
   }), 'nano-trajectory.status');
   session.apply(ctx);
   ctx.provide('uiWorkspace', { openSession: readonly, openWorkspace: readonly });
-  conversation.apply(ctx, { maxConcurrentFileUploads: 2 });
+  conversation.apply(ctx, forms.conversation);
+  // Conversation inspects its retained sessions during pagehide. Release the observer after it runs.
+  window.removeEventListener('pagehide', onPageHide);
+  window.addEventListener('pagehide', onPageHide, { once: true });
   let active = init.active !== false;
   const visibility = event => { if (event.source !== parent) return; const message = viewerHostMessage.safeParse(event.data); if (message.success && message.data.type === 'viewer-visibility') active = message.data.active; };
   window.addEventListener('message', visibility);
@@ -148,6 +144,9 @@ async function start(init, port) {
     </SessionProvider>;
   });
   trajectory.apply(ctx, { navigation: () => navigation });
+  // The gallery can preview authorized images without a desktop drag bridge or a shell menu.
+  ctx.provide('fileDrag', { actions: { prepare: async () => readonly(), reportFailure() {} } });
+  ctx.slots.provideRoot({ props: { useContextMenu: () => ({ getTriggerProps: () => ({}) }) } });
   attachment.apply(ctx);
   unmount = ctx.uiRenderer.mount(document.getElementById('root'));
   performance.mark('nano-trajectory:mounted');

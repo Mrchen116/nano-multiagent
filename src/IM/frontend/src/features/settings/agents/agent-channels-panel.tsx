@@ -945,12 +945,14 @@ function ChannelDialog({
 export function AgentChannelsPanel({
   nodeId,
   agentId,
+  checkingOwner = false,
   nodeStatus = "online",
   readOnly = false,
   providers = CHANNEL_PROVIDERS,
 }: {
   agentId: string;
   nodeId: string;
+  checkingOwner?: boolean;
   nodeStatus?: string | null;
   readOnly?: boolean;
   providers?: readonly ChannelProviderDescriptor[];
@@ -996,7 +998,7 @@ export function AgentChannelsPanel({
   });
 
   const resources = channelsQuery.data ?? [];
-  const unavailable = offline || channelsQuery.isFetching || channelsQuery.isPlaceholderData
+  const unavailable = offline || checkingOwner || channelsQuery.isFetching || channelsQuery.isPlaceholderData
     || !channelsQuery.isFetchedAfterMount || channelsQuery.isError;
   const editingLatest = dialog?.editing
     ? resources.find((resource) => resource.channel_id === dialog.editing?.channel_id)
@@ -1340,7 +1342,7 @@ export function AgentChannelsPanel({
           initialStep={dialog.step}
           pending={saveMutation.isPending}
           readOnly={blocked || draftConflict}
-          wechatReadOnly={offline}
+          wechatReadOnly={offline || checkingOwner}
           requestError={draftConflict ? conflictNotice : connectionNotice ?? requestError?.message ?? (unconfirmed ? tr("提交结果待确认，草稿已保留。", "Submission result is unconfirmed; your draft is retained.") : null)}
           wechatRequestError={offline ? connectionNotice : requestError?.message ?? null}
           onClose={() => setDialog(null)}

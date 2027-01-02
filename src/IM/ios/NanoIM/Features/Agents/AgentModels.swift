@@ -456,7 +456,7 @@ struct AgentModelOption: Codable, Identifiable, Sendable {
         let model = display_name ?? name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? name
         return model + ((provider_display_name ?? provider).map { " · " + $0 } ?? "")
     }
-    struct Reasoning: Codable, Sendable { var kind: String; var `default`: String?; var levels: [String]? }
+    struct Reasoning: Codable, Sendable, Equatable { var kind: String; var `default`: String?; var levels: [String]? }
 }
 struct AgentFeature: Codable, Identifiable, Sendable {
     var key: String; var roles: [String]? = nil; var modes: [String]? = nil; var label_i18n: String; var help_i18n: String; var default_on: Bool; var available: Bool; var requires: Requirements

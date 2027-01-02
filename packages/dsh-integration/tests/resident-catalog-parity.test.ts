@@ -202,6 +202,7 @@ describe('refactor-1019 resident capability catalog parity', () => {
           }) as CatalogPayload;
 
           expect(normalizeCatalog(resident), `Parity mismatch for case: ${tc.label}`).toEqual(normalizeCatalog(isolated));
+          expect(resident.tools.map(tool => tool.name)).toContain('exit_plan_mode');
           if (index > 1) {
             expect(residentElapsed, `Resident catalog unexpectedly slow for ${tc.label}`).toBeLessThan(1000);
           }

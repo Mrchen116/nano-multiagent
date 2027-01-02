@@ -23,7 +23,7 @@ These boundaries are enforced automatically by CI (`tests/contract/test_runtime_
 ## Local Development Setup
 
 Prerequisites:
-- **Node.js 24.22.1 LTS** (see `engines.node` in `package.json`)
+- **Node.js 24.22.3 LTS** (see `engines.node` in `package.json`)
 - **pnpm 11.7.0** (`corepack enable && corepack prepare pnpm@11.7.0 --activate`)
 - **Python 3.11+** (for contract tests and doc integrity checks)
 - **Rust / Cargo** (only if modifying `apps/desktop`)

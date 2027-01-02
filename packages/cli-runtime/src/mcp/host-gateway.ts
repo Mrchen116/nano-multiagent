@@ -1,3 +1,4 @@
+import { crewdenTool, paToolDescriptions } from '@nano/product-contracts/capabilities';
 import { readWorkerTool } from '../worker-read-tool.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
@@ -228,7 +229,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'download_attachment',
-    description: 'Download an authorized file or image using its short attachment_id from a message. Returns local_path.',
+    description: 'Download an authorized Crewden IM or external channel (Feishu/WeChat) file or image using its short attachment_id (e.g. a_xxxxxx) from inbox, read_messages, search_messages, or an inbound message. Returns local_path, file_name, content_type, byte_size, and sha256.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -240,7 +241,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'send_message',
-    description: 'Send as this agent to a chat, thread (chat:root), user or agent. Use target="user:<id>" to start or continue a private chat with a user you may contact; no existing chat is required. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
+    description: 'Send as this agent to a writable Crewden IM chat, thread (chat:root), user, agent, or authorized external channel (Feishu DM/team group, WeChat owner DM). Use target="user:<id>" to start or continue a private chat with a user you may contact; no existing chat is required. Pass absolute paths in local_images (<= 10 MiB) or local_files (<= 25 MiB, combined limit 5) to attach local media on Crewden IM or authorized external channels. Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -248,8 +249,8 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         text: { type: 'string' },
         reply_to_message_id: { type: 'string' },
         incident_ref: { type: 'string' },
-        local_images: { type: 'array', items: { type: 'string' } },
-        local_files: { type: 'array', items: { type: 'string' } },
+        local_images: { type: 'array', items: { type: 'string' }, description: 'Absolute paths of PNG, JPEG, or WebP images (<= 10 MiB each, <= 4096x4096) to attach to Crewden IM or authorized external channels (Feishu DM/team group, WeChat owner DM). Combined limit: 5.' },
+        local_files: { type: 'array', items: { type: 'string' }, description: 'Absolute paths of non-empty local files (<= 25 MiB each, or <= 10 MiB for raster images) to upload and attach to Crewden IM or authorized external channels (Feishu DM/team group, WeChat owner DM). Combined limit: 5.' },
         attachments: { type: 'array', items: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
         receipt_of: { type: 'string' },
         interactive,
@@ -467,9 +468,10 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
       additionalProperties: false,
     },
   },
+  crewdenTool,
   {
     name: 'agent_creation',
-    description: 'PA only. Choose a node via options. Create with node_id, source_message_id, new request_key and configuration from the available options. For unknown results check status with the same request_key.',
+    description: paToolDescriptions.agent_creation,
     inputSchema: {
       type: 'object',
       properties: {
@@ -489,7 +491,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'agent_management',
-    description: 'Main PA only. Load nano-agent-management first. Call list/get/get_role ONLY for an explicit owner query or strict prerequisite—never patrol or query in background/scheduled/heartbeat/external-event/observer/non-owner turns. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never pass force_unverified=true on first reconnect; only after verification_uncertain + explicit new owner confirmation (new confirmation message ID as source_message_id; never bypasses verification_failed).',
+    description: paToolDescriptions.agent_management,
     inputSchema: {
       type: 'object',
       properties: {
@@ -508,7 +510,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         expected_lifecycle_revision: { type: 'integer' },
         request_id: { type: 'string' },
         retry_stop: { type: 'boolean' },
-        force_unverified: { type: 'boolean', description: 'Default false. High-risk safeguard bypass: ONLY after verification_uncertain + explicit new owner confirmation.' },
+        force_unverified: { type: 'boolean', description: 'Leave false. Unverified retries require owner approval in Crewden.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -516,7 +518,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'node_management',
-    description: 'Main PA only. Load nano-node-management first. Call list/get ONLY for an explicit owner query or strict prerequisite—never patrol or query in background/scheduled/heartbeat/external-event/observer/non-owner turns. Writes require explicit owner authorization + source_message_id. Never updates/reboots, bind/revoke, or secrets. Report errors/degraded failure_category only in owner-only chats.',
+    description: paToolDescriptions.node_management,
     inputSchema: {
       type: 'object',
       properties: {
@@ -630,6 +632,7 @@ const DIRECT_PRODUCT_CALL_TOOLS = new Set<ProductCallMethod>([
   'events',
   'propose_event_source',
   'personal_sources',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',
@@ -727,11 +730,11 @@ export class HostMcpGateway {
   listHostTools(): HostMcpToolSchema[] {
     const base = CORE_HOST_TOOL_SCHEMAS.filter(tool => {
       if (this.options.mode === 'single_thread') {
-        if (['inbox', 'conversations', 'threads', 'events', 'propose_event_source', 'send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'node_management', 'delegate_worker', 'read_worker'].includes(tool.name)) {
+        if (['inbox', 'conversations', 'threads', 'events', 'propose_event_source', 'send_user_message', 'personal_sources', 'crewden', 'agent_creation', 'agent_management', 'node_management', 'delegate_worker', 'read_worker'].includes(tool.name)) {
           return false;
         }
       }
-      if (!this.options.personal && ['send_user_message', 'personal_sources', 'agent_creation', 'agent_management', 'node_management'].includes(tool.name)) {
+      if (!this.options.personal && ['send_user_message', 'personal_sources', 'crewden', 'agent_creation', 'agent_management', 'node_management'].includes(tool.name)) {
         return false;
       }
       if (!this.options.scheduler && tool.name.startsWith('schedule_')) return false;
@@ -740,6 +743,27 @@ export class HostMcpGateway {
       if (!this.options.dynamicMcp && tool.name === 'dynamic_mcp') return false;
       if (!this.options.onMemoryMaintenance && tool.name === 'memory_maintenance') return false;
       return this.options.isToolAllowed(tool.name);
+    }).map(tool => {
+      if (!this.options.personal || tool.name !== 'send_message') return tool;
+      const props = (tool.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
+      return {
+        ...tool,
+        description: 'Send as this PA to a writable Crewden IM chat, thread (chat:root), user, agent, or authorized external 1:1 DM (Feishu DM, WeChat owner DM; external groups are unsupported for PA). Use target="user:<id>" to start or continue a private chat with a user you may contact; no existing chat is required. Pass absolute paths in local_images (<= 10 MiB) or local_files (<= 25 MiB on Crewden IM or owner external DM; non-owner Feishu DM permits only reviewable UTF-8 text <= 256 KiB and static raster images; combined limit 5). Only status=sent confirms delivery. On held_for_revalidation, read new messages and reconsider. For unknown local attachment delivery check receipt_of with operation_id and the same target. Do not resend blindly.',
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: {
+            ...props,
+            local_images: {
+              ...(props.local_images ?? {}),
+              description: 'Absolute paths of PNG, JPEG, or WebP images (<= 10 MiB each, <= 4096x4096) to attach to Crewden IM or authorized external 1:1 DM (Feishu DM, WeChat owner DM; external groups unsupported for PA). Combined limit: 5.',
+            },
+            local_files: {
+              ...(props.local_files ?? {}),
+              description: 'Absolute paths of non-empty local files (<= 25 MiB each, or <= 10 MiB for raster images) to attach to Crewden IM or owner external DM (Feishu/WeChat). On non-owner Feishu DMs, only reviewable UTF-8 text (<= 256 KiB) and static raster images are permitted (unreadable binaries are blocked); external groups unsupported for PA. Combined limit: 5.',
+            },
+          },
+        },
+      };
     });
 
     if (!base.some(tool => tool.name === 'dynamic_mcp')) return base;
@@ -1205,7 +1229,7 @@ function harvestTurnAuthorityFromMessages(
   for (const message of page.messages) {
     if (message?.kind === 'external_event' || message?.trust === 'untrusted_external_event') turn.isExternalEvent = true;
     const participant = page.delivery === 'participant' || (!personal && page.delivery === undefined);
-    if (!inboxRead || !participant || message?.pa_agent_id || !message?.id || typeof message.id !== 'string') continue;
+    if (!inboxRead || !participant || message?.partial || message?.pa_agent_id || !message?.id || typeof message.id !== 'string') continue;
     const senderType = message.sender?.type ?? message.sender?.kind;
     const isDirectUser = senderType === 'user';
     if (personal) {

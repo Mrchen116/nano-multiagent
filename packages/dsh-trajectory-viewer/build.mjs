@@ -7,7 +7,7 @@ import { build } from 'esbuild';
 const require = createRequire(import.meta.url);
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(root, 'dist');
-const version = '0.2.2-rc.5';
+const version = '0.4.0-rc.2';
 const modules = new Map();
 // Published /client entries are registration bundles, not ES modules. Copy
 // these unchanged; only the shell and singleton modules enter esbuild.
@@ -47,6 +47,8 @@ for (const [id, { directory, metadata, external, clientEntry }] of modules) {
       fs.copyFileSync(path.join(directory, 'lib', file), path.join(destination, file));
     }
   }
+  const assets = path.join(directory, 'lib', 'assets');
+  if (fs.existsSync(assets)) fs.cpSync(assets, path.join(destination, 'assets'), { recursive: true });
   manifest.modules.push({ id, url: `plugins/??${id}/client.js&rev=${version}`, rev: version,
     inject: metadata.dsh?.client?.inject ?? [], external });
 }
@@ -55,7 +57,6 @@ const result = await build({
   absWorkingDir: root, entryPoints: ['src/boot.jsx'], outdir: dist, bundle: true,
   format: 'esm', platform: 'browser', splitting: true, minify: true, metafile: true,
   define: { 'process.env.NODE_ENV': '"production"', '__NANO_TRAJECTORY_MANIFEST__': JSON.stringify(manifest) },
-  loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file', '.css': 'css' },
   logLevel: 'info',
 });
 

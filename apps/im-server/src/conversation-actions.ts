@@ -1,3 +1,4 @@
+import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { isComputerUseSkillActive } from '@nano/product-contracts/capabilities';
 import { chatRoute } from './chat-http.js';
@@ -23,6 +24,233 @@ import {
   type Row,
   type ImContext,
 } from "./context.js";
+/** Check the selected sources now and refresh the human principal after the node replies. */
+export function prepareDistillPrompt(ctx: ImContext, p: Row, b: Row) {
+  const s = ctx.messaging, db = ctx.db;
+  if (
+    !Array.isArray(b.sources) ||
+    !b.sources.length ||
+    !chatHttp.createDistillPrompt.body.shape.target_scope.safeParse(b.target_scope).success
+  )
+    fail(422, "invalid distill sources");
+  let node: string | undefined;
+  const sources: NodeParams<'node.distill.prompt.request'>['sources'] = [];
+  for (const source of b.sources) {
+    s.access(p, source.conversation_id);
+    const c = s.conversation(source.conversation_id, p.id),
+      a = one(
+        db,
+        "SELECT * FROM agent_profiles WHERE agent_id=? AND owner_id=? AND work_mode='single_thread' AND is_stale=0",
+        source.source_agent_id,
+        p.owner_id,
+      );
+    const convRow = one(db, "SELECT * FROM conversations WHERE id=?", c.id);
+    if (c.run_state !== "idle" || c.source_agent_id !== source.source_agent_id || !a?.node_id || !canAgentAccessConversation(db, a, convRow))
+      fail(409, "selected source is unavailable");
+    if (node && node !== a.node_id) fail(409, "selected sources must belong to one Gateway");
+    node = a.node_id;
+    sources.push({
+      conversation_id: c.id,
+      source_agent_id: a.agent_id,
+      ...(c.external_source
+        ? {
+            external_source: c.external_source,
+            external_chat_id: c.external_chat_id,
+          }
+        : {}),
+    });
+  }
+  const execution = one(
+    db,
+    "SELECT * FROM agent_profiles WHERE agent_id=? AND owner_id=? AND node_id=? AND work_mode='single_thread' AND is_stale=0",
+    b.execution_agent_id,
+    p.owner_id,
+    node,
+  );
+  if (!execution || !agentAvailable(db, execution) || sources.some(source => one(db, "SELECT space_id FROM conversations WHERE id=?", source.conversation_id)!.space_id !== execution.space_id)) fail(409, "execution agent must belong to selected space and Gateway");
+  return async (revalidate: () => Row) => {
+    const r = await ctx.gateway.request(node!, "node.distill.prompt.request", {
+      sources,
+      execution_agent_id: b.execution_agent_id,
+      target_scope: b.target_scope,
+    });
+    if (!r.prompt?.trim()) fail(409, r.message ?? "selected Gateway cannot distill these sources");
+    const fresh = revalidate();
+    for (const source of sources) s.access(fresh, source.conversation_id);
+    const c = s.createConversation(
+      fresh,
+      {
+        title: `Skill distill · ${execution.display_name}`,
+        type: "direct",
+        participants: [{ type: "agent", id: execution.agent_id }],
+      },
+      true,
+      execution.space_id,
+    );
+    db.prepare("UPDATE conversations SET target_node_id=? WHERE id=?").run(node!, c.id);
+    return { conversation: s.conversation(c.id, fresh.id), prompt: r.prompt };
+  };
+}
+
+/** Check the selected sources now and refresh the human principal after the node replies. */
+export function prepareConversationFork(ctx: ImContext, p: Row, id: string, b: Row) {
+  const s = ctx.messaging, db = ctx.db;
+  s.access(p, id);
+  const c = s.conversation(id, p.id);
+  if (c.direct_kind !== "user-agent") fail(400, "fork is only available in direct agent chats");
+  if (!c.can_write) {
+    fail(403, c.write_blocked_reason === "agent_private"
+      ? { code: "agent_private", message: "This assistant is currently private and unavailable for external messages." }
+      : c.write_blocked_reason === "agent_project_restricted"
+        ? { code: "agent_project_restricted", message: "This assistant is only available to members sharing an active private group with it." }
+        : "conversation is read-only");
+  }
+  const agent = c.participants.find((x: Row) => x.type === "agent"),
+    a = one(db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", agent.id)!;
+  const input = chatHttp.forkConversation.body.safeParse(b);
+  if (!input.success) fail(400, "this message does not support fork");
+  const history = all(db, "SELECT * FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM worker_permission_cards WHERE message_id=messages.id) ORDER BY rowid", id),
+    index = history.findIndex((m) => m.id === input.data.fork_message_id),
+    anchor = history[index];
+  if (
+    !anchor ||
+    anchor.sender_type !== "agent" ||
+    anchor.delivery_status !== "completed" ||
+    !anchor.kernel_message_id
+  )
+    fail(400, "this message does not support fork");
+  if (!ctx.gateway.isOnline(a.node_id)) fail(409, "agent offline, cannot fork");
+  return async (revalidate: () => Row) => {
+    const branch = s.createConversation(
+      p,
+      {
+        title: a.display_name,
+        type: "direct",
+        participants: [{ type: "agent", id: a.agent_id }],
+      },
+      true,
+      one(db, "SELECT space_id FROM conversations WHERE id=?", id)!.space_id,
+    );
+    try {
+      const result = await ctx.gateway.request(a.node_id, "session.fork.request", {
+        source_conversation_id: id,
+        new_conversation_id: branch.id,
+        agent_id: a.agent_id,
+        fork_point: { message_id: anchor.kernel_message_id },
+        ...(c.external_source
+          ? {
+              source_external_source: c.external_source,
+              source_external_chat_id: c.external_chat_id,
+            }
+          : {}),
+      });
+      if (!result.ok) fail(502, result.error ?? "fork delegation failed");
+      const fresh = revalidate();
+      s.access(fresh, id);
+      if (
+        one(db, "SELECT profile_version FROM agent_profiles WHERE agent_id=?", a.agent_id)
+          ?.profile_version !== a.profile_version
+      )
+        fail(409, "Agent configuration changed; retry fork");
+      transaction(db, () => {
+        const ids = new Map<string, string>(),
+          base = Date.now() - index;
+        for (const [i, m] of history.slice(0, index + 1).entries()) {
+          const copy: Row = {
+            ...m,
+            id: randomUUID().replaceAll("-", ""),
+            conversation_id: branch.id,
+            content: s.copyReferences(id, branch.id, m.content),
+            attachments_json: JSON.stringify(
+              JSON.parse(m.attachments_json).map((x: Row) => ({
+                ...x,
+                url: s.copyReferences(id, branch.id, x.url),
+              })),
+            ),
+            kernel_message_id: result.id_map?.[m.kernel_message_id] ?? null,
+            created_at: new Date(base + i).toISOString(),
+            caller_idempotency_key: null,
+          };
+          const keys = Object.keys(copy);
+          db.prepare(
+            `INSERT INTO messages(${keys.join(",")}) VALUES(${keys.map(() => "?").join(",")})`,
+          ).run(...keys.map((k) => copy[k]));
+          ids.set(m.id, copy.id);
+        }
+        for(const [source,target] of ids)db.prepare('INSERT INTO pa_delegated_messages(message_id,binding_id,agent_id,authorized_by,display_name,representation_operation_id) SELECT ?,binding_id,agent_id,authorized_by,display_name,representation_operation_id FROM pa_delegated_messages WHERE message_id=?').run(target,source);
+        for (const [source,target] of ids) {
+          const original=history.find(message=>message.id===source)!;
+          if (!original.reply_to_json) continue;
+          const quoted=JSON.parse(original.reply_to_json);
+          quoted.message_id=ids.get(quoted.message_id);
+          quoted.content=s.copyReferences(id,branch.id,quoted.content);
+          quoted.attachments=quoted.attachments.map((attachment:Row)=>({...attachment,url:s.copyReferences(id,branch.id,attachment.url)}));
+          db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(quoted.message_id?JSON.stringify(quoted):null,target);
+        }
+        s.interactions.copy(ids);
+        syncMessagesFts(db, ids.values());
+        for (const [source, target] of ids) {
+          const m = history.find((x) => x.id === source)!;
+          const process = JSON.parse(m.reply_process_json ?? "[]").map((x: Row) => ({
+            ...x,
+            predecessor_message_id: ids.get(x.predecessor_message_id) ?? x.predecessor_message_id,
+            successor_message_id: ids.get(x.successor_message_id) ?? x.successor_message_id,
+            source_messages: (x.source_messages ?? []).map((r: Row) => ({
+              ...r,
+              message_id: ids.get(r.message_id) ?? r.message_id,
+            })),
+          }));
+          db.prepare("UPDATE messages SET reply_process_json=? WHERE id=?").run(
+            JSON.stringify(process),
+            target,
+          );
+        }
+        for (const b of all(
+          db,
+          "SELECT * FROM agent_config_boundaries WHERE conversation_id=?",
+          id,
+        )) {
+          const target = ids.get(b.before_message_id);
+          if (target) {
+            const boundary = randomUUID(),
+              event = s.event(branch.id, target, "agent.config.changed", {
+                id: boundary,
+                agent_id: b.agent_id,
+                before_message_id: target,
+                applied_at: b.applied_at,
+              });
+            db.prepare("INSERT INTO agent_config_boundaries VALUES(?,?,?,?,?,?,?,?,?)").run(
+              boundary,
+              branch.id,
+              b.agent_id,
+              target,
+              b.runtime_fingerprint,
+              b.fingerprint_schema,
+              b.profile_version,
+              b.applied_at,
+              event.event_id,
+            );
+          }
+        }
+        const latest = one(
+          db,
+          "SELECT content,created_at FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1",
+          branch.id,
+        );
+        if (latest)
+          db.prepare(
+            "UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?",
+          ).run(latest.content.slice(0, 120), latest.created_at, branch.id);
+      });
+      return s.conversation(branch.id, p.id);
+    } catch (e) {
+      if (!one(db, "SELECT 1 FROM messages WHERE conversation_id=?", branch.id))
+        db.prepare("DELETE FROM conversations WHERE id=?").run(branch.id);
+      throw e;
+    }
+  };
+}
+
 export function registerConversationActions(app: FastifyInstance, ctx: ImContext) {
   const s = ctx.messaging,
     db = ctx.db;
@@ -244,227 +472,16 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     return { items: items.filter((x) => current.has(`agent:${x.agent_id}`)) };
   } });
   app.route({ ...chatRoute('createDistillPrompt'), handler: async (req, reply) => {
-    const p = ctx.identity.authenticateRequest(req),
-      b = body(req);
-    if (
-      !Array.isArray(b.sources) ||
-      !b.sources.length ||
-      !chatHttp.createDistillPrompt.body.shape.target_scope.safeParse(b.target_scope).success
-    )
-      fail(422, "invalid distill sources");
-    let node: string | undefined;
-    const sources = [];
-    for (const source of b.sources) {
-      s.access(p, source.conversation_id);
-      const c = s.conversation(source.conversation_id, p.id),
-        a = one(
-          db,
-          "SELECT * FROM agent_profiles WHERE agent_id=? AND owner_id=? AND work_mode='single_thread' AND is_stale=0",
-          source.source_agent_id,
-          p.owner_id,
-        );
-      const convRow = one(db, "SELECT * FROM conversations WHERE id=?", c.id);
-      if (c.run_state !== "idle" || c.source_agent_id !== source.source_agent_id || !a?.node_id || !canAgentAccessConversation(db, a, convRow))
-        fail(409, "selected source is unavailable");
-      if (node && node !== a.node_id) fail(409, "selected sources must belong to one Gateway");
-      node = a.node_id;
-      sources.push({
-        conversation_id: c.id,
-        source_agent_id: a.agent_id,
-        ...(c.external_source
-          ? {
-              external_source: c.external_source,
-              external_chat_id: c.external_chat_id,
-            }
-          : {}),
-      });
-    }
-    const execution = one(
-      db,
-      "SELECT * FROM agent_profiles WHERE agent_id=? AND owner_id=? AND node_id=? AND work_mode='single_thread' AND is_stale=0",
-      b.execution_agent_id,
-      p.owner_id,
-      node,
-    );
-    if (!execution || !agentAvailable(db, execution) || sources.some(source => one(db, "SELECT space_id FROM conversations WHERE id=?", source.conversation_id)!.space_id !== execution.space_id)) fail(409, "execution agent must belong to selected space and Gateway");
-    const r = await ctx.gateway.request(node!, "node.distill.prompt.request", {
-      sources,
-      execution_agent_id: b.execution_agent_id,
-      target_scope: b.target_scope,
-    });
-    if (!r.prompt?.trim()) fail(409, r.message ?? "selected Gateway cannot distill these sources");
-    const fresh = ctx.identity.authenticateRequest(req);
-    for (const source of sources) s.access(fresh, source.conversation_id);
-    const c = s.createConversation(
-      fresh,
-      {
-        title: `Skill distill · ${execution.display_name}`,
-        type: "direct",
-        participants: [{ type: "agent", id: execution.agent_id }],
-      },
-      true,
-      execution.space_id,
-    );
-    db.prepare("UPDATE conversations SET target_node_id=? WHERE id=?").run(node!, c.id);
+    const submit = prepareDistillPrompt(ctx, ctx.identity.authenticateRequest(req), body(req));
+    const {conversation, prompt} = await submit(() => ctx.identity.authenticateRequest(req));
     reply.code(201);
-    return { conversation: attachHumanAvatars(db, s.conversation(c.id, fresh.id)), prompt: r.prompt };
+    return {conversation: attachHumanAvatars(db, conversation), prompt};
   } });
   app.route({ ...chatRoute('forkConversation'), handler: async (req, reply) => {
-    const p = ctx.identity.authenticateRequest(req),
-      id = params(req).conversation_id;
-    s.access(p, id);
-    const c = s.conversation(id, p.id);
-    if (c.direct_kind !== "user-agent") fail(400, "fork is only available in direct agent chats");
-    if (!c.can_write) {
-      fail(403, c.write_blocked_reason === "agent_private"
-        ? { code: "agent_private", message: "This assistant is currently private and unavailable for external messages." }
-        : c.write_blocked_reason === "agent_project_restricted"
-          ? { code: "agent_project_restricted", message: "This assistant is only available to members sharing an active private group with it." }
-          : "conversation is read-only");
-    }
-    const agent = c.participants.find((x: Row) => x.type === "agent"),
-      a = one(db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", agent.id)!;
-    const input = chatHttp.forkConversation.body.safeParse(body(req));
-    if (!input.success) fail(400, "this message does not support fork");
-    const history = all(db, "SELECT * FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM worker_permission_cards WHERE message_id=messages.id) ORDER BY rowid", id),
-      index = history.findIndex((m) => m.id === input.data.fork_message_id),
-      anchor = history[index];
-    if (
-      !anchor ||
-      anchor.sender_type !== "agent" ||
-      anchor.delivery_status !== "completed" ||
-      !anchor.kernel_message_id
-    )
-      fail(400, "this message does not support fork");
-    if (!ctx.gateway.isOnline(a.node_id)) fail(409, "agent offline, cannot fork");
-    const branch = s.createConversation(
-      p,
-      {
-        title: a.display_name,
-        type: "direct",
-        participants: [{ type: "agent", id: a.agent_id }],
-      },
-      true,
-      one(db, "SELECT space_id FROM conversations WHERE id=?", id)!.space_id,
-    );
-    try {
-      const result = await ctx.gateway.request(a.node_id, "session.fork.request", {
-        source_conversation_id: id,
-        new_conversation_id: branch.id,
-        agent_id: a.agent_id,
-        fork_point: { message_id: anchor.kernel_message_id },
-        ...(c.external_source
-          ? {
-              source_external_source: c.external_source,
-              source_external_chat_id: c.external_chat_id,
-            }
-          : {}),
-      });
-      if (!result.ok) fail(502, result.error ?? "fork delegation failed");
-      const fresh = ctx.identity.authenticateRequest(req);
-      s.access(fresh, id);
-      if (
-        one(db, "SELECT profile_version FROM agent_profiles WHERE agent_id=?", a.agent_id)
-          ?.profile_version !== a.profile_version
-      )
-        fail(409, "Agent configuration changed; retry fork");
-      transaction(db, () => {
-        const ids = new Map<string, string>(),
-          base = Date.now() - index;
-        for (const [i, m] of history.slice(0, index + 1).entries()) {
-          const copy: Row = {
-            ...m,
-            id: randomUUID().replaceAll("-", ""),
-            conversation_id: branch.id,
-            content: s.copyReferences(id, branch.id, m.content),
-            attachments_json: JSON.stringify(
-              JSON.parse(m.attachments_json).map((x: Row) => ({
-                ...x,
-                url: s.copyReferences(id, branch.id, x.url),
-              })),
-            ),
-            kernel_message_id: result.id_map?.[m.kernel_message_id] ?? null,
-            created_at: new Date(base + i).toISOString(),
-            caller_idempotency_key: null,
-          };
-          const keys = Object.keys(copy);
-          db.prepare(
-            `INSERT INTO messages(${keys.join(",")}) VALUES(${keys.map(() => "?").join(",")})`,
-          ).run(...keys.map((k) => copy[k]));
-          ids.set(m.id, copy.id);
-        }
-        for(const [source,target] of ids)db.prepare('INSERT INTO pa_delegated_messages(message_id,binding_id,agent_id,authorized_by,display_name,representation_operation_id) SELECT ?,binding_id,agent_id,authorized_by,display_name,representation_operation_id FROM pa_delegated_messages WHERE message_id=?').run(target,source);
-        for (const [source,target] of ids) {
-          const original=history.find(message=>message.id===source)!;
-          if (!original.reply_to_json) continue;
-          const quoted=JSON.parse(original.reply_to_json);
-          quoted.message_id=ids.get(quoted.message_id);
-          quoted.content=s.copyReferences(id,branch.id,quoted.content);
-          quoted.attachments=quoted.attachments.map((attachment:Row)=>({...attachment,url:s.copyReferences(id,branch.id,attachment.url)}));
-          db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(quoted.message_id?JSON.stringify(quoted):null,target);
-        }
-        s.interactions.copy(ids);
-        syncMessagesFts(db, ids.values());
-        for (const [source, target] of ids) {
-          const m = history.find((x) => x.id === source)!;
-          const process = JSON.parse(m.reply_process_json ?? "[]").map((x: Row) => ({
-            ...x,
-            predecessor_message_id: ids.get(x.predecessor_message_id) ?? x.predecessor_message_id,
-            successor_message_id: ids.get(x.successor_message_id) ?? x.successor_message_id,
-            source_messages: (x.source_messages ?? []).map((r: Row) => ({
-              ...r,
-              message_id: ids.get(r.message_id) ?? r.message_id,
-            })),
-          }));
-          db.prepare("UPDATE messages SET reply_process_json=? WHERE id=?").run(
-            JSON.stringify(process),
-            target,
-          );
-        }
-        for (const b of all(
-          db,
-          "SELECT * FROM agent_config_boundaries WHERE conversation_id=?",
-          id,
-        )) {
-          const target = ids.get(b.before_message_id);
-          if (target) {
-            const boundary = randomUUID(),
-              event = s.event(branch.id, target, "agent.config.changed", {
-                id: boundary,
-                agent_id: b.agent_id,
-                before_message_id: target,
-                applied_at: b.applied_at,
-              });
-            db.prepare("INSERT INTO agent_config_boundaries VALUES(?,?,?,?,?,?,?,?,?)").run(
-              boundary,
-              branch.id,
-              b.agent_id,
-              target,
-              b.runtime_fingerprint,
-              b.fingerprint_schema,
-              b.profile_version,
-              b.applied_at,
-              event.event_id,
-            );
-          }
-        }
-        const latest = one(
-          db,
-          "SELECT content,created_at FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1",
-          branch.id,
-        );
-        if (latest)
-          db.prepare(
-            "UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?",
-          ).run(latest.content.slice(0, 120), latest.created_at, branch.id);
-      });
-      reply.code(201);
-      return attachHumanAvatars(db, s.conversation(branch.id, p.id));
-    } catch (e) {
-      if (!one(db, "SELECT 1 FROM messages WHERE conversation_id=?", branch.id))
-        db.prepare("DELETE FROM conversations WHERE id=?").run(branch.id);
-      throw e;
-    }
+    const submit = prepareConversationFork(ctx, ctx.identity.authenticateRequest(req), params(req).conversation_id, body(req));
+    const conversation = await submit(() => ctx.identity.authenticateRequest(req));
+    reply.code(201);
+    return attachHumanAvatars(db, conversation);
   } });
   app.route({ ...chatRelayHttp.permission.route, handler: (req) => {
     const user = ctx.identity.authenticateRequest(req),

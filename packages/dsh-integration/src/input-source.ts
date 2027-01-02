@@ -17,7 +17,7 @@ interface NanoInputIdentity {
   background_returns?: Record<string, unknown>[];
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'nano-user': { kind: 'user' } & NanoInputIdentity;
     // Read existing logs and pending inputs without rewriting their provenance.

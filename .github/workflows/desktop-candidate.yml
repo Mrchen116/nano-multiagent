@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
       - uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
@@ -84,7 +84,7 @@ jobs:
       - name: Verify and start the app copied from the candidate DMG
         if: ${{ !inputs.mini_artifact }}
         run: bash "$RUNNER_TEMP/mac-candidate.sh" verify
-      - name: Smoke-test packaged Crewden.app seed extraction and bundled Node 24.22.1
+      - name: Smoke-test packaged Crewden.app seed extraction and bundled Node 24.22.3
         if: ${{ !inputs.mini_artifact }}
         run: bash "$RUNNER_TEMP/mac-candidate.sh" lifecycle
       - uses: actions/download-artifact@v4
@@ -125,7 +125,7 @@ jobs:
       - &win-node
         uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
       - &win-pnpm
         uses: pnpm/action-setup@v4
         with:

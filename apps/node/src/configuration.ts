@@ -10,7 +10,7 @@ import { atomicPrivate } from './lifecycle.js';
 import { ModelSetupError, type ModelConfiguration } from './model-types.js';
 import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
-import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
+import { defaultReasoning, effectiveDshProvider, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
 import { resolveEffectiveGuardrailReviewer, resolveGuardrailStatus } from './guardrail-service.js';
 import type {
@@ -120,12 +120,16 @@ export interface NodeConfigurationFile {
   llm: ModelConfiguration;
 }
 
+function configuredOwnerRoot(value: NodeConfigurationFile): string {
+  return value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant');
+}
+
 /** Owns the existing node file; IM stores operations and mirrors its non-secret projection. */
 export class NodeConfiguration {
   /** Called after model metadata is durably committed, before new reads are admitted. */
   onModelsChanged?: (revision: string) => void;
   private readonly policies = new Map<string, AgentConfiguration['approval']>();
-  get ownerRoot() { return this.value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant'); }
+  get ownerRoot() { return configuredOwnerRoot(this.value); }
   private persistence: Promise<unknown> = Promise.resolve();
   private readonly preparedWorkspaces = new Map<string, {path:string; created?:AgentWorkspaceWitness; freshDefault:boolean}>();
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -133,7 +137,12 @@ export class NodeConfiguration {
     this.persistence = task.catch(()=>{});
     return task;
   }
-  private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
+  private constructor(readonly path: string, readonly value: NodeConfigurationFile, private agentBase: string) {}
+  private static async fromValue(path: string, value: NodeConfigurationFile) {
+    // Canonicalize only the trusted root. Document access must still reject links below it.
+    const root = await canonicalPath(configuredOwnerRoot(value));
+    return new NodeConfiguration(path, value, join(root, 'agents'));
+  }
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
     const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;
     if (!value.llm || typeof value.llm !== 'object') {
@@ -143,7 +152,7 @@ export class NodeConfiguration {
       if (!Array.isArray(value.llm.providers)) value.llm.providers = [];
     }
     if (!Array.isArray(value.agents)) value.agents = [];
-    const config=new NodeConfiguration(path,value);
+    const config = await NodeConfiguration.fromValue(path, value);
     const allowedCustom = config.allowedCustomRuntimeIds(value);
     normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime, allowedCustom);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
@@ -270,9 +279,10 @@ export class NodeConfiguration {
   persistNodeSettings(next: NodeConfigurationFile): Promise<void> {
     return this.serialize(async () => {
       this.validateNodeSettings(next);
-      const preview = new NodeConfiguration(this.path, next);
+      const preview = await NodeConfiguration.fromValue(this.path, next);
       for (const agent of next.agents) preview.runtime(agent);
       await this.writeFile(next);
+      this.agentBase = preview.agentBase;
       Object.assign(this.value, next);
     });
   }
@@ -283,7 +293,7 @@ export class NodeConfiguration {
   }
   /** Resolve the dedicated Agent Home within this connection. */
   agentHome(agentId: string): string {
-    return resolve(this.ownerRoot, 'agents', agentId);
+    return resolve(this.agentBase, agentId);
   }
   /** Resolve the Agent-private skills root (`<nodeDataRoot>/agents/<agentId>/skills`). */
   agentSkillsDir(agentId: string): string {
@@ -396,8 +406,8 @@ export class NodeConfiguration {
     const provider = llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
     if (!provider) throw new Error(`No configured provider for ${model}`);
     const selected = provider.models.find(candidate => candidate.name === model)!;
-    const effort = agent.reasoning_effort || defaultReasoning(selected);
-    const resolvedReasoning = resolveModelReasoning(selected);
+    const resolvedReasoning = resolveModelReasoning(selected, provider);
+    const effort = agent.reasoning_effort || (resolvedReasoning?.kind === 'selectable' ? resolvedReasoning.default : undefined);
     if (agent.reasoning_effort && resolvedReasoning?.kind === 'fixed') {
       throw new Error(`Model ${model} uses fixed reasoning and does not accept reasoning_effort`);
     }
@@ -411,21 +421,21 @@ export class NodeConfiguration {
     if (llm.tool_approval_model) {
       const reviewer = llm.providers.find(provider => provider.models.some(model => model.name === llm.tool_approval_model));
       if (!reviewer) throw new Error(`llm.tool_approval_model is not registered: ${llm.tool_approval_model}`);
-      approval.reviewer = { provider: reviewer.name, model: reviewer.models.find(model => model.name === llm.tool_approval_model)!.id ?? llm.tool_approval_model };
+      approval.reviewer = { provider: effectiveDshProvider(reviewer), model: reviewer.models.find(model => model.name === llm.tool_approval_model)!.id ?? llm.tool_approval_model };
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
     return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
-      revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
+      revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: effectiveDshProvider(provider), model: selected.id ?? model,
       ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),
       modelFallbacks: (canonical.model_fallbacks ?? []).map(model => {
         const provider = llm.providers.find(provider => provider.models.some(candidate => candidate.name === model));
         if (!provider) throw new Error(`No configured provider for fallback ${model}`);
         const selected = provider.models.find(candidate => candidate.name === model)!;
-        const effort = defaultReasoning(selected);
-        return { provider: provider.name, model: selected.id ?? model, ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}) };
+        const effort = defaultReasoning(selected, provider);
+        return { provider: effectiveDshProvider(provider), model: selected.id ?? model, ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}) };
       }),
       features: {dreaming:true,...canonical.features}, collaborationScope: canonical.collaboration_scope,
       workflow: {sizeGuideline: String(this.value.agents.find(item=>item.agent_id===agent.agent_id)?.workflow_size_guideline ?? 'medium')},
@@ -469,7 +479,7 @@ export class NodeConfiguration {
         );
       }
       const dshModelsByName = new Map(
-        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, model] as const)),
+        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, { provider, model }] as const)),
       );
       const catalogByRuntime = new Map((workerCatalog ?? []).map(item => [item.runtime, item]));
       for (const [runtime, modelPolicy] of Object.entries(candidate.worker_policy.runtime_models ?? {}) as [WorkerRuntime, NonNullable<AgentWorkerPolicy['runtime_models']>[WorkerRuntime]][]) {
@@ -486,8 +496,8 @@ export class NodeConfiguration {
           if (modelPolicy.reasoning_effort) {
             const targetDshName = modelPolicy.default_model || candidate.default_model || this.value.llm.default_model;
             const targetModel = dshModelsByName.get(targetDshName);
-            const supported = targetModel ? supportedReasoningLevels(targetModel) : undefined;
-            if (supported && supported.length > 0 && !supported.includes(modelPolicy.reasoning_effort)) {
+            const supported = targetModel ? supportedReasoningLevels(targetModel.model, targetModel.provider) : undefined;
+            if (supported && !supported.includes(modelPolicy.reasoning_effort)) {
               throw Object.assign(
                 new Error(`Unsupported reasoning effort "${modelPolicy.reasoning_effort}" for DSH model ${targetDshName}`),
                 { error_code: 'invalid_agent_config' },
@@ -639,7 +649,7 @@ export class NodeConfiguration {
     return this.serialize(async () => {
       const agent = this.value.agents.find(item => item.agent_id === agentId);
       if (!agent || normalizeKnowledge(agent.knowledge).memoryMode === 'legacy') return null;
-      return canonicalPath(this.agentHome(agentId));
+      return this.agentHome(agentId);
     });
   }
 
@@ -658,7 +668,7 @@ export class NodeConfiguration {
   creationRoleHome(candidate: CanonicalAgentConfiguration): Promise<string | null> {
     return this.serialize(async () => {
       if (this.runtime(candidate).knowledge?.memoryMode === 'legacy' || !candidate.workspace_root) return null;
-      return canonicalPath(this.agentHome(candidate.agent_id));
+      return this.agentHome(candidate.agent_id);
     });
   }
 
@@ -885,7 +895,7 @@ export class NodeConfiguration {
         const provider = this.value.llm.providers.find(p => p.models.some(m => m.name === nextApproval));
         const matched = provider?.models.find(m => m.name === nextApproval);
         if (provider && matched) {
-          approvalReviewer = { provider: provider.name, model: matched.id ?? matched.name };
+          approvalReviewer = { provider: effectiveDshProvider(provider), model: matched.id ?? matched.name };
         }
       }
 

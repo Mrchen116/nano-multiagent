@@ -6,14 +6,14 @@ let geminiReasoningEffortLevels = ["minimal", "low", "medium", "high"]
 
 func reasoningLevelLabel(_ level: String) -> String {
     switch level {
-    case "off": return L("关闭思考", "Off")
+    case "off": return L("关闭", "Off")
     case "none": return L("无", "None")
     case "minimal": return L("极低", "Minimal")
     case "low": return L("低", "Low")
     case "medium": return L("中", "Medium")
     case "high": return L("高", "High")
     case "xhigh": return L("极高", "Extra high")
-    case "max": return L("最大", "Maximum")
+    case "max": return L("最高", "Maximum")
     default: return level
     }
 }
@@ -114,15 +114,36 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var context_window: Int?
     var max_tokens: Int?
     var input: [String]?
+    private(set) var reasoning: AgentModelOption.Reasoning?
+    private(set) var legacy_capabilities: Bool?
+    private(set) var legacy_reasoning: Bool?
+    private(set) var reply_limit: Int?
+    // A nil edit preserves the saved limit. An empty edit explicitly clears it.
+    var replyLimitEdit: String?
     var reasoning_efforts: ReasoningEffortsWire? = nil
     var reasoningRows: [ReasoningEffortRow]? = nil
     var reasoningTouched = false
+
+    var reasoningSummary: String {
+        let label = L("推理强度", "Reasoning") + " · "
+        if reasoning?.kind == "fixed" { return label + L("固定（由模型自动控制）", "Fixed (managed by the model)") }
+        guard let reasoning, reasoning.kind == "selectable", let levels = reasoning.levels, !levels.isEmpty else {
+            return label + L("暂未获取档位信息", "Level information unavailable")
+        }
+        return label + levels.map { level in
+            reasoningLevelLabel(level) + (level == reasoning.default ? L("（默认）", " (default)") : "")
+        }.joined(separator: " / ")
+    }
 
     /// Only the original catalog choice supplied defaults. An intermediate typed ID did not.
     mutating func editID(_ value: String, catalog: ModelServiceCatalog?) {
         let oldID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         id = value
-        guard !editingManualID, oldID != value.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        let newID = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard oldID != newID else { return }
+        replyLimitEdit = nil
+        reasoning = catalog?.models.first { $0.id == newID }?.reasoning
+        guard !editingManualID else { return }
         editingManualID = true
         guard let original = catalog?.models.first(where: { $0.id == oldID }) else { return }
         if display_name == original.name { display_name = nil }
@@ -131,7 +152,10 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         if input == original.inputModalities { input = nil }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, usage, original_name, display_name, context_window, max_tokens, input, reasoning_efforts }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, usage, original_name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts
+        case legacy_capabilities, legacy_reasoning, reply_limit
+    }
 
     init(
         id: String,
@@ -140,7 +164,8 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         context_window: Int? = nil,
         max_tokens: Int? = nil,
         input: [String]? = nil,
-        reasoning_efforts: ReasoningEffortsWire? = nil
+        reasoning_efforts: ReasoningEffortsWire? = nil,
+        reasoning: AgentModelOption.Reasoning? = nil
     ) {
         self.id = id
         self.name = name
@@ -148,6 +173,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         self.context_window = context_window
         self.max_tokens = max_tokens
         self.input = input
+        self.reasoning = reasoning
         self.reasoning_efforts = reasoning_efforts
         self.reasoningRows = Self.rows(from: reasoning_efforts)
     }
@@ -161,6 +187,10 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         context_window = try c.decodeIfPresent(Int.self, forKey: .context_window)
         max_tokens = try c.decodeIfPresent(Int.self, forKey: .max_tokens)
         input = try c.decodeIfPresent([String].self, forKey: .input)
+        reasoning = try c.decodeIfPresent(AgentModelOption.Reasoning.self, forKey: .reasoning)
+        legacy_capabilities = try c.decodeIfPresent(Bool.self, forKey: .legacy_capabilities)
+        legacy_reasoning = try c.decodeIfPresent(Bool.self, forKey: .legacy_reasoning)
+        reply_limit = try c.decodeIfPresent(Int.self, forKey: .reply_limit)
         reasoning_efforts = try c.decodeIfPresent(ReasoningEffortsWire.self, forKey: .reasoning_efforts)
         reasoningRows = Self.rows(from: reasoning_efforts)
     }
@@ -172,6 +202,10 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         try c.encodeIfPresent(display_name, forKey: .display_name)
         try c.encodeIfPresent(context_window, forKey: .context_window)
         try c.encodeIfPresent(max_tokens, forKey: .max_tokens)
+        if let edit = replyLimitEdit {
+            if edit.isEmpty { try c.encodeNil(forKey: .reply_limit) }
+            else { try c.encodeIfPresent(Int(edit), forKey: .reply_limit) }
+        }
         try c.encodeIfPresent(input, forKey: .input)
         try c.encodeIfPresent(reasoning_efforts, forKey: .reasoning_efforts)
     }
@@ -229,7 +263,8 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.name == rhs.name && lhs.display_name == rhs.display_name && lhs.context_window == rhs.context_window &&
         lhs.max_tokens == rhs.max_tokens && lhs.input == rhs.input && lhs.reasoningRows == rhs.reasoningRows &&
-        lhs.reasoningTouched == rhs.reasoningTouched
+        lhs.reasoningTouched == rhs.reasoningTouched && lhs.reply_limit == rhs.reply_limit &&
+        lhs.replyLimitEdit == rhs.replyLimitEdit
     }
 }
 
@@ -256,8 +291,9 @@ struct ModelServiceCatalog: Decodable, Sendable, Identifiable, Equatable {
         let contextWindow: Int?
         let maxTokens: Int?
         let inputModalities: [String]?
+        var reasoning: AgentModelOption.Reasoning? = nil
         var draft: ModelServiceModel {
-            ModelServiceModel(id: id, display_name: name, context_window: contextWindow, max_tokens: maxTokens, input: inputModalities)
+            ModelServiceModel(id: id, display_name: name, context_window: contextWindow, max_tokens: maxTokens, input: inputModalities, reasoning: reasoning)
         }
     }
     let provider: String
@@ -291,6 +327,7 @@ struct ModelServiceOperation: Decodable, Sendable, Equatable {
 
 struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
     let revision: String
+    var supports_reply_limit: Bool? = nil
     let services: [ModelService]
     let catalog: [ModelServiceCatalog]
     let discovered_models: [DiscoveredModel]?
@@ -334,6 +371,7 @@ struct ModelServiceDraft: Equatable {
     var api_key = ""
     var credential_stored = false
     var models = [ModelServiceModel(id: "", input: ["text"])]
+    private(set) var savedModels: [ModelServiceModel] = []
 
     var usageRevision: String?
     var originals: [ModelServiceModel] = []
@@ -384,6 +422,7 @@ struct ModelServiceDraft: Equatable {
         display_name = service.display_name; protocolName = service.protocolName
         base_url = service.base_url ?? ""; credential_stored = service.credential_stored
         models = service.models
+        savedModels = service.models
     }
 
     init(catalog: ModelServiceCatalog, revision: String) {
@@ -391,6 +430,14 @@ struct ModelServiceDraft: Equatable {
         protocolName = nil
         models = [catalog.models.first?.draft ?? ModelServiceModel(id: "", input: ["text"])]
     }
+
+    /// Re-selecting an ID changes the draft, but preserves the node's explicit reasoning policy.
+    func reasoningModel(for model: ModelServiceModel) -> ModelServiceModel {
+        let id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return savedModels.first { $0.id == id && $0.reasoning != nil } ?? model
+    }
+
+    var allowsURLOverride: Bool { source != "custom" && source != "deepseek-official" }
 
     var hasAnthropicTrailingV1: Bool {
         guard source == "custom", protocolName == "anthropic-messages" else { return false }
@@ -449,6 +496,12 @@ struct ModelServiceDraft: Equatable {
         if models.contains(where: { ($0.context_window.map { $0 <= 0 } ?? false) || ($0.max_tokens.map { $0 <= 0 } ?? false) }) {
             return L("上下文窗口和最大输出须为正整数，或留空使用默认值。", "Token limits must be positive integers, or blank for defaults.")
         }
+        for model in models {
+            guard let edit = model.replyLimitEdit, !edit.isEmpty else { continue }
+            guard let limit = Int(edit), limit > 0, limit <= 9_007_199_254_740_991 else {
+                return L("回复上限须为正整数，或留空使用默认值。", "Enter a positive whole number for the reply limit or leave it blank for the default.")
+            }
+        }
         if source == "custom" {
             for (index, model) in models.enumerated() {
                 if let err = model.reasoningValidationError(protocolName: protocolName) {
@@ -477,6 +530,11 @@ struct ModelServiceDraft: Equatable {
                 value.id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
                 value.display_name = model.display_name?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if value.display_name?.isEmpty == true { value.display_name = nil }
+                if source == "deepseek-official" {
+                    var request = ModelServiceModel(id: value.id, display_name: value.display_name)
+                    request.replyLimitEdit = model.replyLimitEdit
+                    return request
+                }
                 value.reasoning_efforts = model.serializedReasoningEfforts(custom: isCustom)
                 return value
             }, api_key: trimmedKey.isEmpty ? nil : trimmedKey, usage_revision: usageRevision,
@@ -600,7 +658,7 @@ enum ModelServiceReviewReason: Equatable, Sendable {
     var canWrite: Bool { !discovering && status != nil && readError == nil && !busy && !reading && !pending }
     var catalog: [ModelServiceCatalog] { (status?.catalog ?? []).filter { $0.provider != "openai-codex" } }
     var availableCatalog: [ModelServiceCatalog] {
-        catalog.filter { item in !(status?.services.contains { $0.provider == item.provider } ?? false) }
+        catalog.filter { item in !(status?.services.contains { $0.provider == item.provider || $0.source == item.provider } ?? false) }
     }
 
     func cancelDiscovery() {
@@ -870,6 +928,8 @@ private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer:
         return L("模型验证超时\(statusTag)。请确认此节点可以访问模型服务后重试。", "Model verification timed out\(statusTag). Check that the service is reachable from this node and retry.")
     case "connection_failed":
         return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
+    case "reasoning_effort_in_use":
+        return L("此推理强度仍在使用。请先在助手设置中选择其他推理强度，再移除该档位。", "This reasoning effort is still in use. Select another effort in assistant settings before removing this level.")
     case "in_use":
         return L("此服务或模型仍被助手或安全审核模型指定使用，请先更换对应模型。", "This service or model is used by assistants or the safety review model. Switch those models first.")
     case "busy":

@@ -6,7 +6,7 @@ import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import { stripContextItemId } from 'dsh-agent-context';
 import { extractToolSummary } from './work-details.js';
 import {
-  WorkerInspection, workerIsoTime as isoTime, type InspectionWorker, type TraceItem,
+  internalWorkerTool, WorkerInspection, workerToolInput, workerIsoTime as isoTime, type InspectionWorker, type TraceItem,
   type WorkerReadSource, type WorkerUsageSnapshot,
 } from '@nano/cli-runtime';
 export {
@@ -14,21 +14,6 @@ export {
   sanitizeWorkerValue, SUMMARY_PREVIEW_CHARS, type WorkerHistoryEntry,
   type WorkerHistoryRecord, type WorkerUsageSnapshot,
 } from '@nano/cli-runtime';
-
-const EXCLUDED_DSH_USER_SOURCES = new Set([
-  'agent-instructions',
-  'agent-context',
-  'runtime-context',
-  'skill-catalog',
-  'skill-invocation',
-  'working-directory',
-  'compact-checkpoint',
-  'model-selection',
-  'tool-registry',
-  'action-cards',
-  'ptc-mode',
-  'plan-mode',
-]);
 
 function renderBlocks(blocks: readonly ContentBlock[]): string {
   const parts: string[] = [];
@@ -114,11 +99,12 @@ function projectDshSession(
   rootId: string,
   events: readonly SessionEvent[],
   inheritedEventCount: number,
+  commandExit: (event: SessionEvent) => Promise<number | undefined>,
 ): { items: TraceItem[]; usage: WorkerUsageSnapshot; updatedAt?: number } {
   const items: TraceItem[] = [];
   const toolByCallId = new Map<string, TraceItem>();
-  const parentReportCallIds = new Set<string>();
   let updatedAt: number | undefined;
+  let activeTurn: string | undefined;
 
   for (const event of events) {
     if (event.seq < inheritedEventCount) continue;
@@ -127,23 +113,31 @@ function projectDshSession(
       updatedAt = updatedAt === undefined ? event.time : Math.max(updatedAt, event.time);
     }
 
+    if (event.type === 'turn/start') activeTurn = String(event.data.turn);
+    if (event.type === 'turn/end') activeTurn = undefined;
     if (event.type === 'user/message') {
       const source = event.data.source;
-      if (EXCLUDED_DSH_USER_SOURCES.has(source.kind)) continue;
+      // Nested-agent mail and settlement notices belong to the worker only.
+      if (source.kind !== 'user' && !(source.kind === 'agent-message' && source.senderSessionId === rootId)) continue;
+      const rpc = 'rpcId' in source && typeof source.rpcId === 'string' ? source.rpcId : '';
+      const threadInput = /^thread:.+:user_message$/.test(rpc);
+      const notice = /^thread:.+:fallback_notice$/.test(rpc);
       const text = renderBlocks(event.data.content);
       if (!text) continue;
-      const isParent =
-        source.kind === 'user' ||
-        (source.kind === 'agent-message' && source.senderSessionId === rootId);
       items.push({
         item_id: `dsh:${event.seq}`,
         seq: event.seq,
         time: isoTime(event.time),
-        kind: isParent ? 'message' : 'system',
-        ...(isParent ? { role: 'parent' as const } : {}),
+        kind: notice ? 'system' : 'message',
+        ...(threadInput ? { threadInput: true } : notice ? {} : { role: 'parent' as const }),
+        turnId: activeTurn,
         text,
       });
     } else if (event.type === 'tool/call') {
+      // Providers may reuse call IDs across turns. A hidden call must not write
+      // its result into a previous visible operation, even on malformed replay.
+      const key = `${event.data.turn}:${event.data.callId}`;
+      toolByCallId.delete(key);
       const parsed = parseArgs(event.data.arguments);
       const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
@@ -155,47 +149,61 @@ function projectDshSession(
         typeof record?.message === 'string' &&
         record.message.trim()
       ) {
-        parentReportCallIds.add(event.data.callId);
         items.push({
           item_id: `dsh:${event.seq}`,
           seq: event.seq,
           time: isoTime(event.time),
           kind: 'message',
           role: 'worker',
-          via: 'report',
+          via: 'report', turnId: String(event.data.turn),
           text: record.message.trim(),
         });
         continue;
       }
-      const summary = extractToolSummary(parsed);
+      if (internalWorkerTool(event.data.name)) continue;
+      const input = workerToolInput(event.data.name, parsed);
+      const summary = input.evidence?.command_input?.slice(0, 120) ?? extractToolSummary(parsed);
       const item: TraceItem = {
         item_id: `dsh:${event.seq}`,
         seq: event.seq,
         time: isoTime(event.time),
         kind: 'tool',
-        tool_name: event.data.name,
+        ...input,
+        tool_name: event.data.name, turnId: String(event.data.turn),
         status: 'running',
         summary: summary ?? event.data.name,
         text: '',
       };
-      toolByCallId.set(event.data.callId, item);
+      toolByCallId.set(key, item);
       items.push(item);
     } else if (event.type === 'tool/result') {
-      const callId = event.data.message.toolCallId;
-      if (parentReportCallIds.has(callId)) continue;
-      const existing = toolByCallId.get(callId);
+      const existing = toolByCallId.get(`${event.data.turn}:${event.data.message.toolCallId}`);
+      if (!existing) continue;
       const text = renderBlocks(event.data.message.content);
-      if (existing) {
-        const nonZeroBash =
-          existing.tool_name === 'bash' && /\[exit code:\s*[1-9]\d*\]/.test(text);
-        existing.status = event.data.message.isError || nonZeroBash ? 'error' : 'ok';
+      if (existing.status === 'running') {
+        const shell = existing.tool_name === 'bash' || existing.tool_name === 'pwsh';
+        const nonZeroExit = shell && /\[exit code:\s*-?[1-9]\d*\]/.test(text);
+        existing.status = event.data.message.isError || nonZeroExit ? 'error' : 'ok';
         existing.text = text;
+        if (!text) existing.output_state = 'empty';
+        // Only the executor's presentation records the exit. Terminal text is untrusted.
+        if (shell) {
+          existing.readExitCode = () => commandExit(event);
+        }
+        const started = existing.time && Date.parse(existing.time);
+        if (typeof started === 'number' && event.time >= started) existing.duration_ms = event.time - started;
+        existing.changeSeq = event.seq;
       }
     } else if (event.type === 'assistant/message') {
       const text = renderBlocks(event.data.message.content);
       if (!text) continue;
       const prev = items.at(-1);
-      if (prev?.kind === 'message' && prev.role === 'worker' && prev.text.trim() === text.trim()) {
+      if (prev?.kind === 'message' && prev.role === 'worker' && prev.turnId === String(event.data.turn)
+          && prev.text.trim() === text.trim()) {
+        if (!prev.final) {
+          prev.final = true;
+          prev.changeSeq = event.seq;
+        }
         continue;
       }
       items.push({
@@ -203,7 +211,7 @@ function projectDshSession(
         seq: event.seq,
         time: isoTime(event.time),
         kind: 'message',
-        role: 'worker',
+        role: 'worker', turnId: String(event.data.turn), final: true,
         text,
       });
     } else if (event.type === 'turn/end' && event.data.reason.kind !== 'completed') {
@@ -217,7 +225,7 @@ function projectDshSession(
         seq: event.seq,
         time: isoTime(event.time),
         kind: 'system',
-        is_error: true,
+        is_error: true, turnId: String(event.data.turn),
         text: message,
       });
     }
@@ -227,6 +235,8 @@ function projectDshSession(
 }
 
 export class WorkerInspector extends WorkerInspection<Agent> {
+  presentCommand?: (sessionId: string, event: SessionEvent) => Promise<SessionEvent>;
+
   constructor(private readonly ctx: Context, workers: WorkerReadSource, bound: (rootId: string) => boolean) {
     super(workers, root => {
       if (!root || root.session.header.origin === 'subagent') {
@@ -248,14 +258,20 @@ export class WorkerInspector extends WorkerInspection<Agent> {
   }> {
     if (row.runtime === 'dsh') {
       const sessionId = SessionId(row.workerId);
+      const commandExit = async (event: SessionEvent) => {
+        const view = await this.presentCommand?.(sessionId, event);
+        const code = (view?.data as { nanoToolView?: { commandExitCode?: number | null } } | undefined)
+          ?.nanoToolView?.commandExitCode;
+        return typeof code === 'number' && Number.isSafeInteger(code) ? code : undefined;
+      };
       const live = this.ctx.sessions.get(sessionId);
       if (live) {
-        const projected = projectDshSession(root.id, live.snapshotEvents(), live.inheritedEventCount);
+        const projected = projectDshSession(root.id, live.snapshotEvents(), live.inheritedEventCount, commandExit);
         return { ...projected, historyTruncated: false };
       }
       try {
         using observation = await this.ctx.sessionQuery.observeSession(sessionId, { projectionMode: 'none' });
-        const projected = projectDshSession(root.id, observation.events, observation.inheritedEventCount);
+        const projected = projectDshSession(root.id, observation.events, observation.inheritedEventCount, commandExit);
         return { ...projected, historyTruncated: false };
       } catch (error) {
         if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {

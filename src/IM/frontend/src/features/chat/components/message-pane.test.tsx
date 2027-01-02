@@ -2588,6 +2588,8 @@ describe("MessagePane", () => {
           permission_requests: [{...card, status: "resolved", decision: "cancelled"}]}]} />);
         expect(screen.getByTestId("permission-status-badge")).toHaveTextContent(/Cancelled · Not run/i);
         expect(screen.getByTestId("permission-target")).toHaveTextContent("chmod +x /tmp/check");
+        await userEvent.click(screen.getByRole("button", {name: /Cancelled · Not run/i}));
+        expect(screen.getByTestId("permission-target")).toHaveTextContent("chmod +x /tmp/check");
         expect(screen.queryByRole("button", {name: /allow once/i})).not.toBeInTheDocument();
       } finally { fetch.mockRestore(); }
     });

@@ -57,6 +57,12 @@
 .model-inventory li + li { border-top: 1px solid var(--im-border); }
 .model-inventory code { font-size: 13px; }
 .model-inventory strong + code { color: var(--im-text-muted); }
+.model-native-facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; margin: 0; font-size: 13px; }
+.model-native-facts dt { color: var(--im-text-muted); }
+.model-native-facts dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+.model-reasoning-summary { display: block; font-size: 13px; overflow-wrap: anywhere; text-wrap: balance; }
+.model-inventory .model-reasoning-summary { color: var(--im-text-muted); font-size: 12px; }
+.model-inventory .model-hint, .model-reasoning .model-hint { margin-bottom: 0; }
 .model-actions { display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; align-items: center; }
 .model-row-actions { display: flex; align-items: center; flex-shrink: 0; gap: 6px; }
 .model-row-actions button { min-height: 33px; padding: 5px 13px; border-radius: 8px; border: 1px solid var(--im-tint-border); background: var(--im-tint); color: var(--im-text); font-weight: 600; }

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG NODE_VERSION=24.22.1
+ARG NODE_VERSION=24.22.3
 ARG PNPM_VERSION=11.7.0
 ARG PREVIOUS_IM_IMAGE=prod-deps
 

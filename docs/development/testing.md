@@ -197,6 +197,12 @@ Mini 收到失败回执后，在调度器本机的 `/Users/Shared/nano-ios-live/
 
 [版本选择](../../scripts/ci_mac.py) 在 PR、合并队列和主干 push 上统一使用 macOS 26 执行所需桌面契约，包含原生、安装、依赖及 CI 变更。PR Mac 候选包也运行在 26。开启 MINI_DESKTOP_ENABLED 时，符合信任条件且不修改 CI 控制路径的 PR 可由 Mini 接单，其他任务由 GitHub 26 执行。控制器按每页 100 个文件读取完整 PR，检查重命名前后的路径。文件清单不完整或跨页期间提交变化时走托管。GitHub 的 PR 模板、Issue 模板、顶层 Markdown 和标签配置可随业务代码在 Mini 测试。工作流、Actions、CI 脚本及未知 GitHub 工具仍受保护。测试范围不变，失败仍阻断。正式发行保留 macOS 15 候选包兜底和固定提交的 15 兼容性门禁。最低支持版本仍为 15.0。
 
+PR 安装包与 Desktop 契约测试分别判定。启用仓库变量 `MINI_CANDIDATE_ENABLED=true` 和调度器 `candidate-enabled` 后，满足同仓、维护者和安全路径条件的 develop PR 可把 macOS arm64 候选交给现有 Desktop 槽，优先第二槽。沿用外盘、资源保护、双并发上限和 Archive 独占。Windows 无需等待派单。未接单走 `candidate-host`，确认基础设施中断或传输不可用走 `fallback-candidate`，两者均执行原 GitHub macOS 26 候选流程。测试失败、身份或摘要不符不能用回云覆盖。
+
+候选构建从受信 Git 缓存取得合并提交的快照与提交对象，复用每槽的 Cargo、pnpm、npm、pip 和打包依赖缓存。每次新建源码、应用、镜像与首启数据目录。原 `mac-candidate.sh` 四阶段全部成功后，执行账户经本地套接字交出产物，调度器以独立的 `pr-mac-<run>-<attempt>-staging` 未发布草稿暂存。GitHub 汇总作业校验摘要、合并 SHA 和测试渠道，上传与原 PR 同名的 Actions 产物，Mac CI coverage 要求有效产物 ID 或完整的托管成功结果。容量巡检在运行结束后清除本机标记且身份匹配的临时草稿。PR 任务不使用发行缓存、签名或发布凭据。
+
+部署时先在 Desktop 工具目录准备只读 Python 3.12 及配套 `worker.sb`、`run.sh` 和 `worker.py`，再在调度器目录部署 `candidate.py`、`controller.py` 和与工作流匹配的 `capacity_retry.py`。启用源码缓存并验证实物后再开启两个开关。回退时先关仓库变量，待已接单任务结束后再停 Mini 接单。
+
 每日 03:17 和手动补跑的 develop 全量 dispatch 同时验证 15 和 26。检查单独的 Desktop wire contracts (macos-15) 及 Mac CI coverage 摘要，其他平台失败不改变 15 的测试结论。15 真实失败在 Actions 标红，排查最后成功至当前提交的变更。独立的 [巡检工作流](../../.github/workflows/mac-nightly-watch.yml) 需要在默认分支注册后才能定时运行，不能仅凭 develop 上存在文件认定已启用。
 
 在 Mini 的 iOS 控制根创建 `develop-enabled` 后，可信主账号的 develop push 可用剩余的外盘槽位补测 iOS、Archive 和 Desktop。发行先取空位，其次处理 PR，最后处理主干。主干不进入 PR 候补队列，未及时获得槽位时直接交还 GitHub。控制脚本变更或历史无法核实的全量批次留在云端。删除开关后不再接新主干任务。已更新的 develop 仅对仍为最新提交的零步骤 Mac 容量取消作有界补跑。
@@ -205,7 +211,9 @@ Mini 每 3 分钟检查一次[托管容量](../../scripts/mini_ios/capacity_retr
 
 #### 安装顺序
 
-- 从固定受信提交在工作区外安装。控制根分别为 /Users/Shared/nano-ios-live、nano-desktop-live、nano-archive-live（后两者同在 /Users/Shared）。主账号持有控制根，禁止构建账户写入。为每个启用的根分别部署 worker.py、worker.sb、run.sh、安装脚本、对应 plist 和只读工具链。依次使用无管理权限的 nanoci、nanodesktop、nanoarchive，各有独立 HOME 和仅本账户可写的 out，主账号有读取、清理回执权限。node/bin 提供 Node 24.22.1、pnpm 11.7.0，pnpm 链接的实际目标也必须位于 node/ 内（例如 node/lib/node_modules/pnpm/bin/pnpm.mjs）。用 worker.sb 在工作槽内验证 pnpm -v、npm -v 和 Node 解析槽位路径。桌面 rust/bin 提供完整 stable 工具链。Xcode 26.4.1，macOS 26。iOS 另需 prepare.sh、sync_inputs.py、controller.py 和 admission.py。
+Mini CI 使用 checkout 外的只读工具链。仓库合入或生产服务升级都不会更新它。恢复接单前，管理员须在禁用路由并排空任务后，从同一受信提交同步各启用根的 `run.sh`、配套 Node 和调度器的 `capacity_retry.py`。按下述步骤验证每个槽位的 `node -v`、`pnpm -v`，核对脚本中受审的两个 workflow 哈希后再恢复路由。手动发行演练的 PATH 也须使用同版 Node。
+
+- 从固定受信提交在工作区外安装。控制根分别为 /Users/Shared/nano-ios-live、nano-desktop-live、nano-archive-live（后两者同在 /Users/Shared）。主账号持有控制根，禁止构建账户写入。为每个启用的根分别部署 worker.py、worker.sb、run.sh、安装脚本、对应 plist 和只读工具链。依次使用无管理权限的 nanoci、nanodesktop、nanoarchive，各有独立 HOME 和仅本账户可写的 out，主账号有读取、清理回执权限。node/bin 提供 Node 24.22.3、pnpm 11.7.0，pnpm 链接的实际目标也必须位于 node/ 内（例如 node/lib/node_modules/pnpm/bin/pnpm.mjs）。用 worker.sb 在工作槽内验证 pnpm -v、npm -v 和 Node 解析槽位路径。桌面 rust/bin 提供完整 stable 工具链。Xcode 26.4.1，macOS 26。iOS 另需 prepare.sh、sync_inputs.py、controller.py 和 admission.py。
 - 外盘模式在已启用所有权的 NanoCI 宗卷预建 ios、desktop、archive 子目录，分别对应账户持有、权限 0700。各启用根写相同 volume-uuid（卷 UUID 文本），安装前核验。内置盘保留 HOME、锁、模板和控制文件。配置卷缺失不回落内盘；不配卷时才使用内盘单槽。工作目录及缓存可重建，外盘根不可共享写入。升级前禁用路由并排空，停旧 CI，成套更换，绝不能把要求租约的 worker 与原控制器混跑。
 - 从各根用主账号执行 bash install.sh ios、desktop 或 archive。已有服务须先备份、从 launchd 卸载旧 CI 定义再按新版本安装，核对账户和实际路径。主账号安装并加载 io.nano.ios-dispatch.plist，启用双槽前再在 iOS 根安装 budget.py 及加载 io.nano.ci-budget.plist。检查新鲜 out/ready 和无残留任务。controller 按 nonce 每 5 秒续租，超过 15 秒未续租由执行端独立撤出。draining 标志须等旧进程组退出且有更新的 ready 才解除。勿手动伪造 ready 或删除运行中锁。
 - 主账号在 iOS 控制根设置 maintenance 文件进入维护。新任务停止接入，运行中任务退出。撤掉前确认机器资源充足。desktop-enabled 和 archive-enabled 分别与仓库变量 MINI_DESKTOP_ENABLED 和 MINI_ARCHIVE_ENABLED 配套；先启本机后启云端，回滚反向。iOS 沿用 MINI_IOS_ENABLED。路由 job 无应答约 50 秒转云，旧版桌面 busy:N 截止从 job started_at 计算，到期发转云回执，另留最多 20 秒接收余量。认领后失败或失联阻断。恢复云端时只重跑适用的缺项，保留原始结论。
@@ -239,7 +247,7 @@ Mini 每 3 分钟检查一次[托管容量](../../scripts/mini_ios/capacity_retr
 
 ## 桌面候选包六轮基准
 
-手动复测，常规 PR 和周度 RC 均不触发此命令。在仓库根使用 Node 24.22.1（含 node:sqlite）和 apps/im-server 的 ws 8.20.0。已有依赖可直接用，最小独立 checkout 可在该目录的 node_modules 放置 ws，或按仓库锁文件安装依赖。无需构建 Rust、前端、IM 或配置模型。
+手动复测，常规 PR 和周度 RC 均不触发此命令。在仓库根使用 Node 24.22.3（含 node:sqlite）和 apps/im-server 的 ws 8.20.0。已有依赖可直接用，最小独立 checkout 可在该目录的 node_modules 放置 ws，或按仓库锁文件安装依赖。无需构建 Rust、前端、IM 或配置模型。
 
 只用可信的通用 Solo 包，拒绝预设远程 IM 的候选。隔离目录内关闭自动更新。先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。本地 Windows 只在新建的 Windows Sandbox 内执行。把完整解包目录放在沙盒自身的临时目录下，传与 seed-archives 同级的 CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
 

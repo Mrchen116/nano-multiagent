@@ -398,6 +398,7 @@ extension ChatMessage {
             && sender.type != "system"
             && ["agent", "user"].contains(sender_type)
             && system_notice == nil
+            && pa_operation == nil
             && (credential_requests?.isEmpty ?? true)
             && ["completed", "sent", "pending"].contains(delivery_status)
     }

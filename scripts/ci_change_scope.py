@@ -73,6 +73,7 @@ DOCS_AND_META_FILES = frozenset(
         ".gitattributes",
         ".github/pull_request_template.md",
         ".github/labels.json",
+        ".github/workflows/change-unit-id-registry.yml",
         ".github/workflows/issue-triage.yml",
         ".github/workflows/desktop-candidate.yml",
         ".github/workflows/node-release.yml",

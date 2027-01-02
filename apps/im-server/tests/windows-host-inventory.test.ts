@@ -8,7 +8,7 @@ import {windowsHostArgv, windowsHostResult} from '../../node/src/windows-host-co
 
 it('requires both executables and their real callers to implement the Windows command table', () => {
   const native = ['packaging/windows-host/GatewayHost.cs','packaging/desktop/windows/DesktopGatewayHost.cs','packaging/desktop/windows/CrewdenDesktop.iss'];
-  const node = ['lifecycle','local-admin','node-updater','platform-io','cli','windows-platform'].map(name => `apps/node/src/${name}.ts`);
+  const node = ['lifecycle','process-identity','local-admin','node-updater','platform-io','cli','windows-platform'].map(name => `apps/node/src/${name}.ts`);
   const findings = discoverTypeScript(process.cwd(), node).filter(f => f.boundary === 'windows-host');
   expect(compareWindowsHostSources(process.cwd(), native, findings)).toEqual([]);
   const root = mkdtempSync(join(tmpdir(),'nano-windows-contract-'));

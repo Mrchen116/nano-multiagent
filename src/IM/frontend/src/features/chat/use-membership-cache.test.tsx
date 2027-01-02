@@ -347,3 +347,16 @@ it("invalidates personal-agent and conversations queries when a contactDelta rem
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["personal-agent"] });
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat", "conversations"] });
 });
+
+it("refreshes the open chat title and PA name only after a profile edit commits", () => {
+  const { client } = fixture();
+  const keys = [["chat", "conversation-detail", "direct", "owner"], ["personal-agent"], ["chat", "conversations"]];
+  for (const key of keys) client.setQueryData(key, {});
+  const update = (status: string, changed_keys: string[]) => act(() =>
+    subscriber.onEvent({eventType:"agent.config.updated",payload:{agent_id:"pa", status, changed_keys}}));
+  update("rejected", ["profile"]);
+  update("committed", ["model"]);
+  for (const key of keys) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+  update("committed", ["profile"]);
+  for (const key of keys) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+});

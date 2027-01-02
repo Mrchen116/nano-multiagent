@@ -1,5 +1,10 @@
 import SwiftUI
 
+private var modelReasoningHint: String {
+    L("在「助手设置」中切换，或在聊天输入 /effort。",
+      "Use assistant settings or /effort in chat.")
+}
+
 /// Select one of the signed-in owner's computers before managing its model services.
 struct ModelServicesNodesView: View {
     let client: IMClient
@@ -343,6 +348,27 @@ struct ModelServicesView: View {
                                 }
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
+                                if model.legacy_capabilities == true {
+                                    Text(L("旧上下文或输入设置已停用。编辑服务可查看当前能力。",
+                                           "Previous context or input settings are inactive. Edit this service to see current capabilities."))
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if service.native {
+                                    Text(model.reasoningSummary)
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if model.legacy_reasoning == true {
+                                    Text(L("旧版推理档位已跟随当前模型目录更新。",
+                                           "Previous reasoning levels now follow the current model catalog."))
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if service.native, service.models.contains(where: { $0.reasoning?.kind == "selectable" }) {
+                                Text(modelReasoningHint).font(.caption).foregroundStyle(NanoTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.horizontal, 14)
@@ -376,6 +402,7 @@ struct ModelServicesView: View {
                 client: state.client, nodeID: state.nodeID,
                 draft: Binding(get: { state.draft ?? draft }, set: { state.draft = $0; state.discoverError = nil }),
                 catalog: draft.provider == nil ? state.availableCatalog : state.catalog,
+                supportsReplyLimit: state.status?.supports_reply_limit == true,
                 discovering: state.discovering,
                 discoverError: state.discoverError,
                 onDiscover: { Task { await state.discover() } }
@@ -419,7 +446,7 @@ struct ModelServicesView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     CrewdenFeedbackBanner(error: formatModelServiceError(error, computer: state.nodeName))
                     if let dependencies = error.dependencies, !dependencies.isEmpty {
-                        Text(L("请先为以下助手更换模型：", "Choose another model for these assistants first:"))
+                        Text(L("受影响的助手", "Affected assistants"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(NanoTheme.muted)
                         ForEach(dependencies) { dependency in
@@ -562,11 +589,56 @@ struct ModelServicesView: View {
     }
 }
 
+private struct OfficialModelCapabilities: View {
+    let native: ModelServiceCatalog.Model?
+    let saved: ModelServiceModel?
+    let editable: Bool
+    @Binding var edit: String?
+
+    var body: some View {
+        let unknown = L("暂未获取", "Unavailable")
+        LabeledContent(L("上下文窗口", "Context window"), value: native?.contextWindow?.formatted() ?? unknown)
+        LabeledContent(L("原生输出上限", "Native output limit"), value: native?.maxTokens?.formatted() ?? unknown)
+        if !editable, let limit = saved?.max_tokens, let maximum = native?.maxTokens, limit < maximum {
+            LabeledContent(L("已设回复上限", "Saved reply limit"), value: limit.formatted())
+        }
+        let input = native?.inputModalities
+        LabeledContent(L("输入类型", "Input"), value: input?.isEmpty != false ? unknown :
+            (input?.contains("image") == true ? L("文本和图片", "Text and images") : L("仅文本", "Text only")))
+        if editable {
+            let original = saved?.reply_limit.map(String.init) ?? ""
+            let value = Binding<String>(get: { edit ?? original }, set: { edit = $0 == original ? nil : $0 })
+            let label = L("回复上限（token）", "Reply limit (tokens)")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(label).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                    Spacer()
+                    Button(L("恢复默认", "Restore default")) { value.wrappedValue = "" }
+                        .font(.subheadline).disabled(value.wrappedValue.isEmpty)
+                }
+                TextField(L("留空使用默认值", "Blank for default"), text: value)
+                    .accessibilityLabel(label)
+                    .keyboardType(.numberPad)
+                    .font(.subheadline)
+                    .padding(.horizontal, 11).padding(.vertical, 8)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+            }
+        }
+        if saved?.legacy_capabilities == true {
+            Text(L("官方直连使用上方能力。原上下文或输入设置已保留，需自定义这些参数时请使用自定义 API。",
+                   "Direct connections use the capabilities above. Your previous context or input settings are saved but inactive. Use a custom API to set them."))
+                .font(.caption).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ModelServiceEditorFields: View {
     let client: IMClient
     let nodeID: String
     @Binding var draft: ModelServiceDraft
     let catalog: [ModelServiceCatalog]
+    let supportsReplyLimit: Bool
     let discovering: Bool
     let discoverError: String?
     let onDiscover: () -> Void
@@ -580,6 +652,8 @@ private struct ModelServiceEditorFields: View {
             L("服务连接", "Service connection"),
             footer: draft.provider == nil
                 ? L("先测试连接，验证成功后才保存。", "Connections are tested before saving.")
+                : draft.source == "deepseek-official" && supportsReplyLimit
+                ? L("只改名称或回复上限无需测试。更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Changing only names or reply limits needs no test. Model or connection changes are verified on save and may use a small amount of credit.")
                 : L("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models.")
         ) {
             if draft.provider == nil {
@@ -719,44 +793,54 @@ private struct ModelServiceEditorFields: View {
                 CrewdenDivider()
                 DisclosureGroup(L("模型能力", "Model capabilities")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("上下文窗口", "Context window")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            TextField(
-                                L("留空使用默认值", "Blank for default"),
-                                text: Binding(
-                                    get: { model.context_window.map(String.init) ?? "" },
-                                    set: { next in
-                                        let digits = next.filter(\.isNumber)
-                                        model.context_window = digits.isEmpty ? nil : Int(digits)
-                                    }
-                                )
+                        if draft.source == "deepseek-official" {
+                            let id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                            OfficialModelCapabilities(
+                                native: provider?.models.first { $0.id == id },
+                                saved: draft.savedModels.first { $0.id == id },
+                                editable: supportsReplyLimit,
+                                edit: $model.replyLimitEdit
                             )
-                                .keyboardType(.numberPad)
-                                .font(.subheadline)
-                                .padding(.horizontal, 11).padding(.vertical, 8)
-                                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("最大输出 token", "Maximum output tokens")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            TextField(
-                                L("留空使用默认值", "Blank for default"),
-                                text: Binding(
-                                    get: { model.max_tokens.map(String.init) ?? "" },
-                                    set: { next in
-                                        let digits = next.filter(\.isNumber)
-                                        model.max_tokens = digits.isEmpty ? nil : Int(digits)
-                                    }
+                        } else {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("上下文窗口", "Context window")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                TextField(
+                                    L("留空使用默认值", "Blank for default"),
+                                    text: Binding(
+                                        get: { model.context_window.map(String.init) ?? "" },
+                                        set: { next in
+                                            let digits = next.filter(\.isNumber)
+                                            model.context_window = digits.isEmpty ? nil : Int(digits)
+                                        }
+                                    )
                                 )
-                            )
-                                .keyboardType(.numberPad)
-                                .font(.subheadline)
-                                .padding(.horizontal, 11).padding(.vertical, 8)
-                                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                                    .keyboardType(.numberPad)
+                                    .font(.subheadline)
+                                    .padding(.horizontal, 11).padding(.vertical, 8)
+                                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("最大输出 token", "Maximum output tokens")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                TextField(
+                                    L("留空使用默认值", "Blank for default"),
+                                    text: Binding(
+                                        get: { model.max_tokens.map(String.init) ?? "" },
+                                        set: { next in
+                                            let digits = next.filter(\.isNumber)
+                                            model.max_tokens = digits.isEmpty ? nil : Int(digits)
+                                        }
+                                    )
+                                )
+                                    .keyboardType(.numberPad)
+                                    .font(.subheadline)
+                                    .padding(.horizontal, 11).padding(.vertical, 8)
+                                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                            }
+                            Toggle(L("支持图片输入", "Supports image input"), isOn: Binding(get: { model.input?.contains("image") == true }, set: { model.input = $0 ? ["text", "image"] : ["text"] }))
+                                .tint(NanoTheme.toggleOn)
                         }
-                        Toggle(L("支持图片输入", "Supports image input"), isOn: Binding(get: { model.input?.contains("image") == true }, set: { model.input = $0 ? ["text", "image"] : ["text"] }))
-                            .tint(NanoTheme.toggleOn)
                         if isCustom {
                             Divider()
                             Toggle(L("推理等级", "Reasoning levels"), isOn: Binding(
@@ -852,6 +936,14 @@ private struct ModelServiceEditorFields: View {
                                     .foregroundStyle(NanoTheme.accent)
                                 }
                             }
+                        } else if !model.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Divider()
+                            let effective = draft.reasoningModel(for: model)
+                            Text(effective.reasoningSummary).fixedSize(horizontal: false, vertical: true)
+                            if effective.reasoning?.kind == "selectable" {
+                                Text(modelReasoningHint).font(.caption).foregroundStyle(NanoTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     .padding(.top, 8)
@@ -875,7 +967,7 @@ private struct ModelServiceEditorFields: View {
         }
         .buttonStyle(.crewdenSecondaryFull)
 
-        if draft.source != "custom" {
+        if draft.allowsURLOverride {
             CrewdenSection {
                 DisclosureGroup(L("高级设置", "Advanced settings")) {
                     CrewdenFieldRow(label: L("API 地址覆盖", "API URL override"), prompt: L("留空使用服务商默认地址", "Blank for provider default"), text: $draft.base_url, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true, keyboardType: .URL)

@@ -231,3 +231,32 @@ it.each(['success', 'reject-turn', 'revoked'] as const)('injects managed CLI his
     handoffs.close();
   }
 });
+
+it('refreshes the current CLI wake without projecting over an unconfirmed handoff', async () => {
+  const root = makeTempDir('nano-ack-');
+  const cfg: AgentConfiguration = {
+    agentId: 'a', agentHome: join(root, 'agent'), workspace: root, mainRuntime: 'codex',
+    provider: 'codex', mode: 'global', revision: 'r', model: '',
+  };
+  const runtime = new CliMainRuntime({ agents: [cfg], executableOverrides: { codex: makeFakeEchoCodex(root) } });
+  const prepare = vi.fn(async () => ({ managed: true, content: 'prior-context', token: 'first' }));
+  const commit = vi.fn(async () => { throw new Error('lost acknowledgement'); });
+  runtime.handle('product.handoff.prepare', prepare);
+  runtime.handle('product.handoff.commit', commit);
+  await runtime.start();
+  try {
+    await runtime.request('session.ensure', { sessionId: 's', agentId: 'a', conversationId: 'global:a', ownerId: 'owner', cwd: root, revision: 'r' });
+    for (const inputId of ['a1', 'b2']) {
+      await runtime.request('session.submit', { sessionId: 's', inputId, mode: 'followup',
+        content: [{ type: 'text', text: inputId }], source: { kind: 'human', actorId: 'owner', channel: 'web', messageId: inputId } });
+      await runtime.drainAgent('a');
+      const prompt = readFileSync(join(root, 'prompt'), 'utf8');
+      expect(prompt.endsWith(inputId)).toBe(true);
+      expect(prompt.includes('prior-context')).toBe(inputId === 'a1');
+    }
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenNthCalledWith(2, expect.objectContaining({ inputIds: ['b2'], scopeOnly: true }));
+  } finally {
+    await runtime.shutdown();
+  }
+});

@@ -22,6 +22,7 @@ const catalog = statusFields.catalog.unwrap().element.extend({
 const status = z.object({
   usage_revision: statusFields.usage_revision, mirror_pending: z.boolean().optional(),
   protected_login:statusFields.protected_login,reply_envelope:statusFields.reply_envelope,
+  supports_reply_limit:statusFields.supports_reply_limit,
   revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
   discovered_models: z.array(discoveredModel).optional(),
   main_runtimes: statusFields.main_runtimes,

@@ -142,8 +142,10 @@ it('chooses only device-code OAuth, exposes notices and cancels without installi
   const notices: unknown[] = [];
   const maps: unknown[] = [];
   let selected: string | undefined;
+  let updated!: (provider: string) => void;
   const ctx = {
     effect: () => {},
+    on: (event: string, handler: typeof updated) => { if (event === 'llm/models-updated') updated = handler; },
     settings: { mutate: async (_ns: string, ops: unknown) => { maps.push(ops); } },
     llm: { discoverModels: async () => [{ id: 'catalog-model' }] },
     authorization: { begin: async (request: AuthorizationRequest) => {
@@ -154,12 +156,16 @@ it('chooses only device-code OAuth, exposes notices and cancels without installi
       return { status: 'cancelled' };
     } },
   } as unknown as Context;
-  new NativeModelSetup(ctx, { handle: (method, handler) => { handlers.set(method, handler); return () => {}; }, notify: (_method, value) => { notices.push(value); } });
+  const setup = new NativeModelSetup(ctx, { handle: (method, handler) => { handlers.set(method, handler); return () => {}; }, notify: (_method, value) => { notices.push(value); } });
+  await setup.apply({'deepseek-official':{models:[{id:'deepseek-flash'}]}});
+  maps.length = 0;
   const task = handlers.get('model.setup.test')!({ id: 'oauth', providers: { 'openai-codex': {} }, provider: 'openai-codex', model: 'gpt-6.2-astra', login: true });
   await expect.poll(() => selected).toBe('device_code');
   expect(notices).toContainEqual({ id: 'oauth', state: 'waiting', message: 'Authorize', code: 'TEST-CODE', url: 'https://issuer.test/device' });
+  updated('deepseek-official');
   handlers.get('model.setup.cancel')!({});
   expect(await task).toEqual({ cancelled: true });
+  expect(notices).toContainEqual({provider:'deepseek-official'});
   expect(maps).toEqual([[{ op: 'set', path: ['providers'], value: {} }]]);
 });
 

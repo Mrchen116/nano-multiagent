@@ -46,7 +46,7 @@ const contracts: Record<string, string[]> = {
   [wechat + 'outbound.ts']: ['fetch POST uploadUrl'],
   [feishu]: [
     'GET /open-apis/bot/v3/info', 'im.v1.chat.get', 'im.v1.message.get', 'im.v1.message.list',
-    'im.v1.image.create', 'im.v1.message.create', 'im.v1.message.patch', 'im.v1.messageReaction.create',
+    'im.v1.file.create', 'im.v1.image.create', 'im.v1.message.create', 'im.v1.message.patch', 'im.v1.messageReaction.create',
     'im.v1.messageReaction.delete', 'im.v1.messageResource.get', 'event im.message.receive_v1', 'event card.action.trigger',
     'socket.start', 'socket.close',
   ],
@@ -54,7 +54,7 @@ const contracts: Record<string, string[]> = {
     'fetch GET url', 'proxyFetch GET url', 'fetch POST url', 'proxyFetch POST url',
     'GET search', 'GET https://api.search.brave.com/res/v1/web/search',
     'POST deepSeekEndpoint', 'GET https://html.duckduckgo.com/html/',
-    'DSH tools.get web_fetch', 'DSH native.execute args exec',
+    'DSH applyWebFetchTool template.ctx', 'DSH registry.get web_fetch', 'DSH native.execute args exec',
   ],
   [resource + 'wiki.ts']: ['fetch GET url', 'GET https://en.wikipedia.org/api/rest_v1/page/summary/{}', 'GET https://en.wikipedia.org/api/rest_v1/page/media-list/{}'],
   [resource + 'image-search.ts']: ['fetch GET https://{}/w/api.php?{}', 'MediaWiki en.wikipedia.org', 'MediaWiki commons.wikimedia.org'],
@@ -180,8 +180,8 @@ function inspectAdapter(file: string, source: string, report: Report) {
         add((op === 'postJson' ? 'POST ' : 'GET ') + endpoint(arg));
       } else if (file === resource + 'image-search.ts' && op === 'query') {
         add('MediaWiki ' + value(arg));
-      } else if (file === web && op === 'template.ctx.tools.get') {
-        add('DSH tools.get ' + value(arg));
+      } else if (file === web && ['applyWebFetchTool', 'registry.get', 'template.ctx.tools.get'].includes(op)) {
+        add('DSH ' + op + ' ' + value(arg));
       } else if (file === web && op.startsWith('native.')) {
         add('DSH ' + op + ' ' + node.arguments.map(a => value(a)).join(' '));
       } else if (op === 'this.client.request') {

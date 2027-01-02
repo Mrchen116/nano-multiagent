@@ -8,6 +8,7 @@ import {
 } from './ilink.js';
 
 export const WECHAT_MAX_TEXT_CODEPOINTS = 3_500;
+export const WECHAT_MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 const CJK_RE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
 const DEEP_HEADING_RE = /^#{5,6}\s+/gm;
@@ -175,25 +176,29 @@ export interface UploadedWeChatMedia {
   aesKeyBase64: string;
   plaintextSize: number;
   ciphertextSize: number;
+  rawMd5: string;
 }
 
-/** Encrypts and uploads an outbound image buffer to WeChat's C2C CDN.
- *
- * Args:
- *   params: Image bytes, target owner WeChat user ID, and iLink credentials.
- * Returns:
- *   CDN parameters ready for `sendWeChatItem` (`image_item`).
- */
-export async function uploadWeChatOutboundImage(params: {
+export interface WeChatOutboundFile {
   data: Buffer;
+  mediaType: string;
+  fileName: string;
+}
+
+async function uploadWeChatOutboundMedia(params: {
+  data: Buffer;
+  maxBytes: number;
+  mediaType: number;
+  label: string;
   toUserId: string;
   baseUrl: string;
   token: string;
   abortSignal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
 }): Promise<UploadedWeChatMedia> {
-  if (params.data.length === 0 || params.data.length > 10 * 1024 * 1024) {
-    throw new Error('WeChat outbound image must be between 1 B and 10 MiB');
+  if (params.data.length === 0 || params.data.length > params.maxBytes) {
+    const limitMb = Math.round(params.maxBytes / (1024 * 1024));
+    throw new Error(`WeChat outbound ${params.label} must be between 1 B and ${limitMb} MiB`);
   }
   const aesKey = randomBytes(16);
   const filekey = randomBytes(16).toString('hex');
@@ -205,7 +210,7 @@ export async function uploadWeChatOutboundImage(params: {
     baseUrl: params.baseUrl,
     token: params.token,
     filekey,
-    media_type: WeChatUploadMediaType.IMAGE,
+    media_type: params.mediaType,
     to_user_id: params.toUserId,
     rawsize,
     rawfilemd5,
@@ -248,5 +253,52 @@ export async function uploadWeChatOutboundImage(params: {
     aesKeyBase64: Buffer.from(aesKey.toString('hex'), 'utf8').toString('base64'),
     plaintextSize: rawsize,
     ciphertextSize: filesize,
+    rawMd5: rawfilemd5,
   };
+}
+
+/** Encrypts and uploads an outbound image buffer to WeChat's C2C CDN.
+ *
+ * Args:
+ *   params: Image bytes, target owner WeChat user ID, and iLink credentials.
+ * Returns:
+ *   CDN parameters ready for `sendWeChatItem` (`image_item`).
+ */
+export async function uploadWeChatOutboundImage(params: {
+  data: Buffer;
+  toUserId: string;
+  baseUrl: string;
+  token: string;
+  abortSignal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+}): Promise<UploadedWeChatMedia> {
+  return uploadWeChatOutboundMedia({
+    ...params,
+    maxBytes: 10 * 1024 * 1024,
+    mediaType: WeChatUploadMediaType.IMAGE,
+    label: 'image',
+  });
+}
+
+/** Encrypts and uploads a generic outbound file buffer (`1 B .. 25 MiB`) to WeChat's C2C CDN.
+ *
+ * Args:
+ *   params: File bytes, target owner WeChat user ID, and iLink credentials.
+ * Returns:
+ *   CDN parameters and MD5 ready for `sendWeChatItem` (`file_item`).
+ */
+export async function uploadWeChatOutboundFile(params: {
+  data: Buffer;
+  toUserId: string;
+  baseUrl: string;
+  token: string;
+  abortSignal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+}): Promise<UploadedWeChatMedia> {
+  return uploadWeChatOutboundMedia({
+    ...params,
+    maxBytes: WECHAT_MAX_FILE_BYTES,
+    mediaType: WeChatUploadMediaType.FILE,
+    label: 'file',
+  });
 }

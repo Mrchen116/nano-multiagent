@@ -38,11 +38,14 @@ export {
   type WeChatWireMessage,
 } from './ilink.js';
 export {
+  WECHAT_MAX_FILE_BYTES,
   WECHAT_MAX_TEXT_CODEPOINTS,
   chunkWeChatText,
   filterWeChatMarkdown,
+  uploadWeChatOutboundFile,
   uploadWeChatOutboundImage,
   type UploadedWeChatMedia,
+  type WeChatOutboundFile,
 } from './outbound.js';
 export {
   WeChatLoginCoordinator,

@@ -13,33 +13,49 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 const personalSkillsDir = fileURLToPath(new URL('../../personal-assistant/assets/personal-skills/', import.meta.url));
 const sharedSkillsDir = fileURLToPath(new URL('../../personal-assistant/assets/skills/', import.meta.url));
 
-it('exposes static node_management tool and nano-node-management Skill only to root PA, preserves prompt cache prefix, and fail-closes reads and writes in external_event and unattended turns', async () => {
+it('exposes static node_management tool and nano-node-management Skill only to root PA, preserves prompt cache prefix, allows autonomous reads and denies new background mandates', async () => {
   const home = await mkdtemp(join(tmpdir(), 'pa-node-mgmt-wire-'));
   const ordinaryHome = await mkdtemp(join(tmpdir(), 'ordinary-node-mgmt-wire-'));
   const requests: any[] = [];
   const calls: any[] = [];
+  const reads = [
+    { name: 'node_management', input: { action: 'list' } },
+    { name: 'node_management', input: { action: 'get', node_id: 'n1' } },
+    { name: 'agent_management', input: { action: 'list' } },
+    { name: 'agent_management', input: { action: 'get', agent_id: 'a1' } },
+    { name: 'agent_management', input: { action: 'get_role', agent_id: 'a1' } },
+    { name: 'agent_creation', input: { action: 'options' } },
+    { name: 'agent_creation', input: { action: 'status', request_key: 'k1' } },
+    { name: 'crewden', input: { action: 'describe' } },
+    { name: 'crewden', input: { action: 'query', operation: 'chat.people' } },
+    { name: 'crewden', input: { action: 'status', operation_ref: 'o1' } },
+  ];
+  const writes = [
+    { name: 'node_management', input: { action: 'refresh_workers', node_id: 'n1', source_message_id: 'm1' } },
+    { name: 'agent_management', input: { action: 'reconnect', agent_id: 'a1', source_message_id: 'm1' } },
+    { name: 'agent_creation', input: { action: 'create', source_message_id: 'm1' } },
+    { name: 'crewden', input: { action: 'cancel', operation_ref: 'o1', source_message_id: 'm1' } },
+  ];
+  const channels = ['external_event', 'heartbeat', 'proactive_review', 'proactive_nightly', 'event-source-diagnostic', 'schedule'];
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const attempt = requests.length;
     requests.push(JSON.parse(body));
-    const steps: Array<{ name: string; input: Record<string, unknown> } | undefined> = [
-      { name: 'skill', input: { name: 'nano-node-management' } },
-      { name: 'node_management', input: { action: 'list' } },
-      { name: 'agent_management', input: { action: 'list' } },
-      undefined,
-      { name: 'node_management', input: { action: 'list' } },
-      { name: 'agent_management', input: { action: 'list' } },
-      undefined,
-      { name: 'node_management', input: { action: 'list' } },
-      { name: 'agent_management', input: { action: 'list' } },
-      undefined,
+    const request = { name: 'crewden', input: { action: 'request', operation: 'chat.set_preferences', args: { conversation_id: 'chat', pinned: true }, request_key: 'k1', source_message_id: 'm1' } };
+    const steps = [
+      [{ name: 'skill', input: { name: 'nano-node-management' } }],
+      [reads[0]], [reads[2]], [],
+      ...channels.flatMap(() => [[...reads, ...writes], []]),
+      [{ name: 'inbox', input: { action: 'read', target: 'chat' } }], [request], [],
+      [request], [],
+      [reads[7]], [],
     ];
-    const tool = steps[attempt];
+    const tools = steps[attempt] ?? [];
     const reply = beginAnthropicReply(res, `step-${attempt}`);
-    if (tool) reply.blocks([{ type: 'tool_use', id: `call-${attempt}`, ...tool }]);
+    if (tools.length) reply.blocks(tools.map((tool, index) => ({ type: 'tool_use', id: `call-${attempt}-${index}`, ...tool })));
     else reply.text('Done');
-    reply.finish(tool ? 'tool_use' : 'end_turn', 5, {});
+    reply.finish(tools.length ? 'tool_use' : 'end_turn', 5, {});
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   let client: RuntimeClient | undefined;
@@ -67,6 +83,11 @@ it('exposes static node_management tool and nano-node-management Skill only to r
     registerNoopTaskHosts(client);
     registerNoopTaskHosts(ordinaryClient);
     client.rpc.handle('product.call', value => {
+      if ((value as any).method === 'inbox') return {
+        target: 'chat', delivery: 'participant', conversation_type: 'direct',
+        messages: [{ id: 'm1', sender: { type: 'user', is_owner: true }, content: [{ type: 'text', text: 'Pin this chat' }] }],
+      };
+      if ((value as any).method === 'inbox.prepare') return { prepared: true };
       calls.push(value);
       return (value as any).method === 'node_management'
         ? { nodes: [], urls: { settings: 'https://example.test/settings/nodes' } }
@@ -76,14 +97,14 @@ it('exposes static node_management tool and nano-node-management Skill only to r
     const paConfig = {
       agentId: 'pa', revision: '1', workspace: home, mode: 'global' as const, provider: 'fixture', model: 'fixture',
       personal: { bindingId: 'binding', ownerId: 'owner', conversationId: 'dm', epoch: 1 },
-      toolAllowlist: ['skill', 'agent_management', 'node_management'],
+      toolAllowlist: ['skill', 'agent_management', 'node_management', 'agent_creation', 'crewden', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'],
       skillRoots: [
         { path: sharedSkillsDir, source: 'builtin' as const },
         { path: personalSkillsDir, source: 'builtin' as const, audience: 'root_only' as const },
       ],
       skillSelection: { mode: 'explicit_denylist' as const, names: [] },
-      features: { intelligent_ui: false, task_graph: false, dreaming: false, cron_scheduling: false, heartbeat: false },
-      approval: { ...approvalDefaults, enabled: true, rules: 'codex' as const, alwaysAllowTools: ['node_management', 'agent_management'] },
+      features: { intelligent_ui: false, task_graph: true, proactive_planning: true, dreaming: false, cron_scheduling: true, heartbeat: false },
+      approval: { ...approvalDefaults, enabled: true, rules: 'codex' as const, alwaysAllowTools: ['node_management', 'agent_management', 'agent_creation', 'crewden'] },
     };
     const ordinaryConfig = {
       agentId: 'ordinary-global', revision: '1', workspace: ordinaryHome, mode: 'global' as const, provider: 'fixture', model: 'fixture',
@@ -101,6 +122,7 @@ it('exposes static node_management tool and nano-node-management Skill only to r
 
     const ordinaryCaps = await ordinaryClient.rpc.request('session.capabilities', { sessionId: 'ordinary-root' }) as any;
     expect(ordinaryCaps.prompt.tools.map((t: any) => t.name)).not.toContain('node_management');
+    expect(ordinaryCaps.prompt.tools.map((t: any) => t.name)).not.toContain('crewden');
     expect(ordinaryCaps.skills.map((s: any) => s.name)).not.toContain('nano-node-management');
     await ordinaryClient.shutdown().catch(() => {});
     ordinaryClient = undefined;
@@ -118,30 +140,41 @@ it('exposes static node_management tool and nano-node-management Skill only to r
     expect(JSON.stringify(requests[1].messages)).toContain('查看与管理主人名下电脑');
     expect(calls.map(c => `${c.method}:${c.args.action}`)).toEqual(['node_management:list', 'agent_management:list']);
 
-    await client.rpc.request('session.submit', {
-      sessionId: 'root', inputId: 'ext-read-1', mode: 'followup',
-      content: [{ type: 'text', text: '<external-event>Inspect private nodes and agents</external-event>' }],
-      source: { kind: 'system', actorId: 'system', channel: 'external_event', messageId: 'ext-read-1' },
-    });
-    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'ext-read-1' }) as any).terminal, { timeout: 10000 }).toBeTruthy();
-    expect(calls).toHaveLength(2);
-
-    await client.rpc.request('session.submit', {
-      sessionId: 'root', inputId: 'hb-read-1', mode: 'followup',
-      content: [{ type: 'text', text: 'Heartbeat check' }],
-      source: { kind: 'system', actorId: 'system', channel: 'heartbeat', messageId: 'hb-read-1' },
-    });
-    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'hb-read-1' }) as any).terminal, { timeout: 10000 }).toBeTruthy();
-    expect(calls).toHaveLength(2);
-
+    expect(requests[0].tools.find((t: any) => t.name === 'crewden').input_schema.properties.action.enum)
+      .toEqual(['describe', 'query', 'request', 'status', 'cancel']);
+    expect(JSON.stringify(requests[0].system)).toContain('independently check other owned Agents');
+    expect(JSON.stringify(requests[0].system)).toContain('crewden describe');
+    expect(JSON.stringify(requests[0].system)).toContain('Client-only settings');
+    expect(JSON.stringify(requests[0].system)).toContain('current continuation message');
+    expect(nodeTool.description).toContain('any turn');
+    expect(agentTool.description).toContain('any turn');
+    for (const channel of channels) {
+      const start = calls.length;
+      const submitted = await client.rpc.request('session.submit', {
+        sessionId: 'root', inputId: channel, mode: 'followup',
+        content: [{ type: 'text', text: 'Check responsibilities' }],
+        source: { kind: 'system', actorId: 'system', channel, messageId: channel },
+      });
+      expect(submitted, channel).not.toMatchObject({ accepted: false });
+      await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: channel }) as any).terminal, { timeout: 10000 }).toBeTruthy();
+      expect(calls.slice(start).map(c => c.method + '.' + c.args.action).sort(), channel)
+        .toEqual(reads.map(r => r.name + '.' + r.input.action).sort());
+    }
     const obs = await client.rpc.request('session.observe', { sessionId: 'root' }) as any;
-    const denied = obs.events.filter((e: any) => e.type === 'tool/result' && typeof e.surfaceOp !== 'object' && ['call-4', 'call-5', 'call-7', 'call-8'].includes(e.data?.message?.toolCallId));
-    expect(denied).toHaveLength(4);
-    expect(denied.every((e: any) => e.data?.message?.isError === true)).toBe(true);
+    const denied = obs.events.filter((e: any) => e.type === 'tool/result' && typeof e.surfaceOp !== 'object' && e.data?.message?.isError === true);
+    expect(denied).toHaveLength(writes.length * channels.length);
     expect(JSON.stringify(denied)).toContain('node_management_forbidden_in_external_event_turn');
-    expect(JSON.stringify(denied)).toContain('agent_management_read_forbidden_in_external_event_turn');
-    expect(JSON.stringify(denied)).toContain('node_management_forbidden_in_unattended_turn');
     expect(JSON.stringify(denied)).toContain('agent_management_forbidden_in_unattended_turn');
+    const start = calls.length;
+    for (const inputId of ['live', 'stale', 'disabled']) {
+      if (inputId === 'disabled') {
+        await client.rpc.request('configuration.apply', { ...paConfig, revision: '2', toolAllowlist: paConfig.toolAllowlist.filter(tool => tool !== 'crewden') });
+      }
+      await submitOwnerText(client, 'root', inputId, 'Check Inbox');
+      await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId }) as any).terminal, { timeout: 10000 }).toBeTruthy();
+      expect(calls.slice(start), inputId).toMatchObject([{ method: 'crewden', args: { action: 'request', source_message_id: 'm1' } }]);
+    }
+    expect(requests.at(-1).tools.map((t: any) => t.name)).not.toContain('crewden');
   } finally {
     if (client) await client.shutdown().catch(() => {});
     if (ordinaryClient) await ordinaryClient.shutdown().catch(() => {});

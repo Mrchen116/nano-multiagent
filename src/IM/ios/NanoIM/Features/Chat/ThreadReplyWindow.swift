@@ -19,6 +19,8 @@ struct ThreadReplyWindow {
     private(set) var nextBefore: String?
     private(set) var initialFirstUnreadMessageID: String?
     private(set) var initialUnreadCount: Int = 0
+    private(set) var latestUnreadCount: Int = 0
+    private(set) var unreadRefreshEpoch: Int = 0
     private(set) var hasCapturedInitialUnread = false
     private(set) var range = LiveRange.latest
     private var earlier: [ChatMessage] = []
@@ -58,12 +60,17 @@ struct ThreadReplyWindow {
             title = rootTitle
             titleSource = head.root.thread?.title_source
         }
+        let freshUnreadCount = max(0, head.unread_count ?? 0)
+        latestUnreadCount = freshUnreadCount
+        if freshUnreadCount > 0 {
+            unreadRefreshEpoch += 1
+        }
         if range == .latest {
             nextBefore = head.next_before
             if !hasCapturedInitialUnread {
                 hasCapturedInitialUnread = true
                 initialFirstUnreadMessageID = head.first_unread_message_id
-                initialUnreadCount = max(0, head.unread_count ?? 0)
+                initialUnreadCount = freshUnreadCount
             }
         } else if let lower = head.next_before {
             earlier += bridge
@@ -106,5 +113,41 @@ struct ThreadReplyWindow {
             summary.reply_count += 1
             root?.thread = summary
         }
+    }
+}
+
+/// Tracks strictly tail-appended peer replies in a side thread so prepending older pages
+/// or hydrating cached history before initial unread capture never fabricates live bookmarks.
+struct ThreadIncomingReplyTracker {
+    private(set) var seenReplyIDs: Set<String> = []
+    private(set) var lastKnownTailReplyID: String?
+    private(set) var initialized = false
+
+    mutating func observe(
+        replies: [ChatMessage],
+        serverHydrated: Bool,
+        selfUserID: String
+    ) -> [ChatMessage] {
+        guard serverHydrated, !replies.isEmpty else { return [] }
+        if !initialized {
+            seenReplyIDs = Set(replies.map(\.id))
+            lastKnownTailReplyID = replies.last?.id
+            initialized = true
+            return []
+        }
+        var incoming: [ChatMessage] = []
+        if let prevTail = lastKnownTailReplyID,
+           let prevIdx = replies.lastIndex(where: { $0.id == prevTail }),
+           prevIdx + 1 < replies.count {
+            incoming = replies[(prevIdx + 1)...].filter { msg in
+                !seenReplyIDs.contains(msg.id)
+                    && !msg.isSystemMessage
+                    && msg.sender_user_id != selfUserID
+                    && msg.sender.id != selfUserID
+            }
+        }
+        seenReplyIDs.formUnion(replies.map(\.id))
+        lastKnownTailReplyID = replies.last?.id
+        return incoming
     }
 }

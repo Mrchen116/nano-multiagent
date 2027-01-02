@@ -15,7 +15,7 @@ import type {} from '../owned-sessions.js';
 import type {} from '../knowledge/runtime.js';
 
 export const name = 'nano-memory-evaluation';
-export const inject = ['nanoKnowledge', 'nanoSessions', 'sessionPersistence', 'sessions', 'tools', 'llm', 'tokenMeter'];
+export const inject = ['nanoKnowledge', 'nanoSessions', 'sessionData', 'sessionPersistence', 'sessions', 'tools', 'llm', 'tokenMeter'];
 interface Configuration { socket: string; workspace: string; agentId: string; ownerId: string; rootSessionId: string; conversationId: string; stage: 'prepare' | 'answer'; audit: string; limits: EvaluationLimits; startTime: number; builtinSkillsRoot: string }
 
 /** Mount only in the evaluation profile; production exposes none of these controls. */

@@ -8,8 +8,10 @@ function deferred<T=void>(){let resolve!:(value:T)=>void;const promise=new Promi
 function harness(run:(turn:{events:any[];input:string;cancelled:Promise<void>})=>Promise<void>,reasoning?:any){
   const ctx=new Context();const disposed:string[]=[];const inputs:string[]=[];const optionsSeen:any[]=[];let rows:any[]=[{user:'original permission',origin:{kind:'human'}}];
   ctx.provide('llm',{providerRetryPolicy:()=>({mode:'normal',maxRetries:2,maxDelayMs:0}),imageRequestPricing:()=>undefined,resolveModelInfo:async()=>({context:{contextWindow:100000},reasoning})} as any);
-  ctx.provide('tools',{get:(name:string)=>({name,parameters:{type:'object'},execute:async()=>({})}),schemas:()=>[{name:'edit',parameters:{type:'object'}}]} as any);
-  ctx.provide('agents',{create:async(options:any)=>{
+  ctx.provide('tools',{get:(name:string)=>({name,parameters:{type:'object'},execute:async()=>({})}),getRegistration:(name:string)=>({name,parameters:{type:'object'}}),getAll:() =>[{name:'edit',parameters:{type:'object'}}]} as any);
+  ctx.provide('sessionData', { create: async (sessionId: string, meta: unknown, seed: object) => ({sessionId, meta, ...seed}) } as any);
+  ctx.provide('agents',{createFromData: async (data: any, start: any) => {
+      const options:any = {...data, ...start};
     optionsSeen.push(options);const events:any[]=[...(options.seed??[])];const cancelled=deferred();let pending=Promise.resolve();
     const agent={id:options.sessionId,session:{snapshotEvents:()=>events,deriveMessages:()=>events.filter(e=>e.type==='user/message').map(e=>e.data)},
       followup(message:any){inputs.push(message.content[0].text);events.push({type:'user/message',seq:events.length,data:message});pending=run({events,input:message.content[0].text,cancelled:cancelled.promise});},

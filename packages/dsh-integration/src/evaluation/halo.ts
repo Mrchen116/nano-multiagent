@@ -195,6 +195,7 @@ export interface ActiveHaloSandbox extends EvaluationControl {
 const PA_ONLY_PRODUCT_TOOLS = new Set([
   'send_user_message',
   'personal_sources',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',
@@ -216,6 +217,7 @@ const CORE_PRODUCT_TOOLS = [
   'send_message',
   'send_user_message',
   'personal_sources',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',

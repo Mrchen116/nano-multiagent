@@ -1,11 +1,13 @@
+import {deleteOwnedJob,writePlugin} from './pa-settings-operations.js';
+import {readPolicies,updatePolicies} from './account-settings.js';
 import {signatureView} from './agent-signatures.js';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
-import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
+import { controlHttp,  settingsSections } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
 import {allowlistOptions, modelOptions, featureOptions, cachedNodeCreationCapabilities, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
 import type {FastifyInstance, FastifyRequest} from 'fastify';
 import {all, one, fail, body, query, now, type ImContext, type Row} from './context.js';
-import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdmin} from './identity.js';
+import {bearer, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
 import {lifecycle, registerAgentLifecycleRoutes} from './agent-lifecycle.js';
 import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
@@ -30,7 +32,7 @@ import {configurationOperations} from './configuration-assembly.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {ensureNodeDesktopControl, refreshNodeWorkers} from './node-control-helpers.js';
+import {ensureNodeDesktopControl, refreshNodeWorkers, configureOwnedNode, verifyOwnedRuntime, restartOwnedRuntime} from './node-control-helpers.js';
 import {registerNodeRuntimeControlRoutes} from './control-acp-worker-routes.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {inspectionTimeouts, isAbsoluteWorkspacePath} from '@nano/product-contracts';
@@ -176,19 +178,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req),
       p = {node_id:controlRouteId(req, 'node_id')},
       input = body(req);
-    const n = requireNode(ctx, p.node_id, u.owner_id);
-    const checked = settingsHttp.nodeConfig.bodySchema.safeParse(input);
-    if (!checked.success) fail(422,'Invalid node configuration');
-    const b = checked.data;
-    ctx.db
-      .prepare("UPDATE nodes SET alias=?,relay_enabled=?,reporting_enabled=? WHERE node_id=?")
-      .run(
-        b.alias ?? n.alias,
-        b.relay_enabled == null ? n.relay_enabled : +b.relay_enabled,
-        b.reporting_enabled == null ? n.reporting_enabled : +b.reporting_enabled,
-        p.node_id,
-      );
-    return nodeResponse(requireNode(ctx, p.node_id, u.owner_id));
+    return nodeResponse(configureOwnedNode(ctx, u.owner_id, p.node_id, input));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.refreshWorkers), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
@@ -204,25 +194,13 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({ ...jsonRouteOptions(controlHttp.verifyRuntime), handler: async req => {
     const u = await user(req);
     const nodeId = controlRouteId(req, 'node_id');
-    requireNode(ctx, nodeId, u.owner_id);
-    requireSettingsNodeOnline(ctx, {owner_id:u.owner_id, node_id:nodeId});
-    const input = controlHttp.verifyRuntime.bodySchema.safeParse(req.body);
-    if (!input.success) fail(422, 'invalid verification request');
-    return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(nodeId, 'node.runtime.verify', input.data));
+    return verifyOwnedRuntime(ctx, u.owner_id, nodeId, req.body);
   }});
   app.route({ ...jsonRouteOptions(controlHttp.restart), handler: async req => {
     const u = await user(req);
     const id = controlRouteId(req, 'agent_id');
     const profile = requireProfile(ctx, id, u.owner_id);
-    const state = lifecycle(ctx.db,id);
-    if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
-    if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
-    requireSettingsNodeOnline(ctx, profile);
-    if (activeConfigOperation(ctx.db, id, u.owner_id)) fail(409, {code:'config_operation_pending'});
-    if (!controlHttp.restart.bodySchema.safeParse(req.body).success) fail(422, 'invalid restart request');
-    return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
-      agent_id:id, lifecycle_revision:state.revision,
-    }));
+    return restartOwnedRuntime(ctx, profile, req.body);
   }});
   registerNodeRuntimeControlRoutes(app, ctx, user);
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
@@ -553,6 +531,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       const inheritedApproval = isDshToCli && rawBody.approval_mode === (previous.approval_mode ?? null);
       const inheritedPluginMgmt = isDshToCli && rawFeatures?.plugin_management === (previous.features?.plugin_management === true);
       return normalizeMainRuntimeTransition(c, {
+        personal:isPersonalAgent(ctx.db,id),
         previousRuntime: prevRuntime, previousExecutionMode: previous.execution_mode,
         explicitFallbacks: Array.isArray(rawBody.model_fallbacks) && rawBody.model_fallbacks.length > 0 && !inheritedFallbacks,
         explicitApprovalMode: 'approval_mode' in rawBody && rawBody.approval_mode != null && !inheritedApproval,
@@ -595,11 +574,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const method = operation.route.method;
     const u = await user(req), p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     const b = method === 'GET' ? {action: 'list_bundles'} : body(req);
-    if (method === 'POST' && !pluginWrite.safeParse(b).success) fail(422, 'Invalid plugin command');
-    if (method === 'POST') requireSettingsNodeOnline(ctx,p);
+    if (method === 'POST') return writePlugin(ctx,p,b);
     const result = await rpc(p.node_id ?? '', 'node.plugins.request', {...b,agent_id: p.agent_id,action:b.action});
     if (result.error) fail(409, result.error);
-    if (method === 'POST') catalogs.invalidateNode(p.node_id ?? '');
     return result.plugins;
   }});
   app.route({...jsonRouteOptions(controlHttp.agentCatalog), handler: async (req) => {
@@ -734,16 +711,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({...jsonRouteOptions(controlHttp.deleteJob), handler: async (req, reply) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
-    requireSettingsNodeOnline(ctx,p);
-    const r = await ctx.gateway.request(p.node_id ?? '', "node.cron.delete.request", {
-          agent_id: p.agent_id,
-          workspace_root: requiredWorkspace(p),
-          job_id: controlRouteId(req, 'job_id'),
-          actor_user_id:u.id,
-          operation_id:'schedule-delete:user:'+p.agent_id+':'+controlRouteId(req,'job_id'),
-        });
-    if (!r || typeof r.deleted !== "boolean") fail(502, "Cron deletion result is unavailable");
-    if (!r.deleted) fail(404, "job_id not found");
+    await deleteOwnedJob(ctx,p,u,controlRouteId(req,'job_id'));
     return reply.code(204).send();
   }});
   app.route({...jsonRouteOptions(controlHttp.skillUsage), handler: async (req) => {
@@ -755,27 +723,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       });
     return settingsSectionDisplay('usage', p, {usage:r});
   }});
-  app.route({...jsonRouteOptions(settingsHttp.policies), handler: async (req) => {
-    const u = await user(req);
-    ctx.identity.requireSpace(u, "company:default");
-    const { singleton_key: _key, ...result } = one(
-      ctx.db,
-      "SELECT * FROM settings_policies LIMIT 1",
-    )!;
-    return result;
-  }});
-  app.route({...jsonRouteOptions(settingsHttp.updatePolicies), handler: async (req) => {
-    const u = await user(req);
-    requireCompanyAdmin(u);
-    ctx.identity.requireSpace(u, "company:default");
-    const parsed = settingsHttp.updatePolicies.bodySchema.safeParse(req.body);
-    if (!parsed.success || !parsed.data.default_model.trim()) fail(422, "Invalid settings policy");
-    const b = parsed.data, fields = Object.keys(b) as (keyof typeof b)[];
-    ctx.db
-      .prepare(`UPDATE settings_policies SET ${fields.map((k) => `${k}=?`).join(",")}`)
-      .run(...fields.map((k) => b[k]));
-    return Object.fromEntries(fields.map((k) => [k, b[k]]));
-  }});
+  app.route({...jsonRouteOptions(settingsHttp.policies), handler: async req => readPolicies(ctx, await user(req))});
+  app.route({...jsonRouteOptions(settingsHttp.updatePolicies), handler: async req => updatePolicies(ctx, await user(req), req.body)});
   registerTaskGraphRoutes(app, ctx);
   registerChannelRoutes(app, ctx);
 }

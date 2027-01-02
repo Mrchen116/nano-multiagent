@@ -91,6 +91,8 @@ export class HandoffHistory {
       CREATE TABLE IF NOT EXISTS handoff_refs(
         root TEXT REFERENCES handoff_links(new_session) ON DELETE CASCADE, ref TEXT, locator TEXT NOT NULL,
         PRIMARY KEY(root,ref));
+      CREATE TABLE IF NOT EXISTS handoff_scope(
+        root TEXT PRIMARY KEY REFERENCES handoff_links(new_session) ON DELETE CASCADE, input_ids TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS handoff_delivery(
         root TEXT REFERENCES handoff_links(new_session) ON DELETE CASCADE, target TEXT, token TEXT, delivered INTEGER DEFAULT 0,
         PRIMARY KEY(root,target));
@@ -134,7 +136,7 @@ export class HandoffHistory {
     return ref;
   }
 
-  private triggers(root: SessionBinding, cfg: AgentConfiguration, p: Prepare) {
+  private triggers(root: SessionBinding, cfg: AgentConfiguration, p: Pick<Prepare, 'inputIds' | 'inboxTarget' | 'inboxMessageIds'>) {
     if (cfg.mode === 'single_thread') {
       const rows = this.store.handoffDb
         .prepare(
@@ -144,7 +146,7 @@ export class HandoffHistory {
         .all(root.sessionId, json(p.inputIds), json(p.inputIds)) as { payload: string }[];
       return rows
         .map((r) => JSON.parse(r.payload) as RelayInput)
-        .filter((m) => m.message.sender_type === 'user' && !m.metadata.context_only);
+        .filter((m) => m.conversation_id === root.conversationId && m.message.sender_type === 'user' && !m.metadata.context_only);
     }
     const wakeIds = p.inboxTarget ? [] : p.inputIds;
     const ids = (p.inboxMessageIds ?? []).map((id) =>
@@ -517,7 +519,14 @@ export class HandoffHistory {
       const attached = !!p.inboxTarget;
       const budget = allowance(p) - (attached ? 0 : 256);
       const triggers = this.triggers(root, cfg, p);
-      if (!triggers.length || budget <= 0) return empty;
+      // Keep the current wake independently of projection and acknowledgement. A later
+      // inbox(read) attachment is not a new wake and must not replace its scope.
+      if (!attached) {
+        this.store.handoffDb.prepare(
+          'INSERT INTO handoff_scope(root,input_ids) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET input_ids=excluded.input_ids',
+        ).run(root.sessionId, json(triggers.length ? p.inputIds : []));
+      }
+      if (p.scopeOnly || !triggers.length || budget <= 0) return empty;
       const refs = this.store.toolReferences;
       const groups: HandoffGroup[] = [];
       const targets: string[] = [];
@@ -631,6 +640,13 @@ export class HandoffHistory {
       const first = this.predecessor(root, cfg);
       if (!first) return Object.keys(args).length ? unavailable : { items: [], next_cursor: null };
       const db = this.store.handoffDb;
+      // Resolve again so a blocked or cancelled trigger cannot keep granting a target.
+      const scope = db.prepare('SELECT input_ids FROM handoff_scope WHERE root=?').get(sessionId) as
+        | { input_ids: string }
+        | undefined;
+      const targets = trustedTarget ? [trustedTarget] : scope
+        ? [...new Set(this.triggers(root, cfg, { inputIds: JSON.parse(scope.input_ids) }).map(topic))]
+        : [];
       const ref = args.ref ?? args.cursor;
       let loc: Link;
       if (typeof ref === 'string') {
@@ -641,26 +657,27 @@ export class HandoffHistory {
         if (!row) return unavailable;
         loc = JSON.parse(row.locator);
       } else {
-        const known = db
-          .prepare('SELECT target FROM handoff_delivery WHERE root=? ORDER BY rowid DESC LIMIT 20')
-          .all(sessionId) as { target: string }[];
-        const target =
-          typeof args.target === 'string'
-            ? this.store.toolReferences.resolveTarget(agentId, args.target)
-            : (trustedTarget ?? known[0]?.target);
+        if (typeof args.target !== 'string' && targets.length > 1) {
+          const visible = await Promise.all(targets.map(async target =>
+            await this.access.canRead?.(root, target) ? this.store.toolReferences.targetRef(agentId, target) : undefined,
+          ));
+          return { items: [], targets: visible.filter(Boolean), next_cursor: null };
+        }
+        const target = typeof args.target === 'string'
+          ? this.store.toolReferences.resolveTarget(agentId, args.target)
+          : targets[0];
         if (!target) return { items: [], next_cursor: null };
         loc = { target, source: first.sessionId };
       }
       if (trustedTarget && loc.target !== trustedTarget) return unavailable;
-      if (
-        !trustedTarget &&
-        !db.prepare('SELECT 1 FROM handoff_delivery WHERE root=? AND target=?').get(sessionId, loc.target)
-      ) {
+      if (!targets.includes(loc.target)) {
         if (
           cfg.mode !== 'global' ||
           !this.inbox.handoffDb
             .prepare(
-              'SELECT 1 FROM ingestions g JOIN inbox i ON g.seq=i.seq WHERE g.session_id=? AND i.agent_id=? AND i.target=? AND i.consumed=1',
+              `SELECT 1 FROM ingestions g JOIN inbox i ON g.seq=i.seq
+              WHERE g.session_id=? AND i.agent_id=? AND i.target=? AND i.consumed=1 AND i.review_state='admitted'
+              AND NOT EXISTS (SELECT 1 FROM scope_cancelled c WHERE c.agent_id=i.agent_id AND c.message_id=i.message_id)`,
             )
             .get(sessionId, agentId, loc.target)
         )

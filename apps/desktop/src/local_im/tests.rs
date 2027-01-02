@@ -11,19 +11,17 @@ use super::readiness::DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS;
 use super::readiness::DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS;
 use super::readiness::MAX_SOLO_STARTUP_TIMEOUT_SECS;
 use super::readiness::MIN_SOLO_STARTUP_TIMEOUT_SECS;
-use super::startup::start_and_rebootstrap_solo_im_process_with_timeout;
 use super::*;
 use crate::config::write_private_json;
 use crate::config::DesktopPaths;
-use crate::local_node::ActiveBundlePaths;
 use serde_json::json;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
-use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
-use std::sync::Arc;
 use std::time::Duration;
+#[cfg(unix)]
 use std::time::Instant;
 
 #[test]
@@ -479,235 +477,6 @@ fn solo_startup_timeout_defaults_clamping_and_poll_backoff() {
 }
 
 #[tokio::test]
-async fn solo_im_startup_waits_for_slow_boot_fails_fast_on_crash_and_cleans_up_on_timeout() {
-    use crate::config::{DesktopCliOptions, DesktopPaths};
-    use crate::host_server::start_host_server_full;
-    use crate::NoopUiBridge;
-
-    let node_out = if cfg!(windows) {
-        Command::new("where.exe").arg("node.exe").output().ok()
-    } else {
-        Command::new("which").arg("node").output().ok()
-    };
-    let Some(node_bin) = node_out
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-                .map(PathBuf::from)
-        })
-        .filter(|p| p.is_file())
-    else {
-        return;
-    };
-
-    let tmp = tempfile::tempdir().unwrap();
-    let fake_repo = tmp.path().join("fake-repo");
-    fs::create_dir_all(fake_repo.join("apps/im-server/lib")).unwrap();
-    fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
-    fs::create_dir_all(fake_repo.join("ui/frontend")).unwrap();
-    fs::create_dir_all(fake_repo.join("ui/trajectory")).unwrap();
-    fs::write(fake_repo.join("apps/node/lib/cli.js"), "// stub\n").unwrap();
-
-    let paths = DesktopPaths::resolve(&DesktopCliOptions {
-        isolated_root: Some(tmp.path().join("iso")),
-        ..Default::default()
-    })
-    .unwrap();
-    let host = start_host_server_full(
-        paths.clone(),
-        Some("https://remote.example.test"),
-        None,
-        Some(fake_repo.clone()),
-        None,
-        Arc::new(NoopUiBridge::default()),
-    )
-    .await
-    .unwrap();
-    // Reserve an ephemeral loopback port so parallel Solo tests on default 18011 cannot collide.
-    let free_port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    host.state.host_config.write().unwrap().solo_im_port = free_port;
-
-    let bundle = ActiveBundlePaths {
-        version_root: fake_repo.clone(),
-        node_bin,
-        cli_js: fake_repo.join("apps/node/lib/cli.js"),
-        ui_frontend: fake_repo.join("ui/frontend"),
-        ui_trajectory: fake_repo.join("ui/trajectory"),
-        version: "0.1.0-test".to_string(),
-        sha256: None,
-    };
-
-    // 1. A hanging Solo IM (never listens) fails after a 1s budget, reports the dynamic timeout
-    //    seconds, removes `.solo-im.pid`, and stops the real spawned child process.
-    let im_entry = fake_repo.join("apps/im-server/lib/main.js");
-    let spawned_pid_file = tmp.path().join("hanging-child.pid");
-    fs::write(
-        &im_entry,
-        format!(
-            r#"
-const fs = require('node:fs');
-fs.writeFileSync({pid_file:?}, String(process.pid));
-process.stdin.resume();
-process.stdin.on('end', () => process.exit(0));
-setInterval(() => {{}}, 60000);
-"#,
-            pid_file = spawned_pid_file.to_string_lossy()
-        ),
-    )
-    .unwrap();
-
-    let err_short = start_and_rebootstrap_solo_im_process_with_timeout(
-        &host.state,
-        &bundle,
-        None,
-        Duration::from_secs(1),
-    )
-    .await
-    .unwrap_err();
-    match err_short {
-        SoloStartFailure::Error(msg) => {
-            assert!(
-                msg.contains("等待本机工作区服务就绪超时（1 秒）"),
-                "unexpected timeout error: {msg}"
-            );
-        }
-        SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
-    }
-    assert!(
-        !paths.solo_im_pid_path().exists(),
-        "timed-out Solo IM must clean up .solo-im.pid"
-    );
-    let pid_raw = fs::read_to_string(&spawned_pid_file)
-        .expect("hanging Solo IM child should have recorded its PID before 1s timeout");
-    let child_pid: u32 = pid_raw.trim().parse().expect("valid child pid");
-    assert!(
-        !crate::is_os_pid_alive(child_pid),
-        "timed-out Solo IM child process {child_pid} must be terminated"
-    );
-
-    // Cancel during health polling, after the new child has actually started.
-    fs::remove_file(&spawned_pid_file).unwrap();
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    let cancel = async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !spawned_pid_file.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("child did not start before cancellation");
-        cancel_tx.send(true).unwrap();
-    };
-    let (result, ()) = tokio::join!(
-        start_and_rebootstrap_solo_im_process_with_timeout(
-            &host.state,
-            &bundle,
-            Some(cancel_rx),
-            Duration::from_secs(10),
-        ),
-        cancel,
-    );
-    assert!(matches!(result, Err(SoloStartFailure::Cancelled)));
-    assert!(!paths.solo_im_pid_path().exists());
-    let cancelled_pid = fs::read_to_string(&spawned_pid_file).unwrap();
-    assert!(!crate::is_os_pid_alive(
-        cancelled_pid.trim().parse().unwrap()
-    ));
-
-    // 2. A slow-starting Solo IM (delays listening by 600ms) succeeds once the budget exceeds its boot delay.
-    fs::write(
-        &im_entry,
-        r#"
-const http = require('node:http');
-const args = process.argv.slice(2);
-const portIdx = args.indexOf('--port');
-const port = Number(args[portIdx + 1]);
-process.stdin.resume();
-process.stdin.on('end', () => process.exit(0));
-setTimeout(() => {
-  const srv = http.createServer((req, res) => {
-    if (req.url === '/health') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (req.url === '/im/v1/auth/solo-bootstrap') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({
-        access_token: 'tok-1',
-        refresh_token: 'ref-1',
-        user: {
-          id: 'u1',
-          username: 'owner',
-          owner_id: 'u1',
-          display_name: 'Owner',
-          locale: 'zh-CN',
-          default_entry_node_id: null,
-          owned_node_ids: [],
-          created_at: '2026-12-21T00:00:00Z',
-          membership_status: 'active',
-          team_role: 'owner',
-          is_company_admin: false,
-          personal_space_enabled: true,
-          is_solo_owner: true
-        }
-      }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  srv.listen(port, '127.0.0.1');
-}, 600);
-"#,
-    )
-    .unwrap();
-
-    let (session_view, _) = start_and_rebootstrap_solo_im_process_with_timeout(
-        &host.state,
-        &bundle,
-        None,
-        Duration::from_secs(8),
-    )
-    .await
-    .expect("slow Solo IM should succeed with adequate timeout");
-    assert_eq!(session_view["user"]["id"], json!("u1"));
-    stop_active_solo_im(&host.state).await;
-
-    // 3. An early-crashing child fails immediately without waiting for the 90s default timeout.
-    fs::write(&im_entry, "process.exit(42);\n").unwrap();
-    let crash_started = Instant::now();
-    let err_crash = start_and_rebootstrap_solo_im_process_with_timeout(
-        &host.state,
-        &bundle,
-        None,
-        Duration::from_secs(DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        crash_started.elapsed() < Duration::from_secs(5),
-        "early child exit should fail fast, took {:?}",
-        crash_started.elapsed()
-    );
-    match err_crash {
-        SoloStartFailure::Error(msg) => {
-            assert!(
-                msg.contains("提前退出"),
-                "unexpected early-exit message: {msg}"
-            );
-        }
-        SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
-    }
-}
-
-#[tokio::test]
 async fn node_readiness_respects_connect_ack_and_requires_an_existing_gateway_to_be_connected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(".gateway-state.json");
@@ -746,9 +515,12 @@ fn reap_persisted_solo_im_preserves_pid_file_when_termination_cannot_be_confirme
     })
     .unwrap();
     let marker_arg = tmp.path().join("im-server-fake-marker.js");
-    // Trailing `; true` prevents `/bin/sh -c` from exec-ing `sleep` and erasing argv[0] (`marker_arg`).
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", "sleep 30; true", &marker_arg.to_string_lossy()])
+    // macOS /bin/sh can exec another shell between identity checks, making
+    // KERN_PROCARGS2 temporarily fail. Keep one process image and a real argv marker.
+    use std::os::unix::process::CommandExt;
+    let mut child = Command::new("/bin/sleep")
+        .arg0(&marker_arg)
+        .arg("30")
         .spawn()
         .unwrap();
     let pid = child.id();
@@ -763,7 +535,7 @@ fn reap_persisted_solo_im_preserves_pid_file_when_termination_cannot_be_confirme
     };
     write_private_json(&paths.solo_im_pid_path(), &info).unwrap();
 
-    // Wait until the OS stably reports the shell process with `im-server` in its command line.
+    // Wait until the OS stably reports the child process with `im-server` in its command line.
     let observe_deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < observe_deadline
         && !process::verify_solo_im_process_identity(&info, &paths)

@@ -1,3 +1,4 @@
+import {paCoverageErrors,paBusinessCoverageErrors} from './pa-coverage.js';
 import {unknownTransports} from './transport-owners.js';
 import { compareHttpQuerySources } from './http-query.js';
 import { compareRuntimeWireSources } from './runtime-wire.js';
@@ -81,6 +82,7 @@ const summary = {
   imMethodPathPairs: routes.length,
   mountedProfiles,
   imRegistration,
+  paCoverageErrors:[...paCoverageErrors(),...paBusinessCoverageErrors()],
   imDomainOperations: compareImDomains(routes),
   desktopRegistration,
   externalBoundaries:compareExternalBoundaries(root,sources,findings),
@@ -109,6 +111,7 @@ const report = process.argv.includes('--json')
   : summary;
 console.log(JSON.stringify(report, null, 2));
 const failures = [
+  summary.paCoverageErrors,
   imRegistration.missingFromServer, imRegistration.missingFromContract,
   desktopRegistration.missingFromHost, desktopRegistration.unexpectedInHost,
   summary.imDomainOperations.missing, summary.imDomainOperations.unmounted,

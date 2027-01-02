@@ -75,13 +75,25 @@ export function AgentProfilePage() {
     if (agent && isOwner) managing.current = agentId;
     if (agent && agent.agent_id === agentId) retainedAgent.current = agent;
   }, [agent, isOwner, agentId, self]);
+  // A directory reset briefly removes the contact. Unmounting this owner's
+  // open channels page would cancel the active QR session and discard its PIN.
+  const channels = params.get("view") === "channels";
+  const channelOwner = useRef<{viewer: string; contact: Contact} | null>(null);
+  const prior = channelOwner.current;
+  const refreshingOwner = query.isPending && channels && prior && prior.viewer === self
+    && prior.contact.agent_id === agentId && isOwnedAgentContact(prior.contact, user) ? prior.contact : undefined;
+  useEffect(() => {
+    if (!refreshingOwner) {
+      channelOwner.current = channels && self && agent && isOwner ? {viewer: self, contact: agent} : null;
+    }
+  }, [agent, channels, isOwner, refreshingOwner, self]);
   const ownedSession = managing.current === agentId || Boolean(agent && isOwner);
   const followDeletion = !workRequested || ownedSession;
   const deletion = useAgentDeletion(agentId ?? "", query.data !== undefined && (!!agent
     ? isOwner
     : followDeletion && !!self), followDeletion);
   const deletionState = deletion.query.data?.operation?.state;
-  const activeAgent = agent ?? (
+  const activeAgent = agent ?? refreshingOwner ?? (
     followDeletion && deletionState && deletionState !== "deleted" && retainedAgent.current?.agent_id === agentId
       ? retainedAgent.current
       : undefined
@@ -117,7 +129,7 @@ export function AgentProfilePage() {
       <Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link>
     </section>;
   }
-  if (query.isPending || (query.isSuccess && !activeAgent && (historical.isFetching || deletion.query.isFetching))) return <section className="im-agent-panel im-agent-settings im-create-state"><p>{t("common.loading")}</p></section>;
+  if ((query.isPending && !refreshingOwner) || (query.isSuccess && !activeAgent && (historical.isFetching || deletion.query.isFetching))) return <section className="im-agent-panel im-agent-settings im-create-state"><p>{t("common.loading")}</p></section>;
   // Keep already-loaded agent detail / editor mounted during transient background poll errors.
   if (query.isError && !activeAgent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="alert">{t("agents.loadError")}</p><button className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></section>;
   if (!activeAgent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="status">{t("agents.unavailablePrivate")}</p><Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link></section>;
@@ -130,7 +142,7 @@ export function AgentProfilePage() {
   );
   const deletionBlocking = isBlockingAgentDeletionOperation(deletion.query.data?.operation);
   return <>
-    {activeIsOwner && !work && <AgentDetailPage key={agentId} personal={activeAgent.role === "personal"} />}
+    {activeIsOwner && !work && <AgentDetailPage key={agentId} checkingChannelOwner={!!refreshingOwner} personal={activeAgent.role === "personal"} />}
     {(!activeIsOwner || work) && <div className="agents-overview">
     <AgentsRailDesktop activeId={agentId} onSelectAgent={id=>{
       if(id!==agentId) navigate(overviewPath(id));

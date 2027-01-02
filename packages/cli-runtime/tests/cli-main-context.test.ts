@@ -59,6 +59,12 @@ describe('external main instructions', () => {
       expect(prompt).toContain(cue);
     }
     expect(prompt).not.toContain('agent_management');
+    expect(prompt).not.toContain('crewden describe');
+    const enabled = await promptFor(runtime, true, ['inbox', 'crewden', 'agent_management', 'node_management', 'agent_creation']);
+    expect(enabled.prompt).toContain('independently check other owned Agents');
+    expect(enabled.prompt).toContain('crewden describe');
+    expect(enabled.prompt).toContain('Client-only settings');
+    expect(enabled.prompt).toContain('current continuation message');
   });
 
   it('does not teach independent experts to impersonate, delegate or run unavailable maintenance', async () => {

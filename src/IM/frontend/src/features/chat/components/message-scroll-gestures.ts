@@ -4,7 +4,7 @@ const TOUCH_UPWARD_SLOP_PX = 2;
 const OVERLAY_SCROLLBAR_HIT_PX = 12;
 
 /** Subscribe to actual browsing gestures. Layout changes alone cannot interrupt a jump. */
-export function listenForMessageBrowsing(el: HTMLElement, interrupt: () => void) {
+export function listenForMessageBrowsing(el: HTMLElement, interrupt: (intent?: "navigation") => void) {
   let activeTouchId: number | null = null;
   let minTouchY: number | null = null;
 
@@ -87,7 +87,7 @@ export function listenForMessageBrowsing(el: HTMLElement, interrupt: () => void)
     }
   };
 
-  const onNavigateMessage = () => interrupt();
+  const onNavigateMessage = () => interrupt("navigation");
 
   el.addEventListener("wheel", onWheel, { passive: true });
   el.addEventListener("touchstart", onTouchStart, { passive: true });

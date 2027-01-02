@@ -1,3 +1,4 @@
+import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 import { randomUUID } from 'node:crypto';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -201,7 +202,7 @@ export class NanoApproval extends Service {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
-    if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event', 'event-source-diagnostic'].includes(String(input.source.channel)))) return 'unattended';
+    if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['schedule', 'heartbeat', 'proactive_review', 'proactive_nightly', 'external_event', 'event-source-diagnostic'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
     if (inputs.some(input =>
       isHumanSource(input.source)
@@ -312,6 +313,31 @@ export class NanoApproval extends Service {
       const allow = async (source: string) => { await this.record(exec, source, 'allow', '', policy); return { kind: 'allow' } as const; };
       // Session-local continuation must work with Auto off; downstream denials still win.
       if (exec.name === 'read_handoff' || contextTools.has(exec.name)) return allow('internal_context');
+      if (config.personal && ['personal_sources', 'crewden', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)) {
+        const args = exec.arguments as { action?: unknown; source_message_id?: unknown };
+        if (isPaAutonomousRead(exec.name, args?.action)) {
+          const querySource = { personal_sources: 'owner_source_control', crewden: 'owner_crewden_query', agent_creation: 'owner_creation_query', agent_management: 'owner_agent_query', node_management: 'owner_node_query' };
+          return allow(querySource[exec.name as keyof typeof querySource]);
+        }
+        const external = this.isExternalEventTurn(agent);
+        if (external || this.route(agent, config) === 'unattended') {
+          const name = external && exec.name === 'agent_management' ? 'agent_management_mutation' : exec.name;
+          const reason = `${name}_forbidden_in_${external ? 'external_event' : 'unattended'}_turn`;
+          await this.record(exec, external ? 'external_event' : 'management_unattended_fail_closed', 'deny', reason, policy);
+          return { kind: 'deny', reason };
+        }
+        {
+          // A Global turn can start from an observer wake. Only live participant Inbox reads carry a new mandate.
+          const owner = this.sources.humanInputs(agent, { personal: true, participantInboxOnly: true })
+            .some(input => input.id === args.source_message_id && input.sender?.is_owner === true && !input.pa_agent_id);
+          if (!owner) {
+            const reason = exec.name+' writes require source_message_id from this turn’s direct participant owner request.';
+            await this.record(exec, 'missing_source_message', 'deny', reason, policy);
+            return { kind: 'deny', reason };
+          }
+          if(exec.name==='crewden')return allow('owner_crewden_request');
+        }
+      }
       if (policy.dangerouslySkipPermissions && exec.name !== 'computer_use') return allow('explicit_skip');
       // Source preferences use the original owner message and revision checked by the product host.
       if (config.personal && exec.name === 'personal_sources') return allow('owner_source_control');
@@ -321,27 +347,6 @@ export class NanoApproval extends Service {
           return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
         }
         return allow('owner_event_source_proposal');
-      }
-      if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
-      if (config.personal && (exec.name === 'agent_management' || exec.name === 'node_management')) {
-        const action = String((exec.arguments as { action?: unknown })?.action ?? '');
-        const isReadOnly = exec.name === 'agent_management'
-          ? ['list', 'get', 'get_role'].includes(action)
-          : ['list', 'get'].includes(action);
-        const currentRoute = this.route(agent, config);
-        const isExt = this.isExternalEventTurn(agent);
-        if (isExt || currentRoute === 'unattended') {
-          const reason = exec.name === 'node_management'
-            ? (isExt ? 'node_management_forbidden_in_external_event_turn' : 'node_management_forbidden_in_unattended_turn')
-            : (isExt
-                ? (isReadOnly ? 'agent_management_read_forbidden_in_external_event_turn' : 'agent_management_mutation_forbidden_in_external_event_turn')
-                : 'agent_management_forbidden_in_unattended_turn');
-          await this.record(exec, isExt ? 'external_event' : 'management_unattended_fail_closed', 'deny', reason, policy);
-          return { kind: 'deny', reason };
-        }
-        if (isReadOnly) {
-          return allow(exec.name === 'node_management' ? 'owner_node_query' : 'owner_agent_query');
-        }
       }
       if (exec.name === 'external_credential') {
         const action = String((exec.arguments as { action?: unknown })?.action ?? '');
@@ -380,7 +385,7 @@ export class NanoApproval extends Service {
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management', 'node_management'].includes(exec.name)
+        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management', 'node_management', 'agent_creation'].includes(exec.name)
           && !exec.name.startsWith('mcp__')
           && exec.name !== 'computer_use'
           && policy.alwaysAllowTools.includes(exec.name)

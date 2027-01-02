@@ -12,10 +12,10 @@ import {
 import { listMessages, type ListMessagesResult } from "./chat-api";
 import { emptyConversationState } from "./chat-stream-reducer";
 import { createDeltaBatcher, type DeltaBatcher } from "./delta-batcher";
-import { createThreadRefresh } from "./chat-event-refresh";
+import { createThreadRefresh, isUnreadMetadataPatchedSnapshot } from "./chat-event-refresh";
 import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
-import type { Conversation, Message, TimelineItem, UnreadThreadSummary, WsEvent } from "./chat-types";
+import type { Conversation, Message, PermissionRequest, TimelineItem, UnreadThreadSummary, WsEvent } from "./chat-types";
 import {
   clearMessageTargetHighlight,
   flashMessageTarget,
@@ -200,6 +200,16 @@ export function useChatHistory({
     }
   }
 
+  function confirmApproval(id: string, messageId: string, request: PermissionRequest, hasContextWindow: boolean) {
+    if (request.status !== "resolved" || !request.decision) return;
+    // A detail refresh can beat the stream. Both must converge on the same request.
+    dispatch({type: "event", event: {
+      type: "permission.resolved", conversation_id: id, message_id: messageId,
+      request_id: request.request_id, decision: request.decision, permission_request: request,
+    }});
+    if (hasContextWindow) void queryClient.invalidateQueries({queryKey: ["chat", "message-context", id]});
+  }
+
   function appendCreated(created: Message) {
     // HTTP success and attempt recovery share the message-id merge so either may
     // arrive before or after the WS echo and an in-flight history response.
@@ -247,6 +257,16 @@ export function useChatHistory({
   // the current reducer state.
   useEffect(() => {
     if (!conversationId || !activeConversation || !messagesQuery.data) return;
+    if (
+      isUnreadMetadataPatchedSnapshot(messagesQuery.data, messagesQuery.dataUpdatedAt)
+      && streamState.conversation_id === conversationId
+      && hasMoreHistory !== null
+    ) {
+      if (messagesQuery.data.unread_threads !== undefined) {
+        setUnreadThreads(messagesQuery.data.unread_threads);
+      }
+      return;
+    }
     const pageRevision = messagesQuery.data.execution_cleanup_revision ?? 0;
     if (observeExecutionCleanup(conversationId, pageRevision) || pageRevision !== (cleanupRevisions.current.get(conversationId) ?? 0)) return;
     if (olderMessageIdsRef.current === null) {
@@ -291,6 +311,7 @@ export function useChatHistory({
   // transitions (`isFetching` / `dataUpdatedAt`) never re-dispatch `reset` on the live timeline.
   useEffect(() => {
     if (!conversationId || !activeConversation || !messagesQuery.data) return;
+    if (isUnreadMetadataPatchedSnapshot(messagesQuery.data, messagesQuery.dataUpdatedAt)) return;
     const isFreshForVisit =
       !messagesQuery.isPlaceholderData
       && (messagesQuery.dataUpdatedAt > visitUnreadBaselineRef.current.dataUpdatedAt
@@ -432,7 +453,7 @@ export function useChatHistory({
   return {
     unreadThreads, setUnreadThreads, streamState, dispatch,
     initialFirstUnreadMessageId,
-    handleJumpToUnreadThread, appendCreated, observeExecutionCleanup,
+    handleJumpToUnreadThread, appendCreated, confirmApproval, observeExecutionCleanup,
     paging: {
       hasMoreHistory, isLoadingHistory, loadOlderMessages, isDiscarded,
       streamState, observeExecutionCleanup,

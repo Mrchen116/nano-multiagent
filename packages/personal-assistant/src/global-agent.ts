@@ -1,7 +1,7 @@
 import {ownTaskNotice} from './system-notice.js';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import type { ExternalDelivery } from './external.js';
+import type { ExternalChannels, ExternalDelivery } from './external.js';
 import { hasIndependentGuardrail, isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownloader, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
@@ -18,15 +18,16 @@ import { matchDelegatedStopPhrase, type ThreadDelegationEndReason, type ThreadDe
 import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } from './event-inbox.js';
 import type { ManagedEventSources } from './event-sources.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
-import { argumentsObject, logicalEvents } from './presentation.js';
+import { argumentsObject, effortResetText, logicalEvents } from './presentation.js';
 import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
+  stageExternalFile?: AttachmentUploader;
   uploadAttachment?: AttachmentUploader;
   downloadAttachment?: AttachmentDownloader;
   onError(error: unknown): void;
@@ -159,6 +160,7 @@ export class GlobalAgent {
     this.controls = new SessionControls(options);
     this.personal = new PersonalAssistant({
       ...options,
+      deliveryHost:relay,
       queryConversation: (binding, args) => this.requestConversation(binding, args),
       flushConversation: (config, binding, conversationId) => this.flushPendingReviews(config, binding, conversationId),
       clockNow: () => this.clockNow(),
@@ -1364,6 +1366,9 @@ export class GlobalAgent {
         let more = true;
         while (more) {
           const batch = await this.personal.request(config,'pa.observations.read',{limit:50});
+          for(const claim of (batch.approved_deliveries??[]) as Record<string,unknown>[]) {
+            await this.personal.resumeDelivery(config,claim,this.binding(config).sessionId).catch(this.options.onError);
+          }
           const events = batch.items as Record<string,any>[];
           more = events.length === 50;
           for (const event of events) {
@@ -1741,6 +1746,10 @@ export class GlobalAgent {
         const result = await this.personal.tool(personalConfig,binding,call);
         if (['exclude', 'include'].includes(String(call.args.action))) await this.refreshPersonalSources(personalConfig);
         return result;
+      }
+      if (call.method === 'crewden') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return await this.personal.operate(personalConfig, binding, call, controller.signal);
       }
       if (call.method === 'agent_creation') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
@@ -2134,16 +2143,26 @@ export class GlobalAgent {
     }
     const info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
     const isExternalChannel = info?.channel === 'feishu' || info?.channel === 'wechat' || info?.channel === 'external' || targetBase.startsWith('external:');
-    const allowsExternalImages = (info?.channel === 'wechat' || info?.channel === 'feishu') && info?.type === 'direct' && !filePaths?.length && !!this.options.stageExternalImage;
+    const eligibleExternalTarget =
+      (info?.channel === 'feishu' && (info?.type === 'direct' || info?.type === 'group')) ||
+      (info?.channel === 'wechat' && info?.type === 'direct');
+    const allowsExternalImages = eligibleExternalTarget && !!this.options.stageExternalImage;
+    const allowsExternalFiles = eligibleExternalTarget && !!this.options.stageExternalFile;
+    const allowsExternalMedia =
+      hasLocalMedia &&
+      (!paths?.length || allowsExternalImages) &&
+      (!filePaths?.length || allowsExternalFiles);
     if((replyTo || inThread) && info?.channel && info.channel!=='web')throw new Error('Quoted replies and topics require a Crewden IM destination');
-    if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalImages))) throw new Error('Local attachments require a writable Crewden IM conversation');
+    if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalMedia))) {
+      throw new Error('Local attachments require a writable Crewden IM conversation or an authorized external channel (Feishu DM/team group or WeChat owner DM).');
+    }
     let outboundText = text;
     if (isExternalChannel && taskCards?.length) {
       outboundText = await externalTaskCardText(this.options, binding.agentId, text, taskCards);
     }
-    if (isExternalChannel && !outboundText.trim() && !(allowsExternalImages && hasLocalMedia)) throw new Error('This destination requires a text answer; interactive UI is not supported');
+    if (isExternalChannel && !outboundText.trim() && !(allowsExternalMedia && hasLocalMedia)) throw new Error('This destination requires a text answer; interactive UI is not supported');
     const baseTargets = [reviewConversation, info?.target, reviewConversation && store.imConversation(binding.agentId, reviewConversation)];
-    const reviewTargets = info?.type === 'direct' || info?.type === 'group' && info.channel === 'web'
+    const reviewTargets = info?.type === 'direct' || (info?.type === 'group' && (info.channel === 'web' || info.channel === 'feishu'))
       ? [...new Set(baseTargets)].filter((id): id is string => typeof id === 'string').map(id => joinThreadTarget(id, inThread)) : [];
     const saved = savedCall();
     const position = global
@@ -2181,8 +2200,9 @@ export class GlobalAgent {
     const held = revalidate();
     if (held) return held;
 
-    const imageUploader = allowsExternalImages ? this.options.stageExternalImage : this.options.uploadScreenshot;
-    const attachments = hasLocalMedia ? await prepareLocalAttachments(imageUploader, allowsExternalImages ? undefined : this.options.uploadAttachment, {
+    const imageUploader = isExternalChannel ? this.options.stageExternalImage : this.options.uploadScreenshot;
+    const fileUploader = isExternalChannel ? this.options.stageExternalFile : this.options.uploadAttachment;
+    const attachments = hasLocalMedia ? await prepareLocalAttachments(imageUploader, fileUploader, {
       agentId:binding.agentId, conversationId:reviewConversation!, operationId:call.operationId,
       lifecycleRevision:store.lifecycle.assert(binding.agentId), signal,
     }, paths, filePaths, call.args.attachments) : call.args.attachments === undefined ? undefined : chatAttachments(call.args.attachments);
@@ -2221,7 +2241,7 @@ export class GlobalAgent {
         to: conversation ? `conversation:${conversation}` : targetBase, from_session_id: `${binding.agentId}|tool_call:${call.operationId}` });
       return finalizeSendResult(confirm(response.payload,source));
     } catch (error) {
-      if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(call.operationId, 'rejected', result);
         return result;
@@ -2657,6 +2677,9 @@ export class GlobalAgent {
       for (const attempt of run.attempts) if (attempt.error) facts.push(this.workEvent(binding, `model-failure:${run.id}:${attempt.turn}`, {type: 'message', payload: {
         role: 'system', text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`, native_turn: attempt.turn,
       }}, run.turn));
+      if (run.effortReset) facts.push(this.workEvent(binding, `model-effort-reset:${run.id}`, {
+        type: 'message', payload: { role: 'system', text: effortResetText(run.effortReset) },
+      }, run.turn));
       if (run.switched) facts.push(this.workEvent(binding, `model-switched:${run.id}`, {type: 'message', payload: { role: 'system', text: `已改用 ${run.switched}，因为主模型不可用。` }}, run.turn));
     }
     return facts;

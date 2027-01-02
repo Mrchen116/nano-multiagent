@@ -6,13 +6,30 @@
 
 ## 命名与编号
 
-先 `git fetch origin`，按 [Nano 分支规则](../development/change-workflow.md#开发基线与-pr-目标) 核对本地与远端现有 unit。定位已安装的 [change-spec-author](https://github.com/Mrchen116/dev-workflow-skills/blob/main/skills/change-spec-author/SKILL.md) 实际源码目录，从 Nano 仓库根目录执行：
+先 `git fetch origin`，按 [Nano 分支规则](../development/change-workflow.md#开发基线与-pr-目标) 核对本地与远端现有 unit。通用建单入口见独立共享 Skill 库 [change-spec-author](https://github.com/Mrchen116/dev-workflow-skills/blob/main/skills/change-spec-author/SKILL.md) 的 `next_unit_id.py <type> <short-desc>`；因本仓启用了 `docs/changes/ids/`，它与本仓等价命令 `python3 scripts/change_unit_ids.py new <type> <short-desc>` 共用同一个 `<git-common-dir>/nano-multiagent/change-unit-ids` 锁与计数器，均在目标 worktree/分支根目录原子预留全局数字编号、创建 `docs/changes/<type>-<num>-<slug>/` 并**同时自动生成** `docs/changes/ids/<num>.md`（提交 unit 时将两者一并纳入）：
 
 ```bash
-python3 /path/to/dev-workflow-skills/skills/change-spec-author/scripts/next_unit_id.py <type>
+python3 scripts/change_unit_ids.py new <type> <short-desc>
 ```
 
-脚本在当前 Git clone 的 worktree 间原子保留编号，迁移后继续尊重已有的 `<git-common-dir>/nano-multiagent/change-unit-ids` 记录。跨机器碰撞按 [通用编号约定](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/changes/README.md#命名与编号) 处理。
+跨机器碰撞按 [通用编号约定](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/changes/README.md#命名与编号) 及下方 Git 冲突机制处理。
+
+### 唯一编号登记（Git 冲突防重）
+
+每个位于 `docs/changes/`（active）、`docs/changes/archive/` 或 `docs/changes/retired/` 下的 unit 目录都必须在 `docs/changes/ids/<num>.md` 拥有与全局递增数字 `<num>` 一一对应的登记文件，内容为单行完整目录名（例如 `docs/changes/ids/1264.md` 内写 `feat-1264-change-unit-id-registry`）。本仓在启用前已归档的 13 组跨 type 同数字历史单元（见 `scripts/change_unit_ids.py:LEGACY_SHARED_NUMBER_UNITS`）以冻结多行归档条目保留历史，**所有新建 unit 严禁复用任何已有全局数字（含同 type 与跨 type）**。
+
+- **防重机制**：同一全局数字 `<num>` 独占固定路径 `docs/changes/ids/<num>.md` 且内容为各自完整目录名。两条并发重号 PR（无论同 type 如两个 `bugfix-1252`，还是跨 type 如 `feat-1265` 与 `bugfix-1265`）先后或同时合入 `develop` 时，Git 会在该登记文件路径触发 `add/add` 冲突阻止自动合入；不同编号的并发 PR 互不冲突，无需强制重跑全量 CI。unit 在 `active` / `archive` / `retired` 之间迁移且目录名不变时，原登记文件无需修改。
+- **本仓命令**：新建 unit 时由通用 `next_unit_id.py <type> <short-desc>` 或本仓 `new` 一步自动建目录并登记；改名、手工建目录或批量补齐时从 Nano 仓库根目录运行：
+
+```bash
+python3 scripts/change_unit_ids.py register <type>-<num>-<slug>
+# 或批量同步全部 unit 并清理孤立登记文件：
+python3 scripts/change_unit_ids.py sync
+# 校验 1 对 1 登记一致性（加 --tracked-only 对齐 CI 仅查已追踪文件口径）：
+python3 scripts/change_unit_ids.py check
+```
+
+该 1 对 1 约束由独立 PR 快速检查 [`.github/workflows/change-unit-id-registry.yml`](../../.github/workflows/change-unit-id-registry.yml)（`Change unit ID registry`，不跳过任何 PR，用于切换期防旧绿灯并可独立设为必过）、[`scripts/check_change_unit_archived.py`](../../scripts/check_change_unit_archived.py)（`Change unit is archived`）与 [`scripts/docs_check.py`](../../scripts/docs_check.py)（PR 与合入后 `Develop tooling`）共同执行。
 
 ## 一次性部署提示词
 

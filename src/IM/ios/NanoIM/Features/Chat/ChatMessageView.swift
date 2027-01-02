@@ -186,6 +186,7 @@ struct ChatMessageView: View {
     var onCardFocus: (() -> Void)?
     var cachedInteractiveSummary: CachedInteractiveCardSummary? = nil
     var isOffline = false
+    var operationChat: ((String) -> Void)?
     let refreshed: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var showProcess = false
@@ -520,6 +521,11 @@ struct ChatMessageView: View {
             ForEach(permissionList.filter { isStandalonePermissionMessage || $0.worker != nil || $0.status != "resolved" }) { permission in
                 ChatPermissionCard(client: client, conversationID: message.conversation_id, messageID: message.id, permission: permission, readOnly: readOnly, refreshed: refreshed)
                     .textSelection(.disabled)
+            }
+            if message.sender.type == "agent", let operation = message.pa_operation {
+                ChatPAOperationCard(chat: chat, message: message, operation: operation,
+                                    readOnly: readOnly || isOffline || operationChat == nil, openChat: operationChat)
+                    .id(operation.operation_ref)
             }
             ForEach(message.event_source_proposals ?? []) { proposal in
                 ChatEventSourceProposalCard(client: client, proposal: proposal, readOnly: readOnly, refreshed: refreshed)
@@ -1312,13 +1318,7 @@ struct ChatEventSourceProposalCard: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(NanoTheme.border, lineWidth: 1)
-        }
-        .textSelection(.disabled)
+        .chatProposalSurface()
     }
 
     private func cancel() async {

@@ -52,6 +52,22 @@ export function scheduleChatList(client: QueryClient, immediate = true) {
   }
 }
 
+/**
+ * Tracks settled `messagesQuery` snapshots patched only for thread unread metadata, keyed by object
+ * reference to the exact `dataUpdatedAt` preserved during patching so a later network refetch that
+ * reuses the same structurally shared object reference with a newer `dataUpdatedAt` is not skipped.
+ */
+export const UNREAD_METADATA_PATCHED_PAGES = new WeakMap<object, number>();
+
+/** True only when `data` is still at the exact `dataUpdatedAt` recorded by `patchSettledChatReads`. */
+export function isUnreadMetadataPatchedSnapshot(data: unknown, dataUpdatedAt: number): boolean {
+  return Boolean(
+    data
+      && typeof data === "object"
+      && UNREAD_METADATA_PATCHED_PAGES.get(data as object) === dataUpdatedAt,
+  );
+}
+
 /** Reapply a live read only to snapshots already underway when it arrived. */
 export function patchPendingChatReads<T>(client: QueryClient, filters: QueryFilters, patch: (data: T) => T) {
   const cache = client.getQueryCache();
@@ -62,6 +78,29 @@ export function patchPendingChatReads<T>(client: QueryClient, filters: QueryFilt
         client.setQueryData<T>(query.queryKey, data => data && patch(data));
       }
     }, () => {});
+  }
+}
+
+/** Patch already-settled cached pages without bumping `dataUpdatedAt` or triggering a full active reset. */
+export function patchSettledChatReads<T extends object>(
+  client: QueryClient,
+  filters: QueryFilters,
+  patch: (data: T) => T,
+) {
+  const cache = client.getQueryCache();
+  for (const query of cache.findAll(filters)) {
+    if (query.state.fetchStatus === "fetching") continue;
+    const current = query.state.data as T | undefined;
+    if (!current || typeof current !== "object") continue;
+    const updated = patch(current);
+    if (updated === current) continue;
+    const preservedUpdatedAt = query.state.dataUpdatedAt;
+    UNREAD_METADATA_PATCHED_PAGES.set(updated, preservedUpdatedAt);
+    client.setQueryData<T>(query.queryKey, updated, { updatedAt: preservedUpdatedAt });
+    // TanStack Query's structural sharing may store a freshly merged reference rather than `updated`.
+    if (query.state.data && typeof query.state.data === "object") {
+      UNREAD_METADATA_PATCHED_PAGES.set(query.state.data as object, preservedUpdatedAt);
+    }
   }
 }
 

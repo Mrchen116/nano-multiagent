@@ -158,6 +158,8 @@ function setupErrorMessage(error: SetupError, text: Text): string {
       return text('准备模型服务超时。请检查该节点的运行环境后重试。', error.message);
     case 'verification_timeout':
       return text(`模型验证超时${statusTag}。请确认该节点可以访问模型服务后重试。`, `Verification timed out${statusTag}. Check that this node can reach the service and retry.`);
+    case 'reasoning_effort_in_use':
+      return text('此推理强度仍在使用。请先在助手设置中选择其他推理强度，再移除该档位。', 'This reasoning effort is still in use. Select another effort in assistant settings before removing this level.');
     case 'in_use':
       return text('此模型仍被助手或安全审核模型使用，请先更换对应模型，再移除。', error.message);
     case 'busy':

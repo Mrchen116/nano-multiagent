@@ -8,6 +8,10 @@ enum TimelineMerge {
             if merged.message?.task_cards == nil, let existing = first.message?.task_cards {
                 merged.message?.task_cards = existing
             }
+            if let operation = first.message?.pa_operation {
+                let latest = operation.newer(last.message?.pa_operation)
+                merged.message?.pa_operation = latest
+            }
             return merged
         })
         let retained = byID.values.filter { !discarded.contains($0.id) }

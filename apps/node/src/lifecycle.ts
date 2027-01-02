@@ -65,22 +65,8 @@ export async function atomicPrivate(path: string, value: unknown) {
   await renameWithRetry(temporary, path);
   await syncDirectoryIfSupported(dirname(path));
 }
-export async function processBirth(pid: number): Promise<string | undefined> {
-  if (process.platform === "win32")
-    return await windowsHost("birth", {pid:String(pid)}) || undefined;
-  try {
-    const { stdout } = await exec("/bin/ps", [
-      "-p",
-      String(pid),
-      "-o",
-      "stat=,lstart=",
-    ]);
-    const match = stdout.trim().match(/^(\S+)\s+(.+)$/);
-    return match && !match[1]!.includes("Z") ? match[2] : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { processBirth } from "./process-identity.js";
+import { processBirth, groupCommand } from "./process-identity.js";
 export async function gatewayState(
   config: string,
 ): Promise<GatewayState | undefined> {
@@ -934,7 +920,7 @@ export async function stopForDesktopExit(configPath: string, deadline: number) {
   if (!state) return;
   // Only our detached foreground CLI owns this group. A stale Desktop pointer
   // alone must never authorize killing a manually launched node or its shell.
-  const {stdout} = await exec("/bin/ps", ["-ww", "-p", String(state.pid), "-o", "pgid=,command="]);
+  const stdout = await groupCommand(state.pid);
   const match = stdout.trim().match(/^(\d+)\s+(.+)$/);
   const command = `${state.node_exec} ${state.entry} --foreground --config ${path}`;
   if (!match || Number(match[1]) !== state.pid || !state.entry || !state.node_exec ||

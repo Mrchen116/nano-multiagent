@@ -116,9 +116,9 @@ struct ThreadView: View {
     @State private var bottomVisibleMessageIDs: Set<String> = []
     @State private var unreadAnchor: ChatUnreadAnchorState
     @State private var lastWatermarkMessageID: String?
+    @State private var lastRetriedUnreadEpoch: Int = 0
     @State private var unseenWhileScrolledUp = 0
-    @State private var seenReplyIDs: Set<String> = []
-    @State private var seenRepliesInitialized = false
+    @State private var replyTracker = ThreadIncomingReplyTracker()
     @State private var jumpingToBottom = false
     @State private var isCurrentlyNearTail = false
     @State private var jumpSettleTask: Task<Void, Never>?
@@ -135,6 +135,7 @@ struct ThreadView: View {
     private struct ThreadWatermarkTrigger: Equatable {
         let messageID: String?
         let canMark: Bool
+        let retryEpoch: Int?
     }
     @State private var voice = VoiceDraft()
     @State private var composing = false
@@ -828,6 +829,11 @@ struct ThreadView: View {
         .onChange(of: replies.map(\.id), initial: true) { _, _ in
             trackUnseenThreadReplies(replies)
         }
+        .onChange(of: window.hasCapturedInitialUnread, initial: true) { _, hydrated in
+            if hydrated {
+                trackUnseenThreadReplies(replies)
+            }
+        }
         .onChange(of: window.root == nil ? nil : targetReply, initial: true) { _, id in
             if let id { locate(id) }
         }
@@ -868,8 +874,13 @@ struct ThreadView: View {
         .task(id: threadWatermarkTrigger) {
             let trigger = threadWatermarkTrigger
             guard trigger.canMark, let messageID = trigger.messageID else { return }
-            if await store.readStatus.markRead(conversation.id, messageID: messageID, receiptMessageIDs: []) {
+            let succeeded = await store.readStatus.markRead(conversation.id, messageID: messageID, receiptMessageIDs: [])
+            guard !Task.isCancelled else { return }
+            if succeeded {
                 lastWatermarkMessageID = messageID
+                if let retryEpoch = trigger.retryEpoch {
+                    lastRetriedUnreadEpoch = retryEpoch
+                }
             }
         }
         .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
@@ -894,7 +905,7 @@ struct ThreadView: View {
 
     private var threadWatermarkTrigger: ThreadWatermarkTrigger {
         let canMark = canMarkThreadRead && window.hasCapturedInitialUnread && !unreadAnchor.shouldSuppressInitialRead && !jumpingToBottom
-        guard canMark else { return ThreadWatermarkTrigger(messageID: nil, canMark: false) }
+        guard canMark else { return ThreadWatermarkTrigger(messageID: nil, canMark: false, retryEpoch: nil) }
         let candidate: String?
         if followsTail {
             candidate = window.tailID
@@ -904,11 +915,23 @@ struct ThreadView: View {
                 in: items
             )
         }
-        guard let candidate,
-              ChatUnreadAnchorMetrics.isMonotonicAdvance(candidateID: candidate, after: lastWatermarkMessageID, in: items) else {
-            return ThreadWatermarkTrigger(messageID: nil, canMark: false)
+        guard let candidate else {
+            return ThreadWatermarkTrigger(messageID: nil, canMark: false, retryEpoch: nil)
         }
-        return ThreadWatermarkTrigger(messageID: candidate, canMark: true)
+        let isAdvance = ChatUnreadAnchorMetrics.isMonotonicAdvance(candidateID: candidate, after: lastWatermarkMessageID, in: items)
+        let isSameIDFreshUnreadRetry =
+            candidate == lastWatermarkMessageID
+            && followsTail
+            && window.latestUnreadCount > 0
+            && lastRetriedUnreadEpoch != window.unreadRefreshEpoch
+        guard isAdvance || isSameIDFreshUnreadRetry else {
+            return ThreadWatermarkTrigger(messageID: nil, canMark: false, retryEpoch: nil)
+        }
+        return ThreadWatermarkTrigger(
+            messageID: candidate,
+            canMark: true,
+            retryEpoch: isSameIDFreshUnreadRetry ? window.unreadRefreshEpoch : nil
+        )
     }
 
     private func evaluateThreadUnreadAnchor(_ key: ThreadAnchorEvalKey) {
@@ -945,21 +968,18 @@ struct ThreadView: View {
     }
 
     private func trackUnseenThreadReplies(_ replies: [ChatMessage]) {
-        guard !replies.isEmpty else { return }
-        if !seenRepliesInitialized {
-            seenReplyIDs = Set(replies.map(\.id))
-            seenRepliesInitialized = true
-            return
-        }
-        let added = replies.filter { msg in
-            !seenReplyIDs.contains(msg.id)
-                && !msg.isSystemMessage
-                && msg.sender_user_id != store.user.id
-                && msg.sender.id != store.user.id
-        }
-        for msg in replies { seenReplyIDs.insert(msg.id) }
-        if !followsTail && !added.isEmpty {
-            unseenWhileScrolledUp += added.count
+        let added = replyTracker.observe(
+            replies: replies,
+            serverHydrated: window.hasCapturedInitialUnread,
+            selfUserID: store.user.id
+        )
+        if !added.isEmpty {
+            if !followsTail {
+                unseenWhileScrolledUp += added.count
+            }
+            if !followsTail || phase != .active {
+                unreadAnchor.recordLiveUnreadBookmark(added[0].id)
+            }
         }
     }
 
@@ -1190,6 +1210,8 @@ struct ThreadView: View {
                 if selectedQuote != nil {
                     quote = nil
                 }
+                unreadAnchor.tripUserScroll()
+                unreadAnchor.clearBookmark()
             }
         )
         .presentationDetents([.medium, .large])
@@ -1766,6 +1788,7 @@ struct ThreadView: View {
         store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
         quote = nil
         unreadAnchor.tripUserScroll()
+        unreadAnchor.clearBookmark()
         jumpingToBottom = false
         jumpSettleTask?.cancel()
         jumpSettleTask = nil

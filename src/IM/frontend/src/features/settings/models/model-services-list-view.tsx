@@ -9,6 +9,7 @@ import type {
 } from '../../onboarding/onboarding-api';
 import { humanizeModelLabel, serviceMonogram } from './humanize-model-label';
 import { formatCatalogProviderName } from './model-service-editor';
+import { ModelReasoningHint, ModelReasoningSummary } from './model-reasoning-summary';
 
 export interface ConnectedModelServicesListProps {
   embedded?:boolean;
@@ -113,8 +114,7 @@ export function ConnectedModelServicesList({
                 ? text('ChatGPT 订阅', 'ChatGPT subscription')
                 : service.source === 'custom'
                   ? text('自定义 API', 'Custom API')
-                  : catalog.find((p) => p.provider === service.source)?.display_name ||
-                    formatCatalogProviderName(service.source);
+                  : formatCatalogProviderName(service.source, catalog.find((p) => p.provider === service.source)?.display_name);
             return (
               <div className="model-service-row" key={service.provider}>
                 <div className="model-service-brand">
@@ -161,6 +161,12 @@ export function ConnectedModelServicesList({
                   </button>
                 </div>
                 <div className="model-inventory">
+                  {service.models.some(model => model.legacy_capabilities) && (
+                    <p className="model-hint">{text(
+                      '部分模型的旧上下文或输入设置已停用。编辑服务可查看当前能力。',
+                      'Previous context or input settings are inactive for some models. Edit this service to see current capabilities.',
+                    )}</p>
+                  )}
                   <div className="model-inventory-bar">
                     {!invOpen && (
                       <div className="model-preview-chips" data-testid="model-service-preview-chips">
@@ -204,6 +210,15 @@ export function ConnectedModelServicesList({
                           )}
                           <code>{model.id}</code>
                           {model.usage && model.usage.length > 0 && <ModelUsage usage={model.usage} text={text} />}
+                          {service.native && (
+                            <ModelReasoningSummary reasoning={model.reasoning} text={text} />
+                          )}
+                          {model.legacy_reasoning && (
+                            <span className="model-hint">{text(
+                              '旧版推理档位已跟随当前模型目录更新。',
+                              'Previous reasoning levels now follow the current model catalog.',
+                            )}</span>
+                          )}
                           {isGuardrailModel && (
                             <span
                               className="pa-guardrail-pill enabled"
@@ -217,6 +232,9 @@ export function ConnectedModelServicesList({
                       );
                     })}
                   </ul>
+                  {invOpen && service.native && service.models.some(model => model.reasoning?.kind === 'selectable') && (
+                    <ModelReasoningHint text={text} />
+                  )}
                 </div>
               </div>
             );

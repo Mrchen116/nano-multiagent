@@ -247,7 +247,10 @@ export class ConfigurationOperations {
           ...(effectiveAuthorizationDeadline !== undefined ? { authorization_deadline: effectiveAuthorizationDeadline } : {}),
           agent: canonical,
         };
-        const candidate = await this.options.resolve(canonical, kind === 'create', normalizedIntent);
+        // Directory consent belongs only to this create, never to subsequent edits or the saved profile.
+        const resolutionIntent = kind === 'create' && intent.agent.confirm_existing_workspace === true
+          ? {...normalizedIntent,agent:{...canonical,confirm_existing_workspace:true}} : normalizedIntent;
+        const candidate = await this.options.resolve(canonical, kind === 'create', resolutionIntent);
         await this.options.verify?.(candidate, normalizedIntent);
         receipt = { kind, intent: normalizedIntent, candidate, status: 'pending' };
         this.save(receipt);

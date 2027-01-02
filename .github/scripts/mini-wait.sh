@@ -2,7 +2,7 @@
 # The collector owns deferred checks. A routing receipt alone is never a passing test.
 set -euo pipefail
 lane=${1:?}
-case "$lane" in desktop|archive) ;; *) exit 1 ;; esac
+case "$lane" in desktop|archive|candidate) ;; *) exit 1 ;; esac
 context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA/$lane"
 base="repos/$GITHUB_REPOSITORY"
 # Checkout and runner preparation also consume the claim window.
@@ -29,7 +29,7 @@ while true; do
         if (( now - stamp > 210 )); then reason=standby-expired; break; fi
         deadline=$((now+230)) ;;
       offer) echo route=standby >> "$GITHUB_OUTPUT"; exit 0 ;;
-      pass) echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+      pass) [[ $lane != candidate ]] || exit 1; echo route=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
       fail) echo "::error::Mini $lane failed"; exit 1 ;;
       claimed)
         if ! $claimed; then deadline=$((now+1290)); claimed=true; fi ;;

@@ -19,7 +19,7 @@ export function allocateModelRowKey(): string {
   return `mrow-${nextModelRowKeySeq}`;
 }
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'usage'> {
+export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'usage' | 'reasoning' | 'legacy_capabilities' | 'legacy_reasoning'> {
   original_name?: string;
   /** Stable local row identifier so expand/collapse state survives row insertions and deletions. */
   row_key?: string;
@@ -33,6 +33,8 @@ export interface ServiceDraft {
   usage_revision?: string;
   revision: string; provider?: string; source: string; display_name: string; protocol?: ModelProtocol;
   base_url: string; api_key: string; credential_stored: boolean; models: EditableServiceModel[];
+  /** Keep the saved capability tied to the model ID and out of editable request fields. */
+  savedModels?: ReadonlyMap<string, ServiceModel>;
 }
 
 export function protocolBaseUrlPlaceholder(protocol?: ModelProtocol): string {
@@ -127,7 +129,9 @@ export function serviceDraft(service: ModelService, revision: string, usage_revi
   return {
     revision, usage_revision, provider: service.provider, source: service.source, display_name: service.display_name,
     protocol: service.protocol, base_url: service.base_url ?? '', api_key: '', credential_stored: service.credential_stored,
-    models: service.models.map(({ name, usage:_usage, ...model }) => ({
+    savedModels: new Map(service.models.map(model => [model.id, model])),
+    models: service.models.map(({ name, usage: _usage, reasoning: _reasoning, legacy_capabilities: _legacy,
+      legacy_reasoning: _legacyReasoning, reply_limit: _savedLimit, ...model }) => ({
       ...(usage_revision && name ? {original_name:name} : {}),
       ...model,
       row_key: allocateModelRowKey(),
@@ -142,6 +146,7 @@ const KNOWN_PROVIDER_BRAND_NAMES: Readonly<Record<string, string>> = {
   'openai-codex': 'ChatGPT',
   anthropic: 'Anthropic',
   deepseek: 'DeepSeek',
+  'deepseek-official': 'DeepSeek',
   google: 'Google Gemini',
   'google-vertex': 'Google Vertex AI',
   openrouter: 'OpenRouter',
@@ -367,13 +372,13 @@ export function ModelDiscoveryModal({
 
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
-  draft, catalog, disabled, onChange, text, firstRun = false, legacyHint,
+  draft, catalog, disabled, onChange, text, firstRun = false, legacyHint, supportsReplyLimit = false,
   onDiscover, discovering = false, discoverError, proxyAction, validationAttempt = 0,
 }: {
   legacyHint: string | null; draft: ServiceDraft; catalog: CatalogProvider[]; disabled: boolean;
   onChange: (draft: ServiceDraft) => void; text: Text; firstRun?: boolean;
   onDiscover?: () => void; discovering?: boolean; discoverError?: ReactNode; proxyAction?: ReactNode;
-  validationAttempt?: number;
+  validationAttempt?: number; supportsReplyLimit?: boolean;
 }) {
   const prefix = useId();
   const custom = draft.source === 'custom';
@@ -462,8 +467,12 @@ export function ModelServiceEditor({
   }, [validationAttempt]);
 
   const replaceModel = (index: number, model: EditableServiceModel) => {
-    const prevKey = resolveRowKey(draft.models[index]!);
-    const stamped = model.row_key ? model : { ...model, row_key: prevKey };
+    const previous = draft.models[index]!;
+    const stamped = model.row_key ? model : { ...model, row_key: resolveRowKey(previous) };
+    // Typing reuses the original catalog fields. Only the current ID owns the pending limit.
+    if (draft.source === 'deepseek-official' && previous.id !== model.id) {
+      stamped.reply_limit = previous.id.trim() === model.id.trim() ? previous.reply_limit : undefined;
+    }
     change({ models: draft.models.map((m, i) => i === index ? stamped : m) });
   };
   const changeModel = (index: number, patch: Partial<EditableServiceModel>) =>
@@ -634,7 +643,7 @@ export function ModelServiceEditor({
         {legacyHint && <> {legacyHint}</>}
       </small>
     </div>
-    {!firstRun && !custom && (
+    {!firstRun && !custom && draft.source !== 'deepseek-official' && (
       <div className="model-advanced-disclosure">
         <button
           type="button"
@@ -702,6 +711,9 @@ export function ModelServiceEditor({
         disabled={disabled}
         prefix={prefix}
         provider={provider}
+        official={draft.source === 'deepseek-official'}
+        supportsReplyLimit={supportsReplyLimit}
+        saved={draft.savedModels?.get(trimmedId)}
         takenModelIds={takenModelIds}
         offeredLevels={offeredLevels}
         idError={idError}
@@ -743,7 +755,7 @@ export function ModelServiceEditor({
             </h3>
             <p className="model-hint">
               {draft.models.length > 1
-                ? text('点击任一模型即可展开调整名称、上下文窗口与推理等级。', 'Click any model to expand and adjust its display name, context window, or reasoning levels.')
+                ? text('展开模型可修改显示名称、查看模型能力。', 'Expand a model to edit its display name or view its capabilities.')
                 : text('填写服务提供的模型 ID；显示名称只影响界面展示。', 'Use the upstream model ID. Display names only change its UI label.')}
             </p>
           </div>

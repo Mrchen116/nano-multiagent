@@ -127,6 +127,7 @@ export class LocalCliWorkers {
     if (result?.ok !== true) throw new Error(String(result?.error ?? 'Thread release failed.'));
     this.threadConsumption.clear(worker.workerId);
     worker.thread = undefined;
+    this.inspection.waits.report(worker.workerId, undefined);
     return result.replayed_count;
   }
 
@@ -509,10 +510,17 @@ export class LocalCliWorkers {
           workerId,
           getThread: () => handle.thread,
           flushConsumed: () => this.flushThreadConsumed(handle),
-          onProductCall: this.options.onProductCall,
+          onProductCall: async (method, args, callId, signal) => {
+            const result = await this.options.onProductCall(method, args, callId, signal);
+            if (method === 'worker.thread.report' && (result as { ok?: boolean })?.ok !== false) {
+              this.inspection.waits.report(workerId, args.kind);
+            }
+            return result;
+          },
           onHandbackReleased: (expectedThread, receipt) => {
             if (handle.thread !== expectedThread) return;
             // Revoke immediately. Only turn_end knows the cost of this turn.
+            this.inspection.waits.report(workerId, undefined);
             this.threadConsumption.clear(workerId);
             handle.thread = undefined;
             handle.pendingHandback = {
@@ -597,12 +605,12 @@ export class LocalCliWorkers {
         },
         onPermission: this.options.onPermission
           ? (action, signal) =>
-              this.options.onPermission!(action, signal, {
+              this.inspection.waits.permission(workerId, () => this.options.onPermission!(action, signal, {
                 workerId: handle.workerId,
                 label: handle.label,
                 runtime,
                 ...(acpLaunch?.display_name ? { runtimeDisplayName: acpLaunch.display_name } : {}),
-              })
+              }))
           : undefined,
         onReport: async (reportId, message) => {
           const clean = this.options.redact ? this.options.redact(message) : message;

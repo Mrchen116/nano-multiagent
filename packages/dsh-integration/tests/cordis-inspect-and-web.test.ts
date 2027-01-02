@@ -96,7 +96,7 @@ export function apply(ctx) {
     expect(queryResult.isError).not.toBe(true);
 
     // Personal Agent, subagent_fork parity, ordinary subagents, and CapabilityState withdrawal lock checks.
-    const fakeCtx = { on: () => () => {}, tools: { schemas: () => [] } } as never;
+    const fakeCtx = { on: () => () => {}, tools: { getAll: () => [] } } as never;
     const selector = new ToolSelection(fakeCtx);
     const paEnabledSelection = selector.selection({
       agentId: 'pa',
@@ -153,6 +153,9 @@ export function apply(ctx) {
 it('selects mutually exclusive search providers, omits ori_question on DeepSeek search, and keeps duckduckgo fallback visible', async () => {
   expect(isOfficialDeepSeekRoute('deepseek', {} as never)).toBe(true);
   expect(isOfficialDeepSeekRoute('custom', { baseURL: 'https://api.deepseek.com/v1' } as never)).toBe(true);
+  for (const baseURL of ['https://api.deepseek.com:8443/v1', 'https://proxy@api.deepseek.com/v1', 'https://api.deepseek.com/proxy']) {
+    expect(isOfficialDeepSeekRoute('deepseek', {baseURL} as never)).toBe(false);
+  }
   expect(isOfficialDeepSeekRoute('custom', { baseURL: 'http://api.deepseek.com/v1' } as never)).toBe(false);
   expect(isOfficialDeepSeekRoute('custom', { baseURL: 'https://third-party-proxy.example.com/v1' } as never)).toBe(false);
 

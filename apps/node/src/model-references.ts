@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 import type {AgentConfiguration} from '@nano/product-contracts';
 import type {LocalAgent, NodeConfiguration} from './configuration.js';
-import {ModelSetupError, type ModelConfiguration, type ModelDefinition} from './model-types.js';
-import {resolveModelReasoning} from './providers.js';
+import {ModelSetupError, type ModelConfiguration, type ModelDefinition, type ModelProvider} from './model-types.js';
+import {DEEPSEEK_OFFICIAL, effectiveDshProvider, resolveModelReasoning, supportedReasoningLevels} from './providers.js';
 
 type Usage = {agent_id:string; display_name:string; role:string};
 export interface ModelEdit {
@@ -40,12 +40,12 @@ export function modelUsage(config: NodeConfiguration) {
 
 function invalid(message:string):never { throw new ModelSetupError('invalid',message); }
 function registered(llm:ModelConfiguration) {
-  return new Map(llm.providers.flatMap(provider=>provider.models.map(model=>[model.name,model] as const)));
+  return new Map(llm.providers.flatMap(provider=>provider.models.map(model=>[model.name,{model,provider}] as const)));
 }
 
-function checkEffort(model:ModelDefinition, effort:string | null | undefined) {
+function checkEffort(model:ModelDefinition, provider:ModelProvider, effort:string | null | undefined) {
   if (!effort) return;
-  const reasoning = resolveModelReasoning(model);
+  const reasoning = resolveModelReasoning(model, provider);
   if (reasoning && (reasoning.kind === 'fixed' || !reasoning.levels.some(level=>(level === 'none' ? 'off' : level) === (effort === 'none' ? 'off' : effort)))) {
     invalid('The new model does not support a saved reasoning effort. Choose a compatible model.');
   }
@@ -67,20 +67,40 @@ export function projectModelEdit(config:NodeConfiguration, candidate:ModelConfig
   const replace = (name:string) => replacements.get(name) ?? name;
   const dependencies = new Map<string,{agent_id:string;display_name:string}>();
   for (const [name,uses] of usages) {
-    const target = after.get(replace(name));
+    const targetEntry = after.get(replace(name));
+    const target = targetEntry?.model;
     if (!target) {
       for (const {agent_id,display_name} of uses) if (agent_id) dependencies.set(agent_id,{agent_id,display_name});
       continue;
     }
-    const old = before.get(name);
+    const oldEntry = before.get(name);
+    const old = oldEntry?.model;
+    const isOfficialReplyLimit = effectiveDshProvider(targetEntry.provider) === DEEPSEEK_OFFICIAL;
     if (old && uses.some(u=>u.agent_id || u.role === 'system:approval') &&
       ((target.input && old.input?.some(input=>!target.input!.includes(input))) ||
        (target.context_window && old.context_window && target.context_window < old.context_window) ||
-       (target.max_tokens && old.max_tokens && target.max_tokens < old.max_tokens))) {
+       (!isOfficialReplyLimit && target.max_tokens && old.max_tokens && target.max_tokens < old.max_tokens))) {
       invalid('The new model has lower input or token limits. Choose a compatible model.');
     }
   }
   if (dependencies.size) throw new ModelSetupError('in_use','Change the model choices of these assistants first: '+[...dependencies.values()].map(dep=>dep.display_name).join(', '),[...dependencies.values()]);
+  const effortUsers = config.value.agents.filter(agent => {
+    const current = config.current(agent.agent_id)!;
+    if (!current.reasoning_effort || (current.main_runtime ?? 'dsh') !== 'dsh') return false;
+    const oldName = agent.default_model || original.default_model;
+    if (replacements.has(oldName)) return false;
+    const afterEntry = after.get(oldName);
+    const beforeEntry = before.get(oldName);
+    if (!afterEntry || beforeEntry?.model === afterEntry.model) return false;
+    const levels = supportedReasoningLevels(afterEntry.model, afterEntry.provider);
+    if (!levels) return Boolean(beforeEntry?.model.reasoning_efforts);
+    const effort = current.reasoning_effort === 'none' ? 'off' : current.reasoning_effort;
+    return !levels.includes(effort) && !levels.includes(current.reasoning_effort);
+  });
+  if (effortUsers.length) {
+    throw new ModelSetupError('reasoning_effort_in_use', 'Change the reasoning effort of these assistants before removing this level.',
+      effortUsers.map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)})));
+  }
   const llm = {...candidate,default_model:replacements.get(original.default_model) ?? candidate.default_model};
   if (original.tool_approval_model) {
     llm.tool_approval_model = replace(original.tool_approval_model);
@@ -90,12 +110,14 @@ export function projectModelEdit(config:NodeConfiguration, candidate:ModelConfig
     const current = config.current(agent.agent_id)!;
     const next = {...agent};
     if (current.main_runtime === 'dsh') {
+      const oldMain = agent.default_model || original.default_model;
       if (agent.default_model) next.default_model = replace(agent.default_model);
       const main = next.default_model || llm.default_model;
       const fallbacks = current.model_fallbacks?.map(replace) ?? [];
       if (fallbacks.length) next.model_fallbacks = fallbacks;
       if (new Set([main,...fallbacks]).size !== fallbacks.length + 1) invalid('Primary and fallback models must be different.');
-      checkEffort(after.get(main)!,current.reasoning_effort);
+      const mainEntry = after.get(main)!;
+      if (replacements.has(oldMain)) checkEffort(mainEntry.model, mainEntry.provider, current.reasoning_effort);
     }
     const workers = current.execution_mode === 'native' ? undefined : agent.worker_policy?.runtime_models?.dsh;
     if (workers) {
@@ -104,7 +126,8 @@ export function projectModelEdit(config:NodeConfiguration, candidate:ModelConfig
       if (workers.allowed_models) dsh.allowed_models = [...new Set(workers.allowed_models.map(replace))];
       const worker = dsh.default_model || next.default_model || llm.default_model;
       if (dsh.allowed_models?.length && !dsh.allowed_models.includes(worker)) invalid('The worker default must be in its allowed models.');
-      if (after.has(worker)) checkEffort(after.get(worker)!, dsh.reasoning_effort);
+      const workerEntry = after.get(worker);
+      if (workerEntry) checkEffort(workerEntry.model, workerEntry.provider, dsh.reasoning_effort);
       next.worker_policy = {...agent.worker_policy!,runtime_models:{...agent.worker_policy!.runtime_models,dsh}};
     }
     return next;

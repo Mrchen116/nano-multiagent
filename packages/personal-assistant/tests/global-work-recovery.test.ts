@@ -146,6 +146,16 @@ it('repairs a root projection crash after native receipt and preserves open-turn
   }finally{await product.stop();inbox.close();store.close();}
 });
 
+it('excludes only the inherited fork closer from Work, even on a page without the seed', () => {
+  const endings = ['forked', 'error', 'interrupted', 'completed'].map((kind, seq) => ({
+    seq, time: seq, type: 'turn/end', data: {turn: seq + 1, reason: {kind}},
+  }));
+  const events = logicalEvents(endings, [], true);
+  expect(events.map(event => projectWorkEvent('child', event, events, true)?.payload.status))
+    .toEqual(['failed', 'interrupted', 'completed']);
+  expect(endings).toHaveLength(4);
+});
+
 it('projects an observed cold interruption even when its native fallback run never resumed', () => {
   const start={seq:7,time:1,type:'turn/start',data:{turn:1}};
   const stale={seq:13,time:2,type:'turn/end',data:{turn:1,reason:{kind:'error'}}};

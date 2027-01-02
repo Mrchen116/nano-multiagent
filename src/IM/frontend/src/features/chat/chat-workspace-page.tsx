@@ -1,3 +1,4 @@
+import { OperationOwner } from "./components/pa-operation-card";
 import { LanEntry } from "../../desktop/desktop-lan";
 import { JoinRequestsEntry } from "./components/join-requests-entry";
 import { useDesktopHistoryPage } from "./desktop-history-view";
@@ -20,7 +21,7 @@ import { DesktopSidebarHostPanel } from "./artifacts/desktop-sidebar-host-panel"
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
 import { AvatarIdentities, contactPresenceStatus } from "./components/avatar";
-import { avatarDotForStatus, isAgentUnavailableForHandling, resolveContactStatus } from "./agent-presence";
+import { avatarDotForStatus, isAgentUnavailableForHandling, resolveContactStatus, resolvePersonalAgentStatus } from "./agent-presence";
 import {
   getMessageDetail,
   joinConversation,
@@ -42,6 +43,7 @@ import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
 import { retryOfflineSessionNow } from "../auth/auth-session";
 import { useChatHistory } from "./use-chat-history";
+import { projectSidebarConversationForOpenThread, useOpenThreadUnreadCoordination } from "./open-thread-unread-projection";
 import { isAccessDenied, useChatVisit } from "./use-chat-visit";
 import { useChatList } from "./use-chat-list";
 import { type ChatWorkspaceError, useChatStream } from "./use-chat-stream";
@@ -58,6 +60,7 @@ import { useChatSidebar } from "./use-chat-sidebar";
 import { useOpenAgentHandoff } from "./use-open-agent-handoff";
 import { openSoloTeamInviteDialog } from "../team-invite/solo-team-invite-store";
 
+export { projectSidebarConversationForOpenThread };
 export { mergeMessageWithExisting } from "./workspace-timeline";
 /**
  * Top-level chat workspace — composes ConversationSidebar (left) and
@@ -149,7 +152,7 @@ export function ChatWorkspacePage() {
   const {
     unreadThreads, setUnreadThreads, paging, initialFirstUnreadMessageId,
     streamState, dispatch, observeExecutionCleanup, handleJumpToUnreadThread,
-    appendCreated, events
+    appendCreated, confirmApproval, events
   } = useChatHistory({
     conversationId, conversationIdRef, chatRootRef, selfUserId, deniedConversation,
     activeConversation, messagesQuery, conversations: conversationsQuery.data, cleanupRevisions, setObservedCleanup,
@@ -188,10 +191,18 @@ export function ChatWorkspacePage() {
     }
     return ids;
   }, [displayConversation]);
+  const [activeOpenThreadId, setActiveOpenThreadId] = useState<string | null>(threadLocator);
+  const effectiveOpenThreadId = activeOpenThreadId ?? threadLocator ?? null;
+  const openThreadIdRef = useRef<string | null>(effectiveOpenThreadId);
+  openThreadIdRef.current = effectiveOpenThreadId;
+  const flushThreadReadOnCloseRef = useRef<(() => void) | null>(null);
+  const registerFlushThreadReadOnClose = useCallback((fn: (() => void) | null) => {
+    flushThreadReadOnCloseRef.current = fn;
+  }, []);
   const {
     browserOffline, retireConversationReads, closeDeniedConversation, recheckActiveMembership
   } = useChatStream({
-    conversationId, conversationIdRef, access, events, desktopHistory, readingPositions,
+    conversationId, conversationIdRef, openThreadIdRef, access, events, desktopHistory, readingPositions,
     setShowGroupSettings, setWorkspaceError
   });
   const {
@@ -365,8 +376,29 @@ export function ChatWorkspacePage() {
       setShowGroupSettings(false);
       if (isTasksRailVisible) return;
     }
+    if (threadLocator) {
+      flushThreadReadOnCloseRef.current?.();
+    }
     toggleConversationTasks();
-  }, [showGroupSettings, isTasksRailVisible, toggleConversationTasks]);
+  }, [showGroupSettings, isTasksRailVisible, threadLocator, toggleConversationTasks]);
+  const {
+    pendingReadThreadIds,
+    handleReadThreadMessage,
+    projectedOrdinaryConversations,
+    projectedPersonalConversation,
+  } = useOpenThreadUnreadCoordination({
+    conversationId,
+    conversationIdRef,
+    activeConversation,
+    localConversations,
+    ordinaryConversations,
+    personalConversationId: personalBinding?.conversation_id,
+    historyReady,
+    unreadThreads,
+    effectiveOpenThreadId,
+    canTrackLiveReading,
+    queryClient,
+  });
   const {
     handleComposeMessage, composerStore, draftPreviews, replacementDialog
   } = useChatDrafts({
@@ -455,7 +487,7 @@ export function ChatWorkspacePage() {
         <>
         <ConversationSidebar
           joinRequestsEntry={<><JoinRequestsEntry /><LanEntry mode="sidebar" /></>}
-          conversations={ordinaryConversations}
+          conversations={projectedOrdinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}
           emptyLabel={
@@ -470,24 +502,13 @@ export function ChatWorkspacePage() {
           personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
             {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
             {personalAgent.data !== undefined && (() => {
-              const paContact = personalBinding?.agent_id
-                ? publicAgents.find(a => a.agent_id === personalBinding.agent_id)
-                : undefined;
-              const paDisplayStatus = personalBinding?.agent_id
-                ? (paContact
-                  ? resolveContactStatus(paContact, {
-                      runtime_unavailable: paContact.runtime_unavailable || personalBinding.status === "unavailable",
-                    })
-                  : personalBinding.status === "unavailable"
-                    ? "offline"
-                    : null)
-                : null;
+              const paDisplayStatus = resolvePersonalAgentStatus(personalBinding, publicAgents);
               return <PersonalAgentEntry
                 name={personalBinding?.display_name ?? rawPersonalBinding?.display_name} agentId={personalBinding?.agent_id}
                 status={paDisplayStatus ? avatarDotForStatus(paDisplayStatus) : null}
                 disabled={paDisplayStatus === "disabled"}
                 pending={personalSetupPending}
-                conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
+                conversation={projectedPersonalConversation}
                 active={isPersonalConversation}
                 hasFailedSend={Boolean(personalBinding && failedSendConversationIds.has(personalBinding.conversation_id))}
                 draftPreview={personalBinding ? draftPreviews.get(personalBinding.conversation_id) : undefined}
@@ -550,6 +571,15 @@ export function ChatWorkspacePage() {
         const pendingEmpty = historyStatus ?? offlineMissing;
         if (displayConversation) {
           return (
+          <OperationOwner.Provider value={isPersonalConversation && personalBinding && isOnlineAuth && !isOffline
+            && activeConversation?.type === "direct" && !activeConversation.is_observer && activeConversation.can_write !== false
+            && !hasContextWindow ? {
+              agentId: personalBinding.agent_id,
+              conversationId: personalBinding.conversation_id,
+              updated: (message_id, pa_operation) => dispatch({ type: "event", event: {
+                type: "pa.operation.updated", conversation_id: personalBinding.conversation_id, message_id, pa_operation,
+              } }),
+            } : null}>
           <MessagePane
             key={`messages:${displayConversation.id}`}
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
@@ -570,6 +600,8 @@ export function ChatWorkspacePage() {
             configOpen={isGroupKind ? desktopGroupSettingsDocked : undefined}
             slot3Superseded={desktopGroupSettingsDocked}
             onThreadOpenChange={setHasOpenThread}
+            onOpenThreadIdChange={setActiveOpenThreadId}
+            registerFlushThreadReadOnClose={registerFlushThreadReadOnClose}
             conversation={displayConversation}
             forwardTargets={sidebarConversations}
             historyProcess={activeConversation && selfUserId ? {
@@ -608,6 +640,7 @@ export function ChatWorkspacePage() {
             threadMessageId={explicitLocator}
             threadVisitKey={location.key}
             unreadThreads={hasContextWindow ? undefined : unreadThreads}
+            pendingReadThreadIds={pendingReadThreadIds}
             onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={handleOpenThreadFromWorkspace}
             onCloseLocatedThread={handleCloseThread}
@@ -633,12 +666,15 @@ export function ChatWorkspacePage() {
                 return false;
               }
             }}
+            onReadThreadMessage={!activeConversation || !canTrackLiveReading ? undefined : handleReadThreadMessage}
             onPreferenceChange={activeConversation && isOnlineAuth && !activeConversation.is_observer && activeConversation.is_member !== false ? patch => updateConversation(activeConversation.id, patch).then(updated => {
               queryClient.setQueryData(["chat", "conversation-detail", activeConversation.id, selfUserId], updated);
               return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
             }) : undefined}
             onHide={displayConversation.type === "direct" && displayConversation.id !== personalConversationId && !displayConversation.is_hidden ? () => handleHideConversation(displayConversation) : undefined}
             hideDisabled={!isOnlineAuth || isOffline}
+            onApprovalConfirmed={(messageId, request) =>
+              confirmApproval(displayConversation.id, messageId, request, hasContextWindow)}
             onCredentialConverged={(messageId, credentialRequest) => {
               const cid = displayConversation.id;
               dispatch({ type: "converge_credential_request", conversationId: cid, messageId, credentialRequest });
@@ -712,6 +748,7 @@ export function ChatWorkspacePage() {
                   : undefined
             }
           />
+          </OperationOwner.Provider>
           );
         }
         if (conversationId) {

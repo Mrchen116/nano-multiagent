@@ -34,6 +34,12 @@ jobs:
       tooling: ${{ steps.scope.outputs.tooling }}
       smoke: ${{ steps.scope.outputs.smoke }}
       shards: ${{ steps.scope.outputs.shards }}
+      mini_candidate: >-
+        ${{ github.event_name == 'pull_request' && vars.MINI_CANDIDATE_ENABLED == 'true' &&
+        steps.scope.outputs.package_mac == 'true' && steps.mac.outputs.mini_safe == 'true' &&
+        github.base_ref == 'develop' && github.repository_id == '1157761512' &&
+        github.actor_id == '45305047' && github.triggering_actor == 'Mrchen116' &&
+        github.event.pull_request.head.repo.id == 1157761512 && github.event.pull_request.user.id == 45305047 }}
       mini_safe: ${{ steps.scope.outputs.mini_safe || steps.mac.outputs.mini_safe }}
       package_mac: ${{ steps.scope.outputs.package_mac }}
       package_win: ${{ steps.scope.outputs.package_win }}
@@ -132,7 +138,7 @@ jobs:
     if: github.event_name == 'pull_request' && (needs.changes.outputs.package_mac == 'true' || needs.changes.outputs.package_win == 'true')
     uses: ./.github/workflows/desktop-candidate.yml
     with:
-      package_mac: ${{ needs.changes.outputs.package_mac == 'true' }}
+      package_mac: ${{ needs.changes.outputs.package_mac == 'true' && needs.changes.outputs.mini_candidate != 'true' }}
       package_win: ${{ needs.changes.outputs.package_win == 'true' }}
       commit: ${{ github.sha }}
       version: ''
@@ -163,7 +169,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @nano/product-contracts build
@@ -275,7 +281,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
 
       - name: Install frozen runtime dependencies
@@ -351,7 +357,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -461,6 +467,7 @@ jobs:
             case "$lane" in
               ios) flag=$IOS_JOURNEY ;;
               archive) flag=false; context+=/archive ;;
+              candidate) flag=false; context+=/candidate ;;
               desktop) flag=$DESKTOP_TEST; context+=/desktop ;;
               *) exit 1 ;;
             esac
@@ -482,9 +489,39 @@ jobs:
                   sleep 10 ;;
                 '') sleep 10 ;;
                 fail) exit 1 ;;
-                pass) echo "$key"=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+                asset:*)
+                  [[ $lane == candidate && $result =~ ^asset:([0-9]+):([a-f0-9]{64})$ ]] || exit 1
+                  id=${BASH_REMATCH[1]}
+                  digest=${BASH_REMATCH[2]}
+                  if ! timeout 180 gh api -H 'Accept: application/octet-stream' "$base/releases/assets/$id" > candidate.tar; then
+                    echo candidate=hosted >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  echo "$digest  candidate.tar" | sha256sum -c - || exit 1
+                  python3 - <<'PYTHON' || exit 1
+          import hashlib, json, os, pathlib, tarfile
+          dest = pathlib.Path("candidate")
+          dest.mkdir()
+          with tarfile.open("candidate.tar", "r:") as tar:
+              for entry in tar:
+                  if entry.isdir() and entry.name == ".":
+                      continue
+                  if not entry.isfile() or len(pathlib.PurePosixPath(entry.name).parts) != 1:
+                      raise ValueError("Unsafe candidate entry")
+                  tar.extract(entry, dest, filter="data")
+          manifest = json.loads((dest / "manifest.desktop-darwin-arm64.json").read_bytes())
+          if manifest["source_commit"] != os.environ["GITHUB_SHA"] or manifest["macos_distribution"] != "unsigned-test":
+              raise ValueError("Wrong package identity")
+          dmg = dest / "Crewden-Desktop-arm64.dmg"
+          with dmg.open("rb") as stream:
+              if dmg.stat().st_size != manifest["installer"]["size"] or hashlib.file_digest(stream, "sha256").hexdigest() != manifest["installer"]["sha256"]:
+                  raise ValueError("DMG differs from tested installer")
+          PYTHON
+                  echo candidate=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
+                pass) [[ $lane != candidate ]] || exit 1; echo "$key"=mini >> "$GITHUB_OUTPUT"; exit 0 ;;
                 cloud|cloud:*) echo "$key"=hosted >> "$GITHUB_OUTPUT"; exit 0 ;;
                 host:*)
+                  [[ $lane != candidate ]] || exit 1
                   child=${result#host:}
                   [[ $child =~ ^[0-9]+$ ]]
                   echo "Hosted candidate https://github.com/$GITHUB_REPOSITORY/actions/runs/$child" >> "$GITHUB_STEP_SUMMARY"
@@ -528,27 +565,78 @@ jobs:
           collect ios "$IOS_ROUTE" "$IOS_ATTEMPT" & ios=$!
           collect desktop "$DESKTOP_ROUTE" "$DESKTOP_ATTEMPT" & desktop=$!
           collect archive "$ARCHIVE_ROUTE" "$ARCHIVE_ATTEMPT" & archive=$!
+          collect candidate "${CANDIDATE_ROUTE:-}" "${CANDIDATE_ATTEMPT:-}" & candidate=$!
           failed=0
-          for pid in "$ios" "$desktop" "$archive"; do
+          for pid in "$ios" "$desktop" "$archive" "$candidate"; do
             wait "$pid" || failed=1
           done
           exit "$failed"
 
+  candidate-mini:
+    name: "Mini candidate #${{ github.event.number }} ${{ github.sha }} false"
+    needs: changes
+    if: needs.changes.outputs.mini_candidate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    timeout-minutes: 3
+    outputs:
+      route: ${{ steps.wait.outputs.route }}
+      attempt: ${{ steps.handoff.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for authenticated Mini result v3
+        id: wait
+        env:
+          MINI_ASYNC: 'true'
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/mini-wait.sh candidate
+      - *handoff
+
+  candidate-host:
+    needs: candidate-mini
+    if: needs.candidate-mini.outputs.route == 'hosted'
+    uses: ./.github/workflows/desktop-candidate.yml
+    with: &cloud-candidate
+      package_mac: true
+      package_win: false
+      commit: ${{ github.sha }}
+      version: ''
+      im_image: ''
+      usage_distribution: ''
+
+  fallback-candidate:
+    needs: mini-results
+    if: ${{ !cancelled() && needs.mini-results.outputs.candidate == 'hosted' }}
+    uses: ./.github/workflows/desktop-candidate.yml
+    with: *cloud-candidate
+
   mini-results:
     name: Verify asynchronous Mini results
-    needs: [changes, ios-mini, archive-mini, desktop-mini, backend-checks]
+    needs: [changes, ios-mini, archive-mini, desktop-mini, candidate-mini, backend-checks]
     if: >-
       ${{ !cancelled() && (needs.ios-mini.outputs.route == 'deferred' ||
-      needs.archive-mini.outputs.route == 'deferred' || needs.desktop-mini.outputs.route == 'deferred') }}
+      needs.archive-mini.outputs.route == 'deferred' || needs.candidate-mini.outputs.route == 'deferred' ||
+      needs.desktop-mini.outputs.route == 'deferred') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
       statuses: read
+      contents: read
     timeout-minutes: 85
     outputs:
       ios: ${{ steps.results.outputs.ios }}
       desktop: ${{ steps.results.outputs.desktop }}
       archive: ${{ steps.results.outputs.archive }}
+      candidate: ${{ steps.results.outputs.candidate }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Verify asynchronous Mini results
         id: results
@@ -563,7 +651,18 @@ jobs:
           DESKTOP_ATTEMPT: ${{ needs.desktop-mini.outputs.attempt }}
           ARCHIVE_ROUTE: ${{ needs.archive-mini.outputs.route }}
           ARCHIVE_ATTEMPT: ${{ needs.archive-mini.outputs.attempt }}
+          CANDIDATE_ROUTE: ${{ needs.candidate-mini.outputs.route }}
+          CANDIDATE_ATTEMPT: ${{ needs.candidate-mini.outputs.attempt }}
         run: *collect-mini
+      - name: Upload verified Mini PR package
+        id: upload
+        if: ${{ !cancelled() && steps.results.outputs.candidate == 'mini' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-test-desktop-darwin-arm64-${{ github.sha }}
+          path: candidate/
+          compression-level: 0
+          if-no-files-found: error
 
   ios-test:
     name: iOS test
@@ -583,7 +682,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -672,7 +771,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -741,7 +840,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -792,7 +891,7 @@ jobs:
 
   mac-coverage:
     name: Mac CI coverage
-    needs: [changes, mac-15, desktop-mini, mac-26, archive-mini, ios-archive, mini-results, fallback-ios, fallback-archive, fallback-desktop, ios-mini, ios-test]
+    needs: [changes, mac-15, desktop-mini, mac-26, archive-mini, ios-archive, mini-results, fallback-ios, fallback-archive, fallback-desktop, ios-mini, ios-test, candidate-mini, candidate-host, fallback-candidate]
     # Skip only confirmed empty PR coverage. Missing scope or a failed
     # classifier still goes through the fail-closed check below.
     if: >-
@@ -831,7 +930,16 @@ jobs:
               (.[$mini].result == "success" and (
                 ((.[$mini].outputs.route == "mini" or .[$mini].outputs.route == "remote") and .[$host].result == "skipped") or
                 (.[$mini].outputs.route == "hosted" and .[$host].result == "success"))) end;
+            def packaged:
+              .["candidate-mini"] as $dispatch | .["mini-results"] as $results |
+              $dispatch.result == "success" and
+              (if $dispatch.outputs.route == "hosted" then .["candidate-host"].result == "success"
+               else $dispatch.outputs.route == "deferred" and $results.result == "success" and
+                 (if $results.outputs.candidate == "hosted" then .["fallback-candidate"].result == "success"
+                  else $results.outputs.candidate == "mini" and ($results.outputs.artifact | tonumber > 0) end)
+               end);
             .changes.outputs as $s |
+            ($s.mini_candidate != "true" or packaged) and
             .changes.result == "success" and
             ($s.desktop == "false" or $s.mac26 == "true" or $s.mac_reused == "true") and
             ($s.mac15 == "false" or .["mac-15"].result == "success") and
@@ -856,7 +964,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -970,7 +1078,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:

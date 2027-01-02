@@ -67,7 +67,7 @@ const srv = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true }));
   });
 });
-srv.listen(port, host);
+srv.listen(port, host, () => console.log('IM listening on ' + port));
 process.stdin.resume();
 process.stdin.on('end', () => srv.close(() => process.exit(0)));
 process.on('SIGTERM', () => srv.close(() => process.exit(0)));
@@ -423,7 +423,7 @@ const srv = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true }));
   });
 });
-srv.listen(port, host);
+srv.listen(port, host, () => console.log('IM listening on ' + port));
 process.stdin.resume();
 process.stdin.on('end', () => srv.close(() => process.exit(0)));
 process.on('SIGTERM', () => srv.close(() => process.exit(0)));

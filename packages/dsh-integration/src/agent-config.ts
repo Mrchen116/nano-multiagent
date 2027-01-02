@@ -9,6 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import * as Skills from './capabilities.js';
 import { MAIN_AGENT_EXCLUSIVE_TOOLS, ToolSelection } from './capabilities.js';
+import { isDiagnosticPromptAssembly } from './prompt-assembly.js';
 import { contextTools } from './agent-context.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
@@ -217,9 +218,9 @@ export class ConfigurationScopes extends Service {
     if (config.extensions?.global) {
       const path = config.extensions.global;
       if (!this.sharedExtensions.has(path)) {
-        const before = new Set(this.host.tools.schemas().map(tool => tool.name));
+        const before = new Set(this.host.tools.getAll().map(tool => tool.name));
         const mounting = mountExtensions(this.host, path, this.beforeOwnerPlugin).then(() => {
-          for (const tool of this.host.tools.schemas()) {
+          for (const tool of this.host.tools.getAll()) {
             if (!before.has(tool.name)) {
               this.globalPluginTools.add(tool.name);
               this.globalPluginToolSchemas.set(tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) });
@@ -233,7 +234,7 @@ export class ConfigurationScopes extends Service {
     }
     const agentManifest = config.extensions?.agent ?? config.extensions?.workspace;
     if (agentManifest) {
-      const before = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
+      const before = new Set(ctx.tools.getAll(scopeOf(ctx)).map(tool => tool.name));
       await mountExtensions(ctx, agentManifest, this.beforeOwnerPlugin);
       const mountedPaths = this.mountedAgentExtensions.get(agentId) ?? new Set<string>();
       mountedPaths.add(agentManifest);
@@ -245,7 +246,7 @@ export class ConfigurationScopes extends Service {
         if (!current.size) this.mountedAgentExtensions.delete(agentId);
       });
       const added = new Map<string, CatalogToolSchema>();
-      for (const tool of ctx.tools.schemas(scopeOf(ctx))) {
+      for (const tool of ctx.tools.getAll(scopeOf(ctx))) {
         if (!before.has(tool.name)) added.set(tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) });
       }
       if (added.size) {
@@ -309,10 +310,19 @@ export class ConfigurationScopes extends Service {
         }
       }
       for (const [feature, section] of [['intelligent_ui', 'nano-interactive-replies'], ['task_graph', 'nano-task-graphs'], ['memory_curation', 'nano-memory']] as const) if (selected.features?.[feature] === false) disabled.add(section);
+      if (!this.extensions.tools(selected.agentId).some(name => contextTools.has(name))) disabled.add('context:agent-context');
       if (!selected.features?.cron_scheduling) disabled.add('nano-cron');
       if (!selected.features?.heartbeat) disabled.add('nano-heartbeat');
       if (!this.tools.selection(selected, Skills.goalTools).length) disabled.add('tool:goal');
+      // DSH keeps previously admitted instructions when a section is omitted.
+      // Explicit retirements also work after a restart and are ignored unless previously admitted.
       assembly.sections = assembly.sections.filter(section => !disabled.has(section.name));
+      if (!isDiagnosticPromptAssembly()) {
+        for (const name of disabled) {
+          assembly.sections.push({ name, order: 0, retire: true, interpolate: false,
+            text: `The earlier instructions from ${name} no longer apply.` });
+        }
+      }
       assembly.contexts = assembly.contexts.filter(section => !disabled.has(section.name));
       return assembly;
     }, { prepend: true });

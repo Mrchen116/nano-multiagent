@@ -1,9 +1,10 @@
+import { workerAnswer, WorkerWaits } from '../worker-progress.js';
 import { randomUUID } from 'node:crypto';
 import type { RuntimeWorkerDetail } from '@nano/product-contracts';
 import type { PersistedCliWorkerRecord } from '../ledger/worker-ledger.js';
-import { extractToolSummary } from '../drivers/work-details.js';
+import { cliInspectionTool } from '../worker-evidence.js';
 import {
-  MAX_STORED_ENTRY_CHARS, WorkerInspection, inspectionSummary, redactSecrets, sanitizeWorkerValue,
+  MAX_STORED_ENTRY_CHARS, WorkerInspection, internalWorkerTool, redactSecrets, sanitizeWorkerValue,
   type InspectionWorker, type WorkerHistoryEntry,
 } from '../worker-inspection.js';
 import type { CliWorkerPersistenceAdapter, PersistableWorkerHandle } from './cli-worker-persistence.js';
@@ -13,7 +14,8 @@ type Entry = Omit<WorkerHistoryEntry, 'seq' | 'time'>;
 /** Inspect the owning session's durable facts without hydrating or resuming a driver. */
 export class CliWorkerInspection<H extends PersistableWorkerHandle> {
   private readonly inspector: WorkerInspection<{ id: string }>;
-  private readonly hasReply = new WeakSet<H>();
+  readonly waits = new WorkerWaits();
+  private readonly currentTurn = new WeakMap<H, string>();
 
   constructor(
     private readonly rootId: string,
@@ -48,7 +50,7 @@ export class CliWorkerInspection<H extends PersistableWorkerHandle> {
     const failed = row.state === 'failed' || row.state === 'interrupted';
     return {
       workerId: row.workerId, rootId: row.rootSessionId, state: row.state,
-      label: this.clean(row.label), runtime: row.runtime,
+      label: this.clean(row.label), waitingFor: this.waits.reason(row.workerId), runtime: row.runtime,
       runtimeDisplayName: row.runtimeDisplayName && this.clean(row.runtimeDisplayName),
       resolvedModel: row.resolvedModel ?? row.requestedModel,
       resolvedReasoningEffort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort,
@@ -77,6 +79,7 @@ export class CliWorkerInspection<H extends PersistableWorkerHandle> {
     const redacted = text !== entry.text || summary !== entry.summary || /\[REDACTED/i.test(text);
     this.persistence.store?.appendHistory(worker.workerId, {
       ...entry, time: this.now(), text,
+      ...(entry.turnId ? { turnId: this.clean(entry.turnId) } : {}),
       ...(summary ? { summary: summary.slice(0, 240) } : {}),
       ...(redacted ? { redacted: true } : {}),
     });
@@ -84,61 +87,56 @@ export class CliWorkerInspection<H extends PersistableWorkerHandle> {
 
   /** Capture the actual assignment before a driver wraps it in instructions or replays it. */
   assignment(worker: H, prompt: string) {
-    this.hasReply.delete(worker);
-    this.append(worker, { kind: 'message', role: 'parent', dedupeKey: randomUUID(), text: prompt });
+    this.waits.report(worker.workerId, undefined);
+    this.append(worker, { kind: 'message', role: 'parent', previousTurn: this.currentTurn.get(worker), dedupeKey: randomUUID(), text: prompt });
   }
 
   /** A host fallback is a system notice. Preserve the sender context of routed thread text. */
   threadInput(worker: H, mode: 'user_message' | 'fallback_notice', text: string) {
-    this.hasReply.delete(worker);
     this.append(worker, {
+      threadInput: mode === 'user_message', previousTurn: this.currentTurn.get(worker),
       kind: mode === 'fallback_notice' ? 'system' : 'message',
       dedupeKey: randomUUID(), text: mode === 'user_message' ? `[Thread message]\n${text}` : text,
     });
   }
 
   report(worker: H, id: string, text: string) {
-    this.append(worker, { kind: 'message', role: 'worker', via: 'report', dedupeKey: 'report:' + id, text });
-    this.hasReply.add(worker);
+    this.append(worker, { kind: 'message', role: 'worker', via: 'report', turnId: this.currentTurn.get(worker), dedupeKey: 'report:' + id, text });
   }
 
   finish(worker: H, text: string) {
+    const turnId = this.currentTurn.get(worker);
+    this.currentTurn.delete(worker);
     if (worker.state !== 'completed') {
-      this.append(worker, { kind: 'system', status: 'error', dedupeKey: randomUUID(), text: text || worker.state });
-    } else if (text && !this.hasReply.has(worker)) {
-      // A driver may finish with a transport status after an explicit report. Only use
-      // the settlement as a fallback when no worker response was emitted this turn.
-      this.append(worker, { kind: 'message', role: 'worker', dedupeKey: randomUUID(), text });
+      this.waits.report(worker.workerId, undefined);
+      this.append(worker, { kind: 'system', turnId, status: 'error', dedupeKey: randomUUID(), text: text || worker.state });
+    } else if (workerAnswer(text)) {
+      // Only the ledger can tell whether the last report already contains this answer.
+      this.append(worker, { kind: 'message', role: 'worker', turnId, final: true, dedupeKey: randomUUID(), text });
     }
-    this.hasReply.delete(worker);
   }
 
   /** Consume normalized details only. Raw provider payloads and private reasoning stay out. */
   detail(worker: H, { turnId, fact }: RuntimeWorkerDetail) {
+    this.currentTurn.set(worker, this.clean(turnId));
     if (fact.type === 'message') {
       // User echoes include host guidance. Driver reports also arrive via onReport.
       if (fact.payload.role === 'system' && fact.payload.message_id?.startsWith('error:') && fact.payload.text) {
-        this.append(worker, { kind: 'system', status: 'error', dedupeKey: randomUUID(), text: fact.payload.text });
+        this.append(worker, { kind: 'system', status: 'error', turnId, dedupeKey: randomUUID(), text: fact.payload.text });
       }
       if (fact.payload.role !== 'assistant' || !fact.payload.text) return;
       const text = fact.payload.text;
       this.append(worker, {
-        kind: 'message', role: 'worker', text,
+        kind: 'message', role: 'worker', text, turnId, final: !fact.payload.message_id?.startsWith('commentary:'),
         dedupeKey: JSON.stringify(['message', turnId, fact.payload.message_id ?? randomUUID()]),
       });
-      this.hasReply.add(worker);
       return;
     }
     if (fact.type !== 'tool_start' && fact.type !== 'tool_end') return;
-    const { call_id, tool_name, presentation, is_error, duration_ms, reason_code } = fact.payload;
-    const output = (presentation?.detail as { content?: unknown } | undefined)?.content;
+    if (internalWorkerTool(fact.payload.tool_name)) return;
     this.append(worker, {
-      kind: 'tool', dedupeKey: JSON.stringify(['tool', turnId, call_id ?? randomUUID()]),
-      toolName: tool_name && this.clean(tool_name), callId: call_id,
-      status: fact.type === 'tool_start' ? 'running' : is_error ? 'error' : 'ok',
-      summary: inspectionSummary(fact.payload.arguments, presentation?.summary ?? extractToolSummary(fact.payload.arguments)),
-      text: sanitizeWorkerValue(output, Infinity),
-      durationMs: duration_ms, reasonCode: reason_code && this.clean(reason_code),
+      ...cliInspectionTool(turnId, fact, this.redact),
+      dedupeKey: JSON.stringify(['tool', turnId, fact.payload.call_id ?? randomUUID()]),
     });
   }
 }
