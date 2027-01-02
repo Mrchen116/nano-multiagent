@@ -180,4 +180,48 @@ describe('conversation task collaboration',()=>{
     void db;
   });
 
+  it('includes both passed base_revision and current_revision in version_conflict error messages across execute and prepareWaits', async () => {
+    const { service: s } = setup();
+    const g = s.execute(human, 'create', { title: 'Conflict check', mode: 'dag', conversation_id: 'chat', request_key: 'c1' });
+    s.execute(human, 'apply', {
+      graph_id: g.graph_id,
+      base_revision: 1,
+      request_key: 'c2',
+      change_note: 'bump',
+      operations: [{ op: 'update_task', node_id: 'n1', patch: { title: 'Updated' } }],
+    });
+
+    const expectConflict = (err: unknown) => {
+      expect(err).toMatchObject({
+        code: 'version_conflict',
+        details: { current_revision: 2 },
+      });
+      expect((err as Error).message).toContain('base_revision=1');
+      expect((err as Error).message).toContain('current_revision=2');
+    };
+
+    try {
+      s.execute(human, 'apply', {
+        graph_id: g.graph_id,
+        base_revision: 1,
+        request_key: 'stale-apply',
+        change_note: '',
+        operations: [{ op: 'update_task', node_id: 'n1', patch: { title: 'Stale' } }],
+      });
+      expect.unreachable('expected version_conflict');
+    } catch (err) {
+      expectConflict(err);
+    }
+
+    await s
+      .prepareWaits(human, 'apply', {
+        graph_id: g.graph_id,
+        base_revision: 1,
+        request_key: 'stale-prepare',
+        change_note: '',
+        operations: [{ op: 'update_task', node_id: 'n1', patch: { title: 'Stale' } }],
+      })
+      .then(() => expect.unreachable('expected version_conflict'), expectConflict);
+  });
+
 });

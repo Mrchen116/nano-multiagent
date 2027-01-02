@@ -23,7 +23,7 @@ import lockfile from "proper-lockfile";
 import { windowsHost, windowsStopTimeoutMs } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
-import { cliEnvironmentKey, cliSearchPath } from "@nano/cli-runtime";
+import { cliEnvironmentKey, cliSearchPath, isDirectPrivateHost } from "@nano/cli-runtime";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
 import { gatewayStatePublisher, type GatewayState } from "./gateway-state-publisher.js";
@@ -642,6 +642,43 @@ export function shouldKeepGatewayReadyOnOrdinaryUnavailable(input: {
 const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
 const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
 
+export { isDirectPrivateHost as isLocalOrPrivateHostname };
+
+/** Append a private/loopback/Tailscale `SEARXNG_URL` hostname to a `NO_PROXY` list without duplicates.
+ *
+ * Args:
+ *   baseNoProxy: Existing comma-separated `NO_PROXY` value.
+ *   searxngUrl: Configured `SEARXNG_URL` environment variable value.
+ * Returns:
+ *   Updated `NO_PROXY` value including the private `SEARXNG_URL` hostname when applicable.
+ */
+export function mergeNoProxyWithPrivateSearxng(baseNoProxy: string | undefined, searxngUrl: string | undefined): string | undefined {
+  const rawUrl = searxngUrl?.trim();
+  if (!rawUrl) return baseNoProxy;
+  let host: string;
+  try {
+    host = new URL(rawUrl).hostname;
+  } catch {
+    return baseNoProxy;
+  }
+  if (!isDirectPrivateHost(host)) return baseNoProxy;
+  const entries = (baseNoProxy ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const seen = new Set(entries.map((item) => item.toLowerCase()));
+  const bare = host.replace(/^\[|\]$/g, "");
+  const additions = bare.includes(":") ? [bare, `[${bare}]`] : [host];
+  for (const candidate of additions) {
+    const lower = candidate.toLowerCase();
+    if (!seen.has(lower)) {
+      entries.push(candidate);
+      seen.add(lower);
+    }
+  }
+  return entries.join(",");
+}
+
 /** Apply configured environment and refresh clients created before config loading.
  *
  * Args:
@@ -678,8 +715,16 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
     process.env.https_proxy = desktopBrokerUrl;
     process.env.ALL_PROXY = desktopBrokerUrl;
     process.env.all_proxy = desktopBrokerUrl;
-    process.env.NO_PROXY = MINIMAL_LOOPBACK_NO_PROXY;
-    process.env.no_proxy = MINIMAL_LOOPBACK_NO_PROXY;
+    const noProxy = mergeNoProxyWithPrivateSearxng(MINIMAL_LOOPBACK_NO_PROXY, process.env.SEARXNG_URL) ?? MINIMAL_LOOPBACK_NO_PROXY;
+    process.env.NO_PROXY = noProxy;
+    process.env.no_proxy = noProxy;
+  } else {
+    const existingNoProxy = process.env.NO_PROXY?.trim() || process.env.no_proxy?.trim() || undefined;
+    const merged = mergeNoProxyWithPrivateSearxng(existingNoProxy, process.env.SEARXNG_URL);
+    if (merged !== undefined && merged !== existingNoProxy) {
+      process.env.NO_PROXY = merged;
+      process.env.no_proxy = merged;
+    }
   }
   // Keep configured PATH highest priority while ensuring launchd/systemd/Task Scheduler Gateways see standard & user CLI dirs.
   const pathKey = cliEnvironmentKey(process.env, "PATH");

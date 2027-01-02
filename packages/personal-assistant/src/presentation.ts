@@ -56,14 +56,98 @@ function screenshotProcess(call: RuntimeEvent, state: 'running' | 'completed' | 
     ...(result ? {duration_ms:result.time-call.time} : {})};
 }
 
+type ComputerFailureCategory =
+  | 'approval_denied'
+  | 'approval_timed_out'
+  | 'approval_required'
+  | 'interrupted'
+  | 'accessibility_permission_required'
+  | 'screen_recording_required'
+  | 'window_not_bound'
+  | 'background_input_unavailable'
+  | 'stale_element'
+  | 'browser_unavailable'
+  | 'backend_unavailable'
+  | 'action_not_permitted'
+  | 'timeout'
+  | 'backend_error';
+
+function computerFailureCategory(result?: RuntimeEvent): ComputerFailureCategory | undefined {
+  if (!result) return undefined;
+  const error = result.data.error as { name?: string; code?: string; message?: string } | undefined;
+  const message = result.data.message as { content?: { type: string; text?: string }[] } | undefined;
+  if (error?.name === 'NanoApprovalDenied') return 'approval_denied';
+  if (['ABORTED', 'ABORTED_BEFORE_DISPATCH'].includes(error?.code ?? '')) return 'interrupted';
+
+  const parts: string[] = [];
+  if (typeof error?.code === 'string' && error.code.trim()) parts.push(error.code.trim());
+  if (typeof error?.message === 'string' && error.message.trim()) parts.push(error.message.trim());
+  if (Array.isArray(message?.content)) {
+    for (const block of message.content) {
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        parts.push(block.text.trim());
+      }
+    }
+  }
+  if (!parts.length) return undefined;
+  const diagnostic = parts.join('\n').toLowerCase();
+
+  if (diagnostic.includes('[host-security-gate:timed_out]')) return 'approval_timed_out';
+  if (diagnostic.includes('[host-security-gate:denied]') || diagnostic.includes('[host-security-gate:rejected]')) return 'approval_denied';
+  if (diagnostic.includes('[host-security-gate:fail_closed]')) return 'approval_required';
+  if (diagnostic.includes('accessibility permission') || diagnostic.includes('enable accessibility')) return 'accessibility_permission_required';
+  if (diagnostic.includes('screen recording permission') || diagnostic.includes('screen_recording')) return 'screen_recording_required';
+  if (
+    diagnostic.includes('window_not_bound')
+    || diagnostic.includes('bind one window first')
+    || diagnostic.includes('bind the intended window again')
+    || diagnostic.includes('window identity changed')
+    || diagnostic.includes('window changed')
+    || diagnostic.includes('bind again')
+  ) return 'window_not_bound';
+  if (diagnostic.includes('background_unavailable') || diagnostic.includes('background input was refused')) return 'background_input_unavailable';
+  if (diagnostic.includes('fresh element token') || diagnostic.includes('stale element')) return 'stale_element';
+  if (
+    diagnostic.includes('re-pair daily chrome')
+    || diagnostic.includes('open daily chrome')
+    || diagnostic.includes('install chrome or chromium')
+    || diagnostic.includes('playwright extension')
+    || diagnostic.includes('update chrome')
+  ) return 'browser_unavailable';
+  if (
+    diagnostic.includes('desktop control component is unavailable')
+    || diagnostic.includes('desktop mcp connection closed')
+    || diagnostic.includes('desktop task has ended')
+    || diagnostic.includes('computer backend refused')
+    || diagnostic.includes('transport closed')
+  ) return 'backend_unavailable';
+  if (
+    diagnostic.includes('use the browser surface')
+    || diagnostic.includes('use the browser or approved shell tools')
+    || diagnostic.includes('forbidden in desktop')
+    || diagnostic.includes('not permitted in desktop')
+    || diagnostic.includes('unsupported or restricted key')
+  ) return 'action_not_permitted';
+  if (diagnostic.includes('timed out') || diagnostic.includes('timeout') || diagnostic.includes('etimedout')) return 'timeout';
+  return 'backend_error';
+}
+
 // Computer output can contain clipboard text, form values and account screenshots.
 function computerProcess(call:RuntimeEvent, state:'running'|'failed'|'completed', result?:RuntimeEvent) {
   if (call.data.name !== 'computer_use') return;
   const args=argumentsObject(call.data.arguments) ?? {};
   const surface=args.surface==='browser'?'browser':'desktop';
   const action=typeof args.action === 'string' && /^[a-z_]{1,32}$/.test(args.action) ? args.action : 'operation';
+  const error = state === 'failed' ? result?.data.error as { name?: string; code?: string } | undefined : undefined;
+  const reason = error?.name === 'NanoApprovalDenied'
+    ? 'denied'
+    : ['ABORTED', 'ABORTED_BEFORE_DISPATCH'].includes(error?.code ?? '')
+      ? 'interrupted'
+      : undefined;
+  const failureCategory = state === 'failed' ? computerFailureCategory(result) : undefined;
+  const output = failureCategory ? `${surface} ${action} (failed: ${failureCategory})` : `${surface} ${action} (${state})`;
   return {id:typeof call.data.callId==='string'?call.data.callId:undefined, name:'computer_use',
-    input:{surface,action}, status:state,output:surface+' '+action+' ('+state+')',detail:undefined,
+    input:{surface,action}, ...(reason ? {reason} : {}), status:state, output, detail:undefined,
     ...(result?{duration_ms:result.time-call.time}:{})};
 }
 

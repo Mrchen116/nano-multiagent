@@ -27,7 +27,10 @@ type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.r
 interface Options {
   deliveryHost?:Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>>;
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
-  relay: {request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>}; onError(error: unknown): void;
+  relay: {
+    waitUntilReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+    request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>;
+  }; onError(error: unknown): void;
   queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -83,6 +86,19 @@ export function isAttachmentOnlyInput(input: RelayInput): boolean {
     && !(input.message.task_cards && input.message.task_cards.length > 0);
 }
 
+function isRetryableTransientNotSent(previous: { state: string; result: string | null }): boolean {
+  if (previous.state !== 'rejected' || !previous.result) return false;
+  try {
+    const parsed = JSON.parse(previous.result) as { status?: unknown; changed_reason?: unknown; reason?: unknown };
+    if (parsed.status !== 'not_sent') return false;
+    if (typeof parsed.changed_reason === 'string' && parsed.changed_reason.length > 0) return false;
+    if (typeof parsed.reason === 'string' && parsed.reason.startsWith('attachment_content_review_unavailable')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
   private readonly pendingCard = new Map<string,{ref:string;revision:number;turn?:number}>();
@@ -91,6 +107,36 @@ export class PersonalAssistant {
 
   private now(): number {
     return this.options.clockNow?.() ?? Date.now();
+  }
+
+  private needsRemoteResolve(config: AgentConfiguration, target: string): boolean {
+    if ([config.personal!.ownerId, `user:${config.personal!.ownerId}`, config.personal!.conversationId].includes(target)) return false;
+    const id = target.replace(/^conversation:/, '');
+    return !id.startsWith('c_');
+  }
+
+  private async waitForRelayOrNotSent(
+    operationId: string | undefined,
+    target: string,
+    signal: AbortSignal,
+    prepare?: () => void,
+  ): Promise<{ status: 'not_sent'; target: string; reason: string } | undefined> {
+    try {
+      await this.options.relay.waitUntilReady?.(3_000, signal);
+    } catch (error) {
+      if (signal.aborted) signal.throwIfAborted();
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        const result = { status: 'not_sent' as const, target, reason: error.message };
+        if (operationId) {
+          prepare?.();
+          this.options.inbox.settlePublication(operationId, 'rejected', result);
+        }
+        return result;
+      }
+      throw error;
+    }
+    signal.throwIfAborted();
+    return undefined;
   }
 
   get busy(): boolean {
@@ -726,6 +772,15 @@ export class PersonalAssistant {
     if((replyTo || inThread) && deliveryTarget.startsWith('external:'))throw new Error('Quotes and topics require a Crewden IM destination');
     const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation, ...(paths ? {local_images:paths} : {}), ...(filePaths ? {local_files:filePaths} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {})});
     let conversation: string;
+    if (!deliveryTarget.startsWith('external:') && this.needsRemoteResolve(config, targetBase)) {
+      const resolveWaitNotSent = await this.waitForRelayOrNotSent(
+        incident ? undefined : call.operationId,
+        target,
+        signal,
+        () => inbox.preparePublication(call.operationId, target, publicationBody, binding.agentId),
+      );
+      if (resolveWaitNotSent) return resolveWaitNotSent;
+    }
     try {
       conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase, representation === 'self');
     } catch (error) {
@@ -735,11 +790,31 @@ export class PersonalAssistant {
         inbox.settlePublication(call.operationId, 'rejected', restricted);
         return restricted;
       }
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
+        const result = { status: 'not_sent' as const, target, reason: error.message };
+        if (!incident) {
+          inbox.preparePublication(call.operationId, target, publicationBody, binding.agentId);
+          inbox.settlePublication(call.operationId, 'rejected', result);
+        }
+        return result;
+      }
       throw error;
     }
     const reviewTarget = joinThreadTarget(conversation, inThread);
     if(incident) {
-      const event=await this.request(config,'pa.incident.read',{incident_ref:incident,conversation_id:conversation});
+      const incidentWaitNotSent = await this.waitForRelayOrNotSent(undefined, target, signal);
+      if (incidentWaitNotSent) return incidentWaitNotSent;
+      let event: Data;
+      try {
+        event=await this.request(config,'pa.incident.read',{incident_ref:incident,conversation_id:conversation});
+      } catch (error) {
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          if (signal.aborted) signal.throwIfAborted();
+          return { status: 'not_sent', target, reason: error.message };
+        }
+        throw error;
+      }
       const receipt=conversation===config.personal!.conversationId?event.owner_notice_message_id:event.peer_notice_message_id;
       if(typeof receipt==='string')return {status:'sent',target,message_id:receipt,conversation_id:conversation};
     }
@@ -751,6 +826,8 @@ export class PersonalAssistant {
       operationId=incidentPrevious.id;
       if(['sending','unknown'].includes(previous.state)) {
         if(conversation===config.personal!.conversationId) {
+          await this.options.relay.waitUntilReady?.(3_000, signal).catch(() => {});
+          signal.throwIfAborted();
           const status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:config.agentId,operation_id:operationId});
           if(status.payload.found===true&&typeof status.payload.message_id==='string'&&status.payload.conversation_id===conversation) {
             const result={status:'sent',target,message_id:status.payload.message_id,conversation_id:conversation};
@@ -761,7 +838,10 @@ export class PersonalAssistant {
         }
         return {status:'unknown',operation_id:operationId,message:incident?'Call send_message with the same incident_ref and target to check its receipt; this will not resend while unknown.':'Check the existing publication receipt; do not resend with another key.'};
       }
-      if(previous.state==='held'&&(previous.target!==target||previous.body!==publicationBody)) {
+      if(
+        isRetryableTransientNotSent(previous)
+        || (previous.state==='held'&&(previous.target!==target||previous.body!==publicationBody))
+      ) {
         operationId=`${incidentKey}:${randomUUID()}`;
         previous=undefined;
       }
@@ -805,6 +885,8 @@ export class PersonalAssistant {
       // Pre-send validation, scope preflight, and attachment staging stay outside the post-dispatch unknown catch.
       try {
         if ((config.collaborationScope ?? 'team') !== 'team' && shadowId) {
+          const scopeWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+          if (scopeWaitNotSent) return scopeWaitNotSent;
           await this.request(config, 'pa.action.status', { request_key: operationId, conversation_id: shadowId, check_scope: true });
         }
         if (hasLocalMedia) {
@@ -815,6 +897,8 @@ export class PersonalAssistant {
             }, paths, filePaths, call.args.attachments);
           } else {
             if (!shadowId) throw new Error('External source has not yet synchronized');
+            const extStatusWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+            if (extStatusWaitNotSent) return extStatusWaitNotSent;
             await this.request(config, 'pa.action.status', {
               request_key: operationId,
               conversation_id: shadowId,
@@ -840,6 +924,12 @@ export class PersonalAssistant {
           const restricted = this.scopeRestrictedResult(target);
           inbox.settlePublication(operationId, 'rejected', restricted);
           return restricted;
+        }
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          if (signal.aborted) signal.throwIfAborted();
+          const result = { status: 'not_sent' as const, target, reason: error.message };
+          inbox.settlePublication(operationId, 'rejected', result);
+          return result;
         }
         inbox.settlePublication(operationId, 'rejected');
         throw error;
@@ -907,6 +997,8 @@ export class PersonalAssistant {
     let attachments = call.args.attachments ?? [];
     if (hasLocalMedia) {
       if (conversation !== config.personal!.conversationId) {
+        const mediaStatusWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+        if (mediaStatusWaitNotSent) return mediaStatusWaitNotSent;
         try {
           await this.request(config, 'pa.action.status', {request_key:operationId,conversation_id:conversation,prepare_screenshot:!!paths?.length,prepare_attachment:true});
         } catch (error) {
@@ -914,6 +1006,12 @@ export class PersonalAssistant {
             const restricted = this.scopeRestrictedResult(target);
             inbox.settlePublication(operationId, 'rejected', restricted);
             return restricted;
+          }
+          if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+            if (signal.aborted) signal.throwIfAborted();
+            const result = { status: 'not_sent' as const, target, reason: error.message };
+            inbox.settlePublication(operationId, 'rejected', result);
+            return result;
           }
           throw error;
         }
@@ -932,6 +1030,9 @@ export class PersonalAssistant {
     }
     if (conversation === config.personal!.conversationId) {
       if(representation==='owner')throw new Error('Owner representation cannot target the owner PA conversation');
+      // Private owner replies use the ordinary publication path, including IntelligentUI.
+      const ownerWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+      if (ownerWaitNotSent) return ownerWaitNotSent;
       // The user can click while the PA is still drafting the first acknowledgement.
       const card=this.pendingCard.get(call.sessionId);
       if(card&&!incident){
@@ -947,7 +1048,6 @@ export class PersonalAssistant {
           }
         }
       }
-      // Private owner replies use the ordinary publication path, including IntelligentUI.
       inbox.settlePublication(operationId,'sending');
       try {
         const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${conversation}`,text,
@@ -970,7 +1070,8 @@ export class PersonalAssistant {
         if(incident)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:response.payload.message_id});
         return result;
       } catch(error) {
-        if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          if (signal.aborted) signal.throwIfAborted();
           const result = {status:'not_sent',target,reason:error.message};
           inbox.settlePublication(operationId,'rejected',result);
           return result;
@@ -980,10 +1081,12 @@ export class PersonalAssistant {
           throw new Error(error.detail ? JSON.stringify(error.detail) : error.code ?? error.message);
         }
         if(inbox.publication(operationId)?.state!=='confirmed')inbox.settlePublication(operationId,'unknown');
-        if (hasLocalMedia) return unknownScreenshotReceipt(target, operationId);
+        if (!signal.aborted && hasLocalMedia) return unknownScreenshotReceipt(target, operationId);
         throw error;
       }
     }
+    const prepareWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+    if (prepareWaitNotSent) return prepareWaitNotSent;
     let proposal: Data;
     try {
       proposal = await this.request(config,'pa.action.prepare',{request_key:operationId,representation,conversation_id:conversation,
@@ -993,6 +1096,12 @@ export class PersonalAssistant {
         const restricted = this.scopeRestrictedResult(target);
         inbox.settlePublication(operationId, 'rejected', restricted);
         return restricted;
+      }
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
+        const result = {status:'not_sent',target,reason:error.message};
+        inbox.settlePublication(operationId,'rejected',result);
+        return result;
       }
       throw error;
     }
@@ -1010,10 +1119,23 @@ export class PersonalAssistant {
     const verdict: Verdict = selfGoverned
       ? { decision: 'allow', reason: 'external_cli_self_governed' }
       : await this.review(config,'action',proposal.evidence,call.sessionId,call.callId);
-    const receipt = await this.request(config,'pa.action.review-result',{proposal_ref:proposal.proposal_ref,
-      payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict,
-      ...(selfGoverned ? { review_mode: 'external_cli_self_governed' } : {}),
-    });
+    const reviewWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+    if (reviewWaitNotSent) return reviewWaitNotSent;
+    let receipt: Data;
+    try {
+      receipt = await this.request(config,'pa.action.review-result',{proposal_ref:proposal.proposal_ref,
+        payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict,
+        ...(selfGoverned ? { review_mode: 'external_cli_self_governed' } : {}),
+      });
+    } catch (error) {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
+        const result = { status: 'not_sent' as const, target, reason: error.message };
+        inbox.settlePublication(operationId, 'rejected', result);
+        return result;
+      }
+      throw error;
+    }
     if (verdict.decision !== 'allow' || !receipt.verdict_ref) {
       const result = {status:verdict.decision === 'allow'?'unavailable':verdict.decision,target,reason:verdict.reason,
         message:'Nothing was sent. Continue safe work; use a different, reduced disclosure if possible. Ask the owner only for a necessary new decision, and state your recommendation or question directly without claiming a send attempt failed or that the channel is locked.'};
@@ -1021,6 +1143,8 @@ export class PersonalAssistant {
       if (result.status !== 'unavailable') inbox.settlePublication(operationId,'held',result);
       return result;
     }
+    const commitWaitNotSent = await this.waitForRelayOrNotSent(operationId, target, signal);
+    if (commitWaitNotSent) return commitWaitNotSent;
     inbox.settlePublication(operationId,'sending');
     try {
       const committed = await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref});
@@ -1040,15 +1164,21 @@ export class PersonalAssistant {
         inbox.settlePublication(operationId, 'rejected', restricted);
         return restricted;
       }
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
+        const result = {status:'not_sent',target,reason:error.message};
+        inbox.settlePublication(operationId,'rejected',result);
+        return result;
+      }
       const rejected=interactive && (error as {detail?:{code?:string}}).detail?.code==='invalid_interactive_source';
-      if (hasLocalMedia && !rejected && error instanceof Error
+      if (!signal.aborted && hasLocalMedia && !rejected && error instanceof Error
         && (error instanceof RelayDeliveryError ? error.delivery !== 'unknown' : 'detail' in error)) {
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(operationId,'rejected',result);
         return result;
       }
       inbox.settlePublication(operationId,rejected?'rejected':'unknown');
-      if (hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
+      if (!signal.aborted && hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
       throw error;
     }
   }

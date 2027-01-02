@@ -63,7 +63,16 @@ class SyncError extends Error {
 const forbiddenMaxRetries = 3;
 const forbiddenRetryBaseMs = 500;
 const forbiddenRetryMaxMs = 2_000;
+const outageLogThrottleMs = 60_000;
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+function hasJsonContentType(response: Response): boolean {
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  return contentType.includes('application/json') || contentType.includes('+json');
+}
+function hasExplicitNonJsonContentType(response: Response): boolean {
+  const contentType = (response.headers.get('content-type') ?? '').trim().toLowerCase();
+  return Boolean(contentType) && !contentType.includes('application/json') && !contentType.includes('+json');
+}
 
 /** Own the recoverable Work stream without using or reconnecting the chat socket. */
 export class WorkSync {
@@ -85,6 +94,8 @@ export class WorkSync {
   private backoff = 1_000;
   private redactionGeneration = 0;
   private forbiddenRetry?: { key: string; count: number; eventIds: Set<string> };
+  private lastLoggedOutage?: { key: string; at: number; suppressed: number };
+  private wakeDelay?: () => void;
 
   constructor(private readonly options: Options) {
     this.base = new URL(options.url);
@@ -97,6 +108,7 @@ export class WorkSync {
   start(): void {
     if (this.started) return;
     this.failedSince = undefined;
+    this.lastLoggedOutage = undefined;
     this.started = true; this.paused = false; this.lifetime = new AbortController(); this.signal();
   }
 
@@ -110,10 +122,20 @@ export class WorkSync {
     });
   }
 
+  /** Wake any pending outage backoff sleep after the relay transitions back to ready. */
+  reconnect(): void {
+    this.backoff = 1_000;
+    this.lastLoggedOutage = undefined;
+    this.dirty = true;
+    this.wakeDelay?.();
+    this.signal();
+  }
+
   /** Re-read the cursor after a deletion replaced local bodies with acknowledged markers. */
   redacted(): void {
     this.redactionGeneration++;
     this.failedSince = undefined;
+    this.lastLoggedOutage = undefined;
     this.paused = false;
     this.forbiddenRetry = undefined;
     this.backoff = 1_000;
@@ -125,20 +147,63 @@ export class WorkSync {
     this.started = false; this.dirty = false; this.forbiddenRetry = undefined; this.lifetime.abort(); await this.task;
   }
 
+  private reportRunError(error: unknown): void {
+    const isThrottledRetry =
+      !(error instanceof SyncError && error.pause) &&
+      !(error instanceof Error && error.message.startsWith('WARN work_sync_forbidden_'));
+    if (!isThrottledRetry) {
+      this.lastLoggedOutage = undefined;
+      this.options.onError(error);
+      return;
+    }
+    const key =
+      error instanceof SyncError
+        ? `${error.code}:${error.status ?? ''}`
+        : error instanceof Error
+          ? `${error.name}:${error.message}`
+          : String(error);
+    const now = performance.now();
+    if (this.lastLoggedOutage?.key === key && now - this.lastLoggedOutage.at < outageLogThrottleMs) {
+      this.lastLoggedOutage.suppressed++;
+      return;
+    }
+    const prevSuppressed = this.lastLoggedOutage?.key === key ? this.lastLoggedOutage.suppressed : 0;
+    this.lastLoggedOutage = { key, at: now, suppressed: 0 };
+    if (prevSuppressed > 0 && error instanceof Error) {
+      const annotated = error instanceof SyncError
+        ? new SyncError(
+          error.code,
+          error.action,
+          error.retryAfterMs,
+          error.status,
+          `${error.message} (${prevSuppressed} similar errors suppressed)`,
+          error.preserveBackoff,
+        )
+        : new Error(`${error.message} (${prevSuppressed} similar errors suppressed)`, { cause: error });
+      this.options.onError(annotated);
+      return;
+    }
+    this.options.onError(error);
+  }
+
   private async run(): Promise<void> {
     while (this.started && (this.options.available?.() ?? true)) {
       this.dirty = false;
       const generation = this.redactionGeneration;
       try {
         await this.synchronize();
-        if (generation === this.redactionGeneration && (this.options.available?.() ?? true)) this.failedSince = undefined;
+        if (generation === this.redactionGeneration && (this.options.available?.() ?? true)) {
+          this.failedSince = undefined;
+          this.lastLoggedOutage = undefined;
+        }
         if (!this.dirty) return;
       } catch (error) {
         if (!this.started) return;
         if (generation !== this.redactionGeneration) continue;
         this.failedSince ??= performance.now();
-        this.options.onError(error);
+        this.reportRunError(error);
         if (error instanceof SyncError && error.pause) { this.paused = true; return; }
+        if (!(this.options.available?.() ?? true)) { this.dirty = true; return; }
         const preserveBackoff = error instanceof SyncError && error.preserveBackoff;
         const wait = preserveBackoff
           ? error.retryAfterMs
@@ -152,8 +217,15 @@ export class WorkSync {
 
   private delay(ms: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      const aborted = () => { clearTimeout(timer); reject(this.lifetime.signal.reason); };
-      const timer = setTimeout(() => { this.lifetime.signal.removeEventListener('abort', aborted); resolve(); }, ms);
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.lifetime.signal.removeEventListener('abort', aborted);
+        if (this.wakeDelay === wake) this.wakeDelay = undefined;
+      };
+      const aborted = () => { cleanup(); reject(this.lifetime.signal.reason); };
+      const wake = () => { cleanup(); resolve(); };
+      const timer = setTimeout(wake, ms);
+      this.wakeDelay = wake;
       this.lifetime.signal.addEventListener('abort', aborted, { once: true });
       if (this.lifetime.signal.aborted) aborted();
     });
@@ -176,17 +248,48 @@ export class WorkSync {
       if (scoped.length <= 8192) headers['x-work-ready-agents'] = scoped;
     }
     new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+    const requestSignal = AbortSignal.any([
+      this.lifetime.signal,
+      AbortSignal.timeout(limits.requestTimeoutMs),
+      ...(generation ? [generation] : []),
+    ]);
     const response = await fetchImHttp(new URL(path, this.base), {
       ...init, headers, ...(generation ? {redirect:'error'} : {}),
-      signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs), ...(generation ? [generation] : [])]),
+      signal: requestSignal,
     });
-    const result: unknown = await response.json();
     generation?.throwIfAborted();
     if (!response.ok) {
       const retryAfter = Number(response.headers.get('retry-after')) * 1000;
+      const retryAfterMs = Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0;
+      let result: unknown;
+      if (!hasExplicitNonJsonContentType(response)) {
+        result = await response.json().catch(() => undefined);
+      } else {
+        await response.body?.cancel().catch(() => {});
+      }
+      generation?.throwIfAborted();
       const detail = workObject(result) && typeof result.detail === 'string' ? result.detail : `work_sync_http_${response.status}`;
-      throw new SyncError(detail, classifyWorkSyncError(response.status, detail), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0, response.status);
+      throw new SyncError(detail, classifyWorkSyncError(response.status, detail), retryAfterMs, response.status);
     }
+    if (hasExplicitNonJsonContentType(response)) {
+      await response.body?.cancel().catch(() => {});
+      generation?.throwIfAborted();
+      const code = `work_sync_http_${response.status}`;
+      throw new SyncError(code, 'retry', 0, response.status, `${code}_non_json`);
+    }
+    let result: unknown;
+    try {
+      result = await response.json();
+    } catch (error) {
+      generation?.throwIfAborted();
+      requestSignal.throwIfAborted();
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
+      if (!this.started) throw new SyncError('work_sync_stopped');
+      const code = `work_sync_http_${response.status}`;
+      const reason = hasJsonContentType(response) ? 'invalid_json' : 'non_json';
+      throw new SyncError(code, 'retry', 0, response.status, `${code}_${reason}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    generation?.throwIfAborted();
     if (!this.started) throw new SyncError('work_sync_stopped');
     const cursor = workSyncCursor.safeParse(result);
     if (!cursor.success) throw new SyncError('work_sync_invalid_cursor', 'pause');

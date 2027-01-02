@@ -360,3 +360,51 @@ test('preserves RPC reply request_id under heavy positive clock skew and emits c
   expect(replyIds).toEqual(expect.arrayContaining(['skew-setup-1', 'skew-setup-legacy']));
   expect(s.frames.find(frame => frame.type === 'node.capabilities')?.payload.request_id).toBe('skew-inspect-legacy');
 });
+
+test('waitUntilReady waits through transient reconnects and rejects immediately on terminal states, abort, or timeout', async () => {
+  let rejectNext = false;
+  const s = await server((socket, frame) => {
+    if (frame.type === 'node.register') {
+      if (rejectNext) {
+        socket.close(1008, 'authority_revoked');
+        return;
+      }
+      setTimeout(() => ack(socket, frame, { gateway_access_token: 'gw', node_epoch: 1 }), 40);
+      return;
+    }
+    ack(socket, frame, { request_id: frame.payload.request_id });
+  });
+  const relay = connection(s.url, { ackTimeoutMs: 2000, reconnectInitialMs: 30, reconnectMaxMs: 50 });
+
+  // Stopped (terminal) rejects immediately without waiting.
+  await expect(relay.waitUntilReady(500)).rejects.toMatchObject({ name: 'RelayDeliveryError', delivery: 'not-sent' });
+
+  // Transient connecting/registering resolves once ready.
+  const started = relay.start();
+  await expect(relay.waitUntilReady(1000)).resolves.toBeUndefined();
+  await started;
+  // Already ready resolves immediately.
+  await expect(relay.waitUntilReady(10)).resolves.toBeUndefined();
+
+  // Brief disconnect -> reconnecting -> ready succeeds within grace window.
+  s.connections[0]!.close(1012, 'restart');
+  await expect.poll(() => relay.ready, { timeout: 1000 }).toBe(false);
+  await expect(relay.waitUntilReady(1500)).resolves.toBeUndefined();
+  expect(relay.ready).toBe(true);
+
+  // Abort while waiting rejects deterministically with not-sent.
+  s.connections.at(-1)!.close(1012, 'restart');
+  await expect.poll(() => relay.ready, { timeout: 1000 }).toBe(false);
+  const controller = new AbortController();
+  const waitAbort = relay.waitUntilReady(1500, controller.signal);
+  controller.abort();
+  await expect(waitAbort).rejects.toMatchObject({ name: 'RelayDeliveryError', delivery: 'not-sent' });
+  await expect(relay.waitUntilReady(1500)).resolves.toBeUndefined();
+
+  // Transition to terminal revoked rejects waiting callers immediately.
+  rejectNext = true;
+  s.connections.at(-1)!.close(1012, 'revoke-next');
+  await expect.poll(() => relay.ready, { timeout: 1000 }).toBe(false);
+  await expect(relay.waitUntilReady(2000)).rejects.toMatchObject({ name: 'RelayDeliveryError', delivery: 'not-sent' });
+  expect(relay.state).toBe('revoked');
+});

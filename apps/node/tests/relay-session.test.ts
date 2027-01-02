@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ChannelKey, RegistrationAck, WebRelayOptions } from '@nano/channels';
+import { RelayDeliveryError, type ChannelKey, type RegistrationAck, type WebRelayOptions } from '@nano/channels';
 import { createRelaySession } from '../src/relay-session.js';
 import { createRelayInbound } from '../src/relay-inbound.js';
 
@@ -203,7 +203,7 @@ it.each(['reconnecting', 'revoked', 'stop'] as const)('cancels registration wait
   expect(upload).not.toHaveBeenCalled();
 });
 
-it.each([false, true])('keeps HTTP distinct from progress and revocation (LAN=%s)', async (lan) => {
+it.each([false, true])('pauses WorkSync on WS disconnect, resumes on ready, and keeps revocation distinct (LAN=%s)', async (lan) => {
   const f = fixture(lan);
   await f.state('ready');
   await f.state('reconnecting');
@@ -218,8 +218,11 @@ it.each([false, true])('keeps HTTP distinct from progress and revocation (LAN=%s
     });
     expect(transport.request).not.toHaveBeenCalled();
     f.session.workSync.start();
-    expect(f.journalRead).toHaveBeenCalledTimes(lan ? 0 : 1);
+    expect(f.journalRead).toHaveBeenCalledTimes(0);
     expect(f.revoke).not.toHaveBeenCalled();
+    // Resuming WS to ready re-enables WorkSync immediately.
+    await f.state('ready');
+    expect(f.journalRead).toHaveBeenCalledTimes(1);
     await f.session.workSync.stop();
     await f.state('revoked');
     f.journalRead.mockClear();
@@ -346,4 +349,36 @@ it('dispatches node-level control RPCs immediately without blocking on pending o
     ['node.setup.request', { request_id: 'setup-2', action: 'status' }],
     ['agent.config.get', { request_id: 'cfg-1', agent_id: 'a1' }],
   ]);
+});
+
+it('stops recoverOrdinaryCredentialWakeups cleanly when relay disconnects mid-loop without spamming reportError', async () => {
+  let ready = true;
+  const requested: string[] = [];
+  const reportError = vi.fn();
+  const relay = {
+    get ready() {
+      return ready;
+    },
+    request: vi.fn(async (_type: string, payload: Record<string, unknown>) => {
+      requested.push(String(payload.agent_id));
+      ready = false;
+      throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+    }),
+  };
+  const inbound = createRelayInbound({
+    connection: { relay, lifecycleSync: Promise.resolve() },
+    config: { node: { node_id: 'n' } },
+    agents: [
+      { agentId: 'a1', mode: 'global' },
+      { agentId: 'a2', mode: 'global' },
+    ],
+    store: { lifecycle: { allowed: () => true } },
+    runtime: { availableFor: () => true },
+    paRuntime: {},
+    reportError,
+  } as unknown as Parameters<typeof createRelayInbound>[0]);
+
+  await inbound.recoverOrdinaryCredentialWakeups();
+  expect(requested).toEqual(['a1']);
+  expect(reportError).not.toHaveBeenCalled();
 });

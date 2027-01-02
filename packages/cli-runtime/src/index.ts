@@ -1,6 +1,7 @@
 export * from './agent-home.js';
 export * from './drivers/process-tree.js';
 export * from './drivers/cli-environment.js';
+export * from './drivers/private-host.js';
 export * from './drivers/worker-executable.js';
 export * from './drivers/windows-cmd-shim.js';
 export * from './drivers/windows-job-runner.js';

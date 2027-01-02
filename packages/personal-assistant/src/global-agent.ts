@@ -23,7 +23,11 @@ import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & {
+    readonly ready?: boolean;
+    waitUntilReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+    request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>;
+  };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -152,7 +156,11 @@ export class GlobalAgent {
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
     const relay=options.relay,runtime=options.runtime;
-    options={...options,relay:{get ready(){return 'ready' in relay ? relay.ready as boolean : true;},request:(type,payload,reqOptions)=>reqOptions?relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload),reqOptions):relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload))},
+    options={...options,relay:{
+      get ready(){return 'ready' in relay ? relay.ready as boolean : true;},
+      ...(relay.waitUntilReady ? { waitUntilReady: (timeoutMs?: number, signal?: AbortSignal) => relay.waitUntilReady!(timeoutMs, signal) } : {}),
+      request:(type,payload,reqOptions)=>reqOptions?relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload),reqOptions):relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload)),
+    },
       runtime:{onNotification:runtime.onNotification.bind(runtime),request:(method,params)=>runtime.request(method,options.store.executionPayload(params))}};
     this.options=options;
     options.inbox.attachToolReferences(options.store.toolReferences);
@@ -1238,7 +1246,12 @@ export class GlobalAgent {
       const failure=results.find(result=>result.status==='rejected');
       if(failure)throw failure.reason;
       clearTimeout(this.agentRetry.get(agentId));this.agentRetry.delete(agentId);this.agentBackoff.delete(agentId);
-    }).catch(error=>{this.scheduleAgentRecovery(agentId);this.options.onError(error);})
+    }).catch(error=>{
+      this.scheduleAgentRecovery(agentId);
+      if (!(error instanceof RelayDeliveryError && error.delivery === 'not-sent' && !this.options.relay.ready)) {
+        this.options.onError(error);
+      }
+    })
       .finally(()=>this.agentRecoveries.delete(agentId));
     this.agentRecoveries.set(agentId,task);return task;
   }
@@ -2118,30 +2131,63 @@ export class GlobalAgent {
     if (!target || !text.trim() && !interactive && !taskCards?.length) throw new Error('Sending requires a target and text, interactive content, or task_cards');
     const savedCall = () => callPosition(store.toolCall(call.sessionId,call.callId));
     const confirm = (payload:Record<string,unknown>, position: PublicationPosition | undefined) => this.confirmPublication(binding,call,target,text,payload,position);
+    const conversation = targetBase === 'current' && !global ? binding.conversationId : targetBase.startsWith('conversation:') ? targetBase.slice(13) : (targetBase.startsWith('c_') || targetBase.startsWith('external:')) ? targetBase : undefined;
+    const knownExternalTarget = targetBase.startsWith('external:')
+      || (!!conversation && (conversation.startsWith('external:') || store.canonicalConversation(binding.agentId, conversation).startsWith('external:')));
     const previous = inbox.publication(call.operationId);
     if (previous) {
       if (previous.target !== target || previous.body !== publicationBody()) throw new Error('Publication identity conflict');
       if(previous.state==='cancelled_by_disable')throw new Error('stale_lifecycle');
       if (previous.result) return JSON.parse(previous.result) as unknown;
       if(previous.state==='unknown' || previous.state==='sending') {
+        if (!knownExternalTarget) {
+          await this.options.relay.waitUntilReady?.(3_000, signal).catch(() => {});
+          signal.throwIfAborted();
+        }
         const status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:call.operationId});
         if(status.payload.found===true) {
           return finalizeSendResult(confirm(status.payload,previous.source ? JSON.parse(previous.source) as PublicationPosition : savedCall()));
         }
       }
     }
-    const conversation = targetBase === 'current' && !global ? binding.conversationId : targetBase.startsWith('conversation:') ? targetBase.slice(13) : (targetBase.startsWith('c_') || targetBase.startsWith('external:')) ? targetBase : undefined;
     if (!global) {
       const read = await runtime.request('session.observe', { sessionId: binding.sessionId, afterSeq: store.cursor(binding.sessionId) });
       if (!read.durable) throw new Error('No durable source evidence');
       store.recordEvents(binding.sessionId, read.events);
     }
     let reviewConversation = conversation;
-    if (!reviewConversation && (global || targetBase.startsWith('user:') || targetBase.startsWith('agent:'))) {
-      const resolved = await this.query(binding, { action: 'resolve_target', target: targetBase });
-      if (typeof resolved.target === 'string') reviewConversation = resolved.target;
+    let info: Record<string, unknown> | undefined;
+    if (!knownExternalTarget) {
+      try {
+        await this.options.relay.waitUntilReady?.(3_000, signal);
+      } catch (error) {
+        if (signal.aborted) signal.throwIfAborted();
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          const result = { status: 'not_sent', target, reason: error.message };
+          inbox.preparePublication(call.operationId, target, publicationBody(), binding.agentId);
+          inbox.settlePublication(call.operationId, 'rejected', result);
+          return result;
+        }
+        throw error;
+      }
+      signal.throwIfAborted();
     }
-    const info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
+    try {
+      if (!reviewConversation && (global || targetBase.startsWith('user:') || targetBase.startsWith('agent:'))) {
+        const resolved = await this.query(binding, { action: 'resolve_target', target: targetBase });
+        if (typeof resolved.target === 'string') reviewConversation = resolved.target;
+      }
+      info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
+    } catch (error) {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
+        const result = { status: 'not_sent', target, reason: error.message };
+        inbox.preparePublication(call.operationId, target, publicationBody(), binding.agentId);
+        inbox.settlePublication(call.operationId, 'rejected', result);
+        return result;
+      }
+      throw error;
+    }
     const isExternalChannel = info?.channel === 'feishu' || info?.channel === 'wechat' || info?.channel === 'external' || targetBase.startsWith('external:');
     const eligibleExternalTarget =
       (info?.channel === 'feishu' && (info?.type === 'direct' || info?.type === 'group')) ||
@@ -2230,6 +2276,20 @@ export class GlobalAgent {
       && inbox.latestHumanTriggerIsInternalIm(binding.agentId, resolvedShadowId, resolvedExternalId);
     const internalShadowOnly = singleThreadImTrigger || globalImShadowTrigger;
 
+    if (!isExternalChannel) {
+      try {
+        await this.options.relay.waitUntilReady?.(3_000, signal);
+      } catch (error) {
+        if (signal.aborted) signal.throwIfAborted();
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          const result = {status:'not_sent',target,reason:error.message};
+          inbox.settlePublication(call.operationId, 'rejected', result);
+          return result;
+        }
+        throw error;
+      }
+      signal.throwIfAborted();
+    }
     inbox.settlePublication(call.operationId, 'sending');
     try {
       const response = await this.publishMessage({ node_id: this.options.nodeId, text: outboundText, ...(attachments ? {attachments} : {}),
@@ -2242,6 +2302,7 @@ export class GlobalAgent {
       return finalizeSendResult(confirm(response.payload,source));
     } catch (error) {
       if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (signal.aborted) signal.throwIfAborted();
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(call.operationId, 'rejected', result);
         return result;
@@ -2349,7 +2410,14 @@ export class GlobalAgent {
   }
   private async recoverPublications(binding: SessionBinding): Promise<void> {
     for(const publication of this.options.inbox.pendingPublications(binding.sessionId)) {
-      const status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:publication.id});
+      if (!this.options.relay.ready) break;
+      let status: ProtocolFrame;
+      try {
+        status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:publication.id});
+      } catch (error) {
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent' && !this.options.relay.ready) break;
+        throw error;
+      }
       if(status.payload.found!==true)continue;
       const callId = publication.id.slice(binding.sessionId.length + 1);
       if (publication.source) {

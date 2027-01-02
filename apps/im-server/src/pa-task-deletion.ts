@@ -15,7 +15,7 @@ export function planTaskDeletion(pa:PersonalAgents,b:Row,owner:User,args:Row,sou
     Object.keys(args).some(k=>!['graph_id','node_id','base_revision','proposal_ref'].includes(k)))fail(422,'invalid_task_deletion');
   const graph=one(pa.db,'SELECT conversation_id,document_json,revision FROM task_graphs WHERE graph_id=?',graph_id);
   if(!graph||!pa.sourceAllowed(b,graph.conversation_id,'write'))fail(403,'task_not_available');
-  if(graph.revision!==base_revision)fail(409,'task_revision_changed');
+  if(graph.revision!==base_revision)fail(409,{code:'task_revision_changed',message:`task_revision_changed (passed base_revision=${base_revision}, current_revision=${graph.revision})`,current_revision:graph.revision});
   const cid=graph.conversation_id;
   const doc=JSON.parse(graph.document_json);
   const nodes:Row[]=doc.nodes;

@@ -973,3 +973,182 @@ it.each(['relay-first','sync-first'])('keeps only the minimal access-loss contro
     expect(inbox.prepareSystemContext('a','main')).toEqual([]);
   } finally {await product.stop();inbox.close();store.close();}
 });
+
+it('stops recoverPublications cleanly when relay disconnects and waits via waitUntilReady on send_message', async () => {
+  const { RelayDeliveryError } = await import('@nano/channels');
+  const { store, inbox, binding } = agentSessionStores();
+  inbox.preparePublication('main:p1', 'c', 'hello 1', 'a');
+  inbox.settlePublication('main:p1', 'unknown');
+  inbox.preparePublication('main:p2', 'c', 'hello 2', 'a');
+  inbox.settlePublication('main:p2', 'unknown');
+
+  let ready = true;
+  const statusCalls: string[] = [];
+  const errors: unknown[] = [];
+  const product = createGlobalAgent({
+    agents: [testAgent('global')],
+    store,
+    inbox,
+    runtime: { request: async () => ({ events: [], durable: true, status: 'idle' }) },
+    relay: {
+      get ready() { return ready; },
+      waitUntilReady: async () => { ready = true; },
+      request: async (type, payload) => {
+        if (!ready) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+        if (type === 'agent.message.status') {
+          statusCalls.push(String(payload.operation_id));
+          ready = false;
+          throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+        }
+        if (type === 'agent.message') {
+          return { type: 'ack', payload: { message_id: 'm-recovered', conversation_id: 'c' } };
+        }
+        return { type: `${type}.result`, payload: { ok: true, result: { target: 'c', type: 'direct', channel: 'web' } } };
+      },
+    },
+    onError: (err) => errors.push(err),
+  });
+  try {
+    await product.recoverForAgent('a');
+    expect(statusCalls).toEqual(['main:p1']);
+    expect(errors).toEqual([]);
+
+    // Now relay starts disconnected; send_message awaits waitUntilReady and delivers cleanly.
+    ready = false;
+    const sent = await product.call({
+      method: 'send_message',
+      args: { target: 'conversation:c', text: 'after brief reconnect' },
+      operationId: 'main:waited',
+      callId: 'waited',
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      agentId: 'a',
+      ownerId: 'owner',
+    });
+    expect(sent).toMatchObject({ status: 'sent', message_id: store.toolReferences.messageRef('a', 'm-recovered') });
+    expect(inbox.publication('main:waited')?.state).toBe('confirmed');
+  } finally {
+    await product.stop();
+    inbox.close();
+    store.close();
+  }
+});
+
+it('skips waitUntilReady for external channels and preserves cancelled_by_disable on abort during waitUntilReady', async () => {
+  const { RelayDeliveryError } = await import('@nano/channels');
+  const { store, inbox, binding } = agentSessionStores();
+  const waitCalls: number[] = [];
+  let publishExternalCalled = false;
+  let relayReady = false;
+  let onWaitStarted: (() => void) | undefined;
+  let blockOnCallNumber = 1;
+  let waitCountForCurrentOp = 0;
+  let notifyRuntime: ((method: string, params: unknown) => void) | undefined;
+  const product = createGlobalAgent({
+    agents: [testAgent('global')],
+    store,
+    inbox,
+    runtime: {
+      onNotification: (listener: (method: string, params: unknown) => void) => {
+        notifyRuntime = listener;
+        return () => {};
+      },
+      request: async () => ({ events: [], durable: true, status: 'idle' }),
+    },
+    uploadScreenshot: async () => ({ url: '/im/v1/conversations/c/images/one', content_type: 'image/png', file_name: 'a.png' }),
+    relay: {
+      get ready() { return relayReady; },
+      waitUntilReady: async (_timeoutMs?: number, signal?: AbortSignal) => {
+        waitCalls.push(1);
+        waitCountForCurrentOp++;
+        if (onWaitStarted && waitCountForCurrentOp >= blockOnCallNumber) {
+          return await new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new RelayDeliveryError('Relay wait aborted before sending', 'not-sent')), { once: true });
+            onWaitStarted!();
+          });
+        }
+        if (relayReady) return;
+        throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+      },
+      request: async (type, payload) => {
+        if (type === 'agent.message' && String(payload.to).includes('external:feishu:')) {
+          publishExternalCalled = true;
+          return { type: 'ack', payload: { message_id: 'ext-msg-1', conversation_id: 'external:feishu:oc_offline_1' } };
+        }
+        if (type === 'conversation.query' && String(payload.target ?? '').startsWith('external:feishu:')) {
+          return { type: `${type}.result`, payload: { ok: true, result: { target: 'external:feishu:oc_offline_1', type: 'direct', channel: 'feishu' } } };
+        }
+        if (!relayReady) throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+        return { type: `${type}.result`, payload: { ok: true, result: { target: 'c', type: 'direct', channel: 'web' } } };
+      },
+    },
+    onError: () => {},
+  });
+  try {
+    // 1. External channel delivery succeeds while IM relay is disconnected and waitUntilReady would reject.
+    const extSent = await product.call({
+      method: 'send_message',
+      args: { target: 'external:feishu:oc_offline_1', text: 'Direct Feishu message while IM offline' },
+      operationId: 'main:ext-offline',
+      callId: 'ext-offline',
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      agentId: 'a',
+      ownerId: 'owner',
+    });
+    expect(extSent).toMatchObject({ status: 'sent' });
+    expect(publishExternalCalled).toBe(true);
+    expect(waitCalls).toHaveLength(0);
+
+    // 2. Abort + disableAgent during post-prepare waitUntilReady (both plain-text and local_images) rethrows and preserves cancelled_by_disable.
+    relayReady = true;
+    blockOnCallNumber = 2;
+    for (const [opId, extraArgs] of [
+      ['main:abort-text', {}],
+      ['main:abort-media', { local_images: ['/tmp/shot.png'] }],
+    ] as const) {
+      waitCountForCurrentOp = 0;
+      const waitEntered = new Promise<void>(resolve => { onWaitStarted = resolve; });
+      const pending = product.call({
+        method: 'send_message',
+        args: { target: 'conversation:c', text: 'Pending while disabled', ...extraArgs },
+        operationId: opId,
+        callId: opId.split(':')[1]!,
+        sessionId: binding.sessionId,
+        rootSessionId: binding.sessionId,
+        agentId: 'a',
+        ownerId: 'owner',
+      });
+      await waitEntered;
+      inbox.cancelAgent('a', [binding.sessionId]);
+      notifyRuntime?.('product.cancel', { operationId: opId });
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(inbox.publication(opId)?.state).toBe('cancelled_by_disable');
+    }
+
+    // 3. Abort during pre-query waitUntilReady when relay is disconnected also rethrows AbortError without creating an unknown publication.
+    relayReady = false;
+    blockOnCallNumber = 1;
+    waitCountForCurrentOp = 0;
+    const preQueryWaitEntered = new Promise<void>(resolve => { onWaitStarted = resolve; });
+    const preQueryPending = product.call({
+      method: 'send_message',
+      args: { target: 'conversation:c', text: 'Aborted before query' },
+      operationId: 'main:abort-pre-query',
+      callId: 'abort-pre-query',
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      agentId: 'a',
+      ownerId: 'owner',
+    });
+    await preQueryWaitEntered;
+    inbox.cancelAgent('a', [binding.sessionId]);
+    notifyRuntime?.('product.cancel', { operationId: 'main:abort-pre-query' });
+    await expect(preQueryPending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(inbox.publication('main:abort-pre-query')).toBeUndefined();
+  } finally {
+    await product.stop();
+    inbox.close();
+    store.close();
+  }
+});

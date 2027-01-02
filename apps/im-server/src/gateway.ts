@@ -1,4 +1,5 @@
 import type { ToNodeRequest } from '@nano/product-contracts/im-chat-http';
+import { rpcReplyTypes } from '@nano/product-contracts/node-rpc';
 import {
   chatRelayHttp,
   decodeRelayInput,
@@ -614,6 +615,13 @@ export class Gateway {
     if (type === 'node.system_message') return ack(publishSystemMessage(this, c, p));
 
     if (type === 'agent.config.boundary') return ack(recordConfigBoundary(this, c, p));
+    if (rpcReplyTypes.has(type)) {
+      const safeRequestId = String(p.request_id ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').slice(0, 128);
+      nodeProcess.stderr.write(
+        `[im-gateway] node=${c.node_id} uncorrelated_rpc_reply type=${type} request_id=${safeRequestId}\n`,
+      );
+      fail(400, 'uncorrelated_rpc_reply');
+    }
     fail(400, 'unsupported_message_type');
   }
   requireAgent(c: Connection, id: string): Row {

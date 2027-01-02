@@ -168,6 +168,16 @@ it('binds deletion of a private task to an actual owner decision, including dire
   task:{action:'delete',arguments:args,source_message_id:f.pin.source_message_id}});
  expect(resp.state).toBe('pending_approval');
  expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(root.graph_id)).toBeTruthy();
+ // Stale base_revision on task.delete returns structured 409 task_revision_changed with current_revision.
+ await expect(
+   f.call({ ...f.pin, request_key: 'stale-del', operation: 'task.delete', args: { graph_id: root.graph_id, base_revision: 99 } }),
+ ).rejects.toMatchObject({
+   statusCode: 409,
+   detail: {
+     code: 'task_revision_changed',
+     current_revision: 1,
+   },
+ });
  await new PaOperations(f.service).decide(f.ctx.identity.user('u1')!,resp.operation_ref,{revision:1,decision:'confirm'});
  expect(f.db.prepare('SELECT 1 FROM task_graphs WHERE graph_id=?').get(root.graph_id)).toBeUndefined();
 });

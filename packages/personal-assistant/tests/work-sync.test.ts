@@ -632,3 +632,75 @@ test('quarantines a persistently 403-rejected chunked event after grace retries 
     expect.objectContaining({ seq: 1, event_id: 'event-1', reason: 'scope_not_allowed' }),
   ]);
 }, 15000);
+
+test('treats Cloudflare HTML 502/522/530 and 200 non-JSON responses as retryable SyncError and throttles repeated outage logs', async () => {
+  let attempt = 0;
+  let remote = 0;
+  const f = await fixture((call, response) => {
+    attempt++;
+    if (attempt <= 2) {
+      response.statusCode = 502;
+      response.setHeader('content-type', 'text/html; charset=UTF-8');
+      response.end('<!doctype html><html><head><title>502 Bad Gateway</title></head><body>Cloudflare</body></html>');
+      return;
+    }
+    if (attempt === 3) {
+      response.statusCode = 200;
+      response.setHeader('content-type', 'text/html; charset=UTF-8');
+      response.end('<!doctype html><html><body>Captive portal</body></html>');
+      return;
+    }
+    if (call.method === 'POST') remote = call.body.events.at(-1).seq;
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append(event(1, 'after-outage'));
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 15000 }).toBe(1);
+  // Two identical 502 HTML errors within the throttle window produce only 1 logged error, plus 1 distinct 200 non-JSON error.
+  expect(f.errors).toHaveLength(2);
+  expect(f.errors.every(err => !(err instanceof SyntaxError))).toBe(true);
+  expect(String(f.errors[0])).toContain('work_sync_http_502');
+  expect(String(f.errors[1])).toContain('work_sync_http_200');
+  expect(f.sync.diagnostic).toBeUndefined();
+}, 15000);
+
+test('reconnect() wakes an active backoff delay immediately and reports suppressed outage count after the throttle window', async () => {
+  let fail = true;
+  let remote = 0;
+  let nowMs = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+  const f = await fixture((call, response) => {
+    if (fail) {
+      response.statusCode = 502;
+      response.setHeader('content-type', 'text/html');
+      response.end('<!doctype html>502');
+      return;
+    }
+    if (call.method === 'POST') remote = call.body.events.at(-1).seq;
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  try {
+    f.inbox.append(event(1, 'wake-me'));
+    f.sync.start();
+    await expect.poll(() => f.calls.length, { timeout: 5000 }).toBe(1);
+    expect(f.errors).toHaveLength(1);
+    // Second 502 within 60s is suppressed; reconnect() wakes immediately without waiting full backoff.
+    f.sync.reconnect();
+    await expect.poll(() => f.calls.length, { timeout: 5000 }).toBe(2);
+    // Reconnect reset lastLoggedOutage so error 2 logged; now trigger 2 more 502s with 1 suppressed and then advance past 60s.
+    await expect.poll(() => f.calls.length, { timeout: 5000 }).toBe(3);
+    expect(f.errors).toHaveLength(2);
+    nowMs += 65_000;
+    await expect.poll(() => f.calls.length, { timeout: 8000 }).toBe(4);
+    expect(f.errors).toHaveLength(3);
+    expect(String(f.errors[2])).toContain('1 similar errors suppressed');
+    // Now recover and call reconnect() to wake backoff immediately.
+    fail = false;
+    const before = Date.now();
+    f.sync.reconnect();
+    await expect.poll(() => f.inbox.throughSeq, { timeout: 3000 }).toBe(1);
+    expect(Date.now() - before).toBeLessThan(1500);
+  } finally {
+    clock.mockRestore();
+  }
+}, 20000);

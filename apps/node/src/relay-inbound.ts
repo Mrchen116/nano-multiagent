@@ -16,7 +16,7 @@ import {
   type ProactiveCoordinator,
 } from '@nano/personal-assistant';
 import { type AgentConfiguration } from '@nano/product-contracts';
-import { type ProtocolFrame } from '@nano/channels';
+import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { type NodeConfigurationFile } from './configuration.js';
 import { createNodeCommands } from './node-command-handlers.js';
 import { type RelaySession } from './relay-session.js';
@@ -283,6 +283,7 @@ export function createRelayInbound(options: InboundOptions) {
         runtime.availableFor(agent.agentId),
     );
     for (const agent of targets) {
+      if (!relay.ready) break;
       if (ordinaryWakeupPullInFlight.has(agent.agentId)) continue;
       ordinaryWakeupPullInFlight.add(agent.agentId);
       try {
@@ -318,6 +319,7 @@ export function createRelayInbound(options: InboundOptions) {
           ackIds.push(item.wakeup_id);
         }
         if (ackIds.length) {
+          if (!relay.ready) break;
           const ackRes = await relay.request('credential.wakeups.ack', {
             node_id: config.node.node_id,
             agent_id: agent.agentId,
@@ -330,6 +332,9 @@ export function createRelayInbound(options: InboundOptions) {
           }
         }
       } catch (error) {
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent' && !relay.ready) {
+          break;
+        }
         reportError(error);
       } finally {
         ordinaryWakeupPullInFlight.delete(agent.agentId);
