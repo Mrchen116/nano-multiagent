@@ -69,7 +69,10 @@ async function desktopBundle(holdRuntime = false) {
   const app = await archive('app', {
     '.nano-release.json': JSON.stringify(meta),
     'workspaces.json': JSON.stringify({ 'node_modules/@nano/dsh-integration': 'packages/dsh-integration' }),
-    'packages/dsh-integration/client.js': '',
+    // Match the shipped package boundary so a missing client cannot resolve via pnpm's NODE_PATH.
+    'packages/dsh-integration/package.json': JSON.stringify({type: 'module', exports: {'./client': './lib/client.js'}}),
+    'node_modules/@nano/channels/index.js': '',
+    'packages/dsh-integration/lib/client.js': '',
     'node_modules/@nano/personal-assistant/index.js': '',
     'node_modules/@deepseek-ai/dsh/package.json': '{}',
     'node_modules/@deepseek-ai/dsh-base/package.json': '{}',
@@ -123,7 +126,7 @@ it('unpacks again after its freshly published layout fails verification', async 
   await expect(prepareDesktopUpdate(target, oldEntry, async () => {
     original = await readFile(layout, 'utf8');
     // Damage only the first published copy before the real package resolver checks it.
-    const fault = "if (process.argv[2] === 'verify') (await import('node:fs')).unlinkSync(process.argv[3] + '/packages/dsh-integration/client.js');";
+    const fault = "if (process.argv[2] === 'verify') (await import('node:fs')).unlinkSync(process.argv[3] + '/packages/dsh-integration/lib/client.js');";
     await writeFile(layout, fault + '\n' + original);
   }, undefined, {})).rejects.toThrow();
   await expect(access(versionRoot)).rejects.toMatchObject({code:'ENOENT'});
@@ -137,7 +140,7 @@ it('recovers a matching but damaged unready slot during concurrent updates', asy
   const install = () => prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
   await install();
   await rm(join(versionRoot, '.ready'));
-  const client = join(versionRoot, 'packages/dsh-integration/client.js');
+  const client = join(versionRoot, 'packages/dsh-integration/lib/client.js');
   await rm(client);
   const [first, second] = await Promise.all([install(), install()]);
   expect(first.versionRoot).toBe(second.versionRoot);
@@ -150,7 +153,7 @@ it.runIf(process.platform === 'win32')('preserves a native publisher finishing t
   const install = () => prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
   await install();
   const ready = join(versionRoot, '.ready');
-  const client = join(versionRoot, 'packages/dsh-integration/client.js');
+  const client = join(versionRoot, 'packages/dsh-integration/lib/client.js');
   const verificationFailed = join(versionRoot, 'verify-failed');
   const nativeFile = join(versionRoot, 'native-publication');
   await rm(ready);

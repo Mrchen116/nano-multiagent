@@ -151,7 +151,7 @@ fn reconcile_ready_seed_locked(paths: &DesktopPaths, seed_archives_dir: Option<&
 }
 
 /// Unpack first-install seed archives into `<desktop_home>/{cache,runtimes,versions}` so
-/// managed Node 24.22.1 works with zero global PATH tools and future updates reuse `runtime`.
+/// managed Node works with zero global PATH tools and future updates reuse `runtime`.
 pub fn ensure_seed_bundle_installed(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,

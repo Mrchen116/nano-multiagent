@@ -39,6 +39,17 @@ function fixture(cold = false, busy = false){
   const runtime=new RuntimePartitions({agents,configurationBusy:()=>busy,bindings:()=>bindings,create:partition=>{const host=new Host();host.available=!cold;hosts.set(partition.key,host);return host;},onError:error=>errors.push(error)});
   return {runtime,hosts,errors,ordinary:hosts.get('ordinary')!,pa:hosts.get('personal:pa:1')!};
 }
+it('accepts model catalog refresh hints only from the active ordinary partition', () => {
+  const {runtime, ordinary, pa} = fixture();
+  const received: string[] = [];
+  runtime.onNotification(method => received.push(method));
+  const hint = {provider:'deepseek-official'};
+  pa.emit('model.setup.catalogChanged',hint);
+  expect(received).toEqual([]);
+  ordinary.emit('model.setup.catalogChanged',hint);
+  expect(received).toEqual(['model.setup.catalogChanged']);
+});
+
 it('keeps sessions, child callbacks and configuration in their trusted host',async()=>{
   const {runtime,ordinary,pa,errors}=fixture();const received:unknown[]=[];
   runtime.onNotification((_method,value)=>received.push(value));
@@ -314,7 +325,7 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
     expect(runtime.isDormant('ordinary')).toBe(true);
     const ordinary = hosts.get('ordinary')!;
     const cliMain = hosts.get('cli-main')!;
-    ordinary.result['trajectory.prepare'] = { version: '0.2.2-rc.5' };
+    ordinary.result['trajectory.prepare'] = { version: '0.4.0-rc.2' };
     cliMain.result['trajectory.prepare'] = { version: 'unsupported' };
 
     // Historical retired DSH session routes to ordinary DSH partition and wakes it lazily from dormant.
@@ -326,7 +337,7 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
       ownerId: 'owner',
       nodeId: 'node',
       nodeEpoch: 1,
-    })).resolves.toEqual({ version: '0.2.2-rc.5' });
+    })).resolves.toEqual({ version: '0.4.0-rc.2' });
     expect(runtime.isDormant('ordinary')).toBe(false);
     expect(ordinary.calls.map(c => c.method)).toContain('trajectory.prepare');
 
@@ -396,7 +407,8 @@ it('reclaims ordinary via suspend() so it can wake cleanly for initialRole and R
   expect(terminated).toBe(false);
   expect(runtime.isDormant('ordinary')).toBe(true);
 
-  // Cancel RPCs on dormant ordinary must short-circuit without waking it.
+  // A queued refresh and cancellations must not wake a reclaimed partition.
+  expect(await runtime.request('model.setup.catalog', {provider:'deepseek-official'})).toEqual([]);
   expect(await runtime.request('model.setup.cancel', {})).toEqual({});
   expect(await runtime.request('model.setup.cancelVerify', { operationId: 'op-1' })).toEqual({});
   expect(starts).toBe(1);

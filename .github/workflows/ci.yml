@@ -169,7 +169,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @nano/product-contracts build
@@ -281,7 +281,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
 
       - name: Install frozen runtime dependencies
@@ -357,7 +357,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -682,7 +682,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -771,7 +771,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -840,7 +840,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -964,7 +964,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
           cache: pnpm
       - uses: actions/cache@v4
         with:
@@ -1078,7 +1078,7 @@ jobs:
           version: 11.7.0
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache: pnpm
       - uses: actions/cache@v4
         with:

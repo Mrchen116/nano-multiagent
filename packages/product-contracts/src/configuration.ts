@@ -8,6 +8,21 @@ import { isMainAgentRuntime, normalizeAgentWorkerPolicy, type MainAgentRuntime }
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => text(item) ? [text(item)!] : []) : [];
 
+/** Choose the same default for cold configuration and an edited effort range. */
+export function pickDefaultLevel(levels: readonly string[], declared?: string, fallback?: string): string {
+  if (declared) {
+    if (levels.includes(declared)) return declared;
+    if (declared === "none" && levels.includes("off")) return "off";
+    throw new Error(`Unsupported default reasoning effort: ${declared}`);
+  }
+  if (fallback && levels.includes(fallback)) return fallback;
+  if (levels.includes("off")) return "off";
+  if (levels.includes("none")) return "none";
+  if (levels.includes("medium")) return "medium";
+  if (levels.includes("high")) return "high";
+  return levels[0]!;
+}
+
 /** Map retired builtin skill names to their canonical replacement for denylist continuity.
  *
  * Args:

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentConfiguration } from "@nano/product-contracts";
-import { prepareProfile, RuntimeClient } from "@nano/dsh-integration/client";
+import { BUILTIN_MODEL_CATALOG } from "@nano/product-contracts/builtin-model-catalog";
+import { buildProviderPatches, prepareProfile, RuntimeClient } from "@nano/dsh-integration/client";
 import { NodeConfiguration } from "../src/configuration.js";
 import { providerProfiles } from "../src/providers.js";
 import { ModelSetup } from "../src/model-setup.js";
@@ -15,25 +16,38 @@ function registerEmptyTaskContext(client: RuntimeClient): void {
   client.rpc.handle("product.task_context.commit", () => ({confirmed:[]}));
 }
 
+async function submitAndCheckCompletion(client: RuntimeClient, sessionId: string, inputId: string, actorId: string, text: string) {
+  const ended = Promise.withResolvers<void>();
+  const unsubscribe = client.rpc.onNotification((method, value) => {
+    if (method === "session.event" && value.sessionId === sessionId && value.event.type === "turn/end") ended.resolve();
+  });
+  try {
+    await client.rpc.request("session.submit", {
+      sessionId, inputId, mode: "followup", content: [{ type: "text", text }],
+      source: { kind: "human", actorId, channel: "test", messageId: inputId },
+    });
+    await ended.promise;
+    expect(await client.rpc.request("session.lookup", { sessionId, inputId })).toMatchObject({ terminal: { kind: "completed" } });
+  } finally {
+    unsubscribe();
+  }
+}
+
 it("keeps built-in provider identity separate from the service label after cold initialization", async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-provider-catalog-"));
   let client: RuntimeClient | undefined;
   try {
-    await prepareProfile(home, [{ id: "llm-pi-ai", config: { providers: {} } }]);
-    const catalog = async (providers: Record<string, unknown>) => {
-      client = new RuntimeClient({ home, cwd: home });
-      registerEmptyTaskContext(client);
-      await client.rpc.request("initialize", { protocol: 1, agents: [], bindings: [], providers });
-      const entries = await client.rpc.request("model.setup.catalog", {}) as Array<{ provider: string; display_name: string }>;
-      await client.shutdown(); client = undefined;
-      return entries.find(entry => entry.provider === "deepseek")!.display_name;
-    };
-    const original = await catalog({});
     const profile = providerProfiles({ default_model: "deepseek/deepseek-chat", providers: [{
       name: "deepseek", native: true, display_name: "My Research API",
       models: [{ name: "deepseek/deepseek-chat", id: "deepseek-chat" }],
     }] });
-    expect(await catalog(profile.providers)).toBe(original);
+    await prepareProfile(home, buildProviderPatches(profile.providers));
+    client = new RuntimeClient({ home, cwd: home, env: { DEEPSEEK_API_KEY: undefined } });
+    registerEmptyTaskContext(client);
+    await client.rpc.request("initialize", { protocol: 1, agents: [], bindings: [], providers: profile.providers });
+    // The zero-API settings page uses the generated catalog without a DSH launch.
+    expect(await client.rpc.request("model.setup.catalog", {})).toEqual(BUILTIN_MODEL_CATALOG);
+    await client.shutdown(); client = undefined;
   } finally {
     if (client) { client.process.kill("SIGKILL"); await client.exited; }
     await rm(home, { recursive: true, force: true });
@@ -88,19 +102,10 @@ it("keeps the remaining legacy service credential in the same live session after
     await client.rpc.request("session.ensure", {
       sessionId: "fixture", agentId: agent.agentId, revision: agent.revision, ownerId: "fixture", cwd: home,
     });
-    async function submit(inputId: string) {
-      await client!.rpc.request("session.submit", {
-        sessionId: "fixture", inputId, mode: "followup", content: [{ type: "text", text: "Reply READY" }],
-        source: { kind: "human", actorId: "fixture", channel: "test", messageId: inputId },
-      });
-      await expect.poll(async () => ((await client!.rpc.request("session.lookup", {
-        sessionId: "fixture", inputId,
-      })) as { terminal?: { kind: string } }).terminal?.kind).toBe("completed");
-    }
-    await submit("before");
+    await submitAndCheckCompletion(client, "fixture", "before", "fixture", "Reply READY");
     await setup.handle({ action: "remove", provider: "legacy-a", revision: config.modelRevision });
     await expect.poll(async () => (await setup!.handle({ action: "status" })).operation?.state).toBe("succeeded");
-    await submit("after");
+    await submitAndCheckCompletion(client, "fixture", "after", "fixture", "Reply READY");
     expect(authorization).toEqual(["Bearer fixture-key-B", "Bearer fixture-key-B"]);
   } finally {
     await setup?.stop();
@@ -262,29 +267,7 @@ describe("native Anthropic adapter", () => {
   it("sends adaptive thinking and selectable proxy effort through the actual native Anthropic HTTP adapter", async () => {
     try {
       for (const sessionId of sessions) {
-        await client.rpc.request("session.submit", {
-          sessionId,
-          inputId: sessionId,
-          mode: "followup",
-          content: [{ type: "text", text: "hello" }],
-          source: {
-            kind: "human",
-            actorId: "owner",
-            channel: "test",
-            messageId: sessionId,
-          },
-        });
-        await expect
-          .poll(
-            async () =>
-              (
-                (await client.rpc.request("session.lookup", {
-                  sessionId,
-                  inputId: sessionId,
-                })) as { terminal?: { kind: string } }
-              ).terminal?.kind,
-          )
-          .toBe("completed");
+        await submitAndCheckCompletion(client, sessionId, sessionId, "owner", "hello");
       }
       trace("provider requests completed");
       expect(bodies).toHaveLength(4);
@@ -299,3 +282,64 @@ describe("native Anthropic adapter", () => {
     }
   }, 20_000);
 });
+
+it('follows the committed DeepSeek listing before the first chat without waking DSH on status reads', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-provider-updates-'));
+  const provider = 'deepseek-official', id = 'deepseek-flash';
+  let listing = 'first-listing';
+  const server = createServer((req, res) => {
+    if (req.url !== '/models' || req.headers['x-api-key'] !== 'test-listing-key') {
+      res.writeHead(403).end();
+      return;
+    }
+    const data = [id, listing].map(model => ({
+      id: model, context_window: 65536, max_output_tokens: 8192,
+      client_requirements:{'deepseek-harness':{min_version:listing === 'future' ? '99.0.0' : '0.3.0'}}, api_capabilities:{anthropic_messages:{}},
+    }));
+    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({data}));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  let client: RuntimeClient | undefined;
+  let setup: ModelSetup | undefined;
+  try {
+    const file = join(home, 'config.yaml');
+    await writeFile(file, JSON.stringify({node:{node_id:'n',user_id:'u',workspace_base:home},
+      im_service:{url:'https://im.example',token:'fixture'},agents:[],llm:{default_model:'',providers:[]}}));
+    const config = await NodeConfiguration.read(file);
+    // Preserve the official origin, since a custom deployment does not follow /models.
+    const preload = join(home, 'local-only.cjs');
+    const url = 'http://127.0.0.1:' + (server.address() as {port:number}).port;
+    await writeFile(preload, `
+      const send = globalThis.fetch;
+      globalThis.fetch = (input,init) => {
+        const origin = new URL(input?.url ?? input);
+        if (origin.origin !== 'https://api.deepseek.com' || origin.pathname !== '/models') throw new Error('Unexpected URL');
+        const target = '${url}/models';
+        return send(input?.url ? new Request(target,input) : target,init);
+      };
+    `);
+    await prepareProfile(home, [{id:'llm-deepseek',config:{modelsMaxAgeMs:200}}]);
+    client = new RuntimeClient({home,cwd:home,env:{NODE_OPTIONS:'--require='+JSON.stringify(preload),
+      DEEPSEEK_BASE_URL:'https://api.deepseek.com',DEEPSEEK_API_KEY:''}});
+    await client.rpc.request('initialize', {protocol:1,agents:[],bindings:[],providers:{}});
+    setup = new ModelSetup(config, client.rpc, async () => ({deepseek_models:[{id}]}));
+    const ids = async () => (await setup!.handle({action:'status'})).catalog.find(p=>p.provider===provider)!.models.map(m=>m.id);
+    await setup.handle({action:'save', revision:config.modelRevision, source:provider,
+      display_name:'DeepSeek', api_key:'test-listing-key', models:[{id}]});
+    await expect.poll(async ()=>(await setup!.handle({action:'status'})).operation?.state).toBe('succeeded');
+    await expect.poll(ids, {timeout:5000}).toEqual([id, 'first-listing']);
+    listing = 'new-listing';
+    await expect.poll(ids, {timeout:5000}).toEqual([id, listing]);
+    const view = await setup.handle({action:'status'});
+    expect(view.services[0]?.models).toMatchObject([{id,context_window:65536,max_tokens:8192}]);
+    listing = 'future';
+    await expect.poll(ids, {timeout:5000}).toEqual([]);
+    expect(config.value.llm.providers[0]?.models.map(model=>model.id)).toEqual([id]);
+  } finally {
+    await setup?.stop();
+    await client?.shutdown();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(home,{recursive:true,force:true});
+  }
+}, 30_000);

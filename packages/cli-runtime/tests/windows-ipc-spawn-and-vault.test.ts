@@ -268,6 +268,27 @@ describe('CLI-5: case-insensitive SystemRoot fallback & exited-PID tolerance in 
     ).rejects.toThrow('Access is denied.');
   });
 
+  it('skips defunct process groups while reaping independent tools of a frozen gateway', async () => {
+    const signals: [number, unknown][] = [];
+    await terminateRuntimeTree(4242, 3000, {
+      platform: 'darwin',
+      execute: async () => ({
+        stdout: [
+          '4242 1 4242 T', '4243 4242 4243 Z', '4244 4242 4244 Ss', '4245 1 4245 S',
+          // The group leader exited, but a reparented tool still belongs to its group.
+          '4246 4242 4246 Z', '4247 1 4246 S',
+        ].join('\n'),
+        stderr: '',
+      }),
+      kill: (target, signal) => {
+        if (Math.abs(target) === 4243) throw Object.assign(new Error('defunct group'), {code: 'EPERM'});
+        signals.push([target, signal]);
+        return true;
+      },
+    });
+    expect(signals).toEqual([[4242, 'SIGSTOP'], [-4244, 'SIGKILL'], [-4246, 'SIGKILL'], [4244, 'SIGKILL'], [-4242, 'SIGKILL']]);
+  });
+
   it('closes CliProcess cleanly when subprocess exits concurrently with close()', async () => {
     const proc = new CliProcess(process.execPath, ['-e', 'process.exit(0)'], tmpdir());
     await expect(proc.close()).resolves.toBeUndefined();

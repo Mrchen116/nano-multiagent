@@ -24,8 +24,9 @@ export function createReadonlyConfigForms(options?: {
   const localeValue: LocaleSettings = {
     preference: options?.language || 'zh',
   };
-  const conversationValue: ConversationSettings = {
+  const conversationValue: ConversationSettings & { maxConcurrentFileUploads: number } = {
     busyEnter: 'queue',
+    maxConcurrentFileUploads: 2,
   };
   const themeValue: ThemeSettings = {
     preference: normalizeThemePreference(options?.theme),
@@ -38,6 +39,9 @@ export function createReadonlyConfigForms(options?: {
   };
 
   return {
+    conversation: {
+      maxConcurrentFileUploads: Store.createSnapshotStore(conversationValue.maxConcurrentFileUploads),
+    },
     get(namespace: string) {
       if (namespace === 'locale' || namespace.includes('locale')) {
         return Store.createSnapshotStore({ value: localeValue });

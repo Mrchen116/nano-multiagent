@@ -4,10 +4,24 @@ import {
   type DomainSpec,
   type DomainTableSpec,
 } from "@deepseek-ai/dsh-storage-domain";
-import type { WorkflowMeta, WorkflowResult } from "@deepseek-ai/dsh-workflow";
 import type { ModelRoute } from "../model-policy.js";
 import type { WorkflowCall } from "./control.js";
 import { z } from "zod";
+
+export interface WorkflowMeta {
+  name: string;
+  description: string;
+  whenToUse?: string;
+  phases?: {title: string; detail?: string; provider?: string; model?: string}[];
+}
+
+export interface WorkflowResult {
+  value: unknown;
+  stopReason: "completed" | "cancelled" | "error";
+  error?: string;
+  agentsStarted: number;
+}
+
 export interface WorkflowRecord {
   id: string;
   parentSessionId: string;

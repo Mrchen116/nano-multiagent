@@ -1,4 +1,5 @@
 /// <reference lib="es2024.promise" />
+import { restoreModelRoute } from './provider-profiles.js';
 import {BlockAssembler} from '@deepseek-ai/dsh-llm';
 import { installHandoff, readHandoff } from './harness-handoff.js';
 import {ComputerHost} from './computer/host.js';
@@ -82,6 +83,7 @@ import { SubagentRecovery } from './subagent-recovery.js';
 import {LocalWorkers} from './local-workers/manager.js';
 import { formatWorkerUsage } from './local-workers/inspector.js';
 import { InterruptedWork } from './interrupted-work.js';
+import { registerCordisInspection } from './plugin-development.js';
 import { SessionDeletion } from './agent-deletion.js';
 import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
 import { CredentialHandoffService } from './credentials/handoff-service.js';
@@ -114,7 +116,7 @@ export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' 
   hasHandoff?: boolean;
 }
 type Submit = RuntimeInput<'session.submit'>;
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     schedule: { kind: 'schedule'; lifecycle_revision?: number; scheduleId?: string; triggerKind?: 'manual' };
     'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; trackReceipt?: boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
@@ -128,7 +130,7 @@ function exitInspection(status: number): never {
 
 /** Trusted node configuration is installed before any Session can be resumed. */
 export default class NanoRuntime {
-  static inject = ['jobs', 'agents', 'sessions', 'agentPresets', 'loader', 'tools', 'skills', 'systemPrompt', 'subagents', 'sessionQuery', 'sessionPersistence', 'storageDomain', 'llm', 'settings', 'credentials', 'authorization', 'sessionToolResults', ...SessionController.inject];
+  static inject = ['fs', 'cordisInspect', 'jobs', 'agents', 'sessions', 'agentPresets', 'loader', 'tools', 'skills', 'systemPrompt', 'subagents', 'sessionQuery', 'sessionData', 'sessionPersistence', 'storageDomain', 'llm', 'settings', 'credentials', 'authorization', 'sessionToolResults', ...SessionController.inject];
   private readonly peer = RpcPeer.open('stdio', process.stdin, process.stdout, (error, source) => {
     // Windows self-termination can discard a pending asynchronous stderr write.
     try {
@@ -163,6 +165,7 @@ export default class NanoRuntime {
   private readonly syncedScheduleTurns = new Map<string, number>();
 
   constructor(private readonly ctx: Context, config?: {agentDeletion?: boolean}) {
+    registerCordisInspection(ctx);
     const inspection = process.env.NANO_CONFIGURATION_INSPECTION_ID;
     const inspectionAbort = new AbortController();
     const setInspectionDeadline = (deadline: number) => {
@@ -417,7 +420,7 @@ export default class NanoRuntime {
       if (!binding || this.configurations.get(`nano:${binding.agentId}:${binding.revision}`)?.mode !== 'global') return;
       this.peer.notify('session.work.changed', {sessionId:rootSessionId,rootSessionId,childId}, `session.work.changed:${childId}`);
     };
-    const modelFiber = ctx.plugin(ModelPolicy, { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }, { timeoutMs: 15_000 }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
+    const modelFiber = ctx.plugin(ModelPolicy, { setup: () => modelSetup, check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }, { timeoutMs: 15_000 }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
       const rootSessionId = boundRoot(sessionId);
       const session = ctx.sessions.get(SessionId(sessionId));
       if (session?.header.origin === 'subagent')
@@ -434,6 +437,7 @@ export default class NanoRuntime {
       await workers.nativeTurns(session,turn=>fallback.workModel(session.id,turn));
     };
     const knowledgeFiber = ctx.plugin(KnowledgeRuntime, { configOf: (agent: Agent) => configurationService.forAgent(agent), configs: this.configurations, bindings: this.bindings,
+      nativeEffort: (config: AgentConfiguration) => modelSetup.nativeEffort(config.provider, config.model, config.reasoningEffort),
       childConfiguration: (sessionId: string) => history.childConfiguration(sessionId),
       roleWorkspace: async (agentId: string) => {
         const previewHome = previewRoleHomes.get(agentId);
@@ -471,7 +475,22 @@ export default class NanoRuntime {
     }, {...options, beforeInput: () => {
       if (update.held && method !== 'approval.answer') throw new RpcError(-32003, 'Runtime is held for update');
     }});
-    const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) }, providers => webHandle.refresh?.(providers));
+    const repairBranch = async (agent: Agent, config: AgentConfiguration) => {
+      const desired = this.configurations.get(agent.session.header.agentPreset!);
+      if (!desired) return;
+      const retired = await (await models).restoreBranchEffort(config, desired);
+      if (retired) await history.updateBranchEffort(agent.id, config.reasoningEffort);
+      return retired;
+    };
+    const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) },
+      providers => webHandle.refresh?.(providers),
+      async (provider, refreshDefault) => {
+        for (const preset of this.configurations.values()) {
+          refreshDefault(preset);
+          preset.modelFallbacks?.forEach(refreshDefault);
+        }
+        await (await models).providersChanged(provider, refreshDefault, repairBranch);
+      });
     this.peer.handle('update.prepare', async value => {
       const operationId = (value as { operationId: string }).operationId;
       if (typeof operationId !== 'string' || !operationId) throw new RpcError(-32602, 'Update operation identity is required');
@@ -616,7 +635,7 @@ export default class NanoRuntime {
     }, binding => this.configurations.get(`nano:${binding.agentId}:${binding.revision}`));
     ctx.provide('nanoSessions', this.owned);
     this.interruptedWork = new InterruptedWork(ctx, descendantReader, async (parentId, childId) => (await workflow).isWorkChild(parentId, childId));
-    this.controller = ctx.plugin(OwnedSessionController, {nativeOpen: false});
+    this.controller = ctx.plugin(OwnedSessionController, {});
     this.sessionController = new Promise(resolve => {
       ctx.inject(['sessionController'], child => { resolve(child.sessionController); });
     });
@@ -643,7 +662,13 @@ export default class NanoRuntime {
       if (!desired) throw new Error(`Missing Nano configuration for ${preset}`);
       const scopes = await configuration;
       const parent = agent.session.header.parentSession && ctx.agents.get(agent.session.header.parentSession);
-      const config = await history.configuration(agent, desired, parent ? (await workflow).childConfiguration(scopes.forAgent(parent)!) : undefined);
+      const stored = await history.configuration(agent, desired, parent ? (await workflow).childConfiguration(scopes.forAgent(parent)!) : undefined);
+      const config = restoreModelRoute(stored, modelSetup.legacyDeepSeek);
+      if (modelSetup.legacyDeepSeek) {
+        if (config.modelFallbacks) config.modelFallbacks = config.modelFallbacks.map(route => restoreModelRoute(route, true));
+        if (config.approval?.reviewer) config.approval.reviewer = restoreModelRoute(config.approval.reviewer, true);
+      }
+      const retiredEffort = await repairBranch(agent, config);
       config.workerRuntime=desired.workerRuntime;
       config.workerRuntimes=desired.workerRuntimes;
       config.workerPolicy=desired.workerPolicy;
@@ -666,7 +691,8 @@ export default class NanoRuntime {
       if (desired.personal) { config.personal = desired.personal; assertPersonalConfiguration(config); }
       await scopes.attachAgent(agent, config, (await knowledge).isWorkWorker(agent, config));
       await (await approval).attach(agent, config);
-      const modelPolicy = await models; await modelPolicy.attach(agent, config);
+      const modelPolicy = await models;
+      await modelPolicy.attach(agent, config, modelSetup.legacyDeepSeek, retiredEffort);
       if (source === 'resume' && agent.session.header.origin === 'subagent') await captureWorkerTurns(agent.session);
       history.attach(agent, config, () => modelPolicy.route(agent));
       if (agentId) lifecycle.assertEnabled(agentId);
@@ -867,11 +893,11 @@ export default class NanoRuntime {
       for (const pending of config.pendingConfigurations ?? []) if (!deletion?.retired(pending.config.agentId)) await prepare(pending,true);
       this.accepting = true;
       for (const agent of config.agents) if (!deletion?.retired(agent.agentId)) { await this.configureSchedules(agent); this.peer.notify('heartbeat.subscription', { agentId: agent.agentId, enabled: agent.features?.heartbeat === true }); }
-      return { protocol: 1, runtime: '@deepseek-ai/dsh', version: '0.2.2-rc.5', agentDeletion: !!deletion && !config.observationOnly && !personal.length };
+      return { protocol: 1, runtime: '@deepseek-ai/dsh', version: '0.4.0-rc.2', agentDeletion: !!deletion && !config.observationOnly && !personal.length };
     });
     handle('session.capabilities', async value => {
       const agent = await this.agent((value as { sessionId: string }).sessionId);
-      return { tools: ctx.tools.schemas(agent).map(tool => tool.name).sort(), skills: await ctx.skills.list({ scope: agent, cwd: agent.session.header.cwd }), prompt: await assembleAgentPrompt(ctx, agent) };
+      return { tools: ctx.tools.getAll(agent).map(tool => tool.name).sort(), skills: await ctx.skills.list({ scope: agent, cwd: agent.session.header.cwd }), prompt: await assembleAgentPrompt(ctx, agent) };
     });
     const preview = async (requested: AgentConfiguration, cwd: string, catalogOnly = false, freshDefaultWorkspace?: true, validationOnly = false): Promise<unknown> => {
       assertPersonalConfiguration(requested);
@@ -1108,7 +1134,7 @@ export default class NanoRuntime {
       const {provider, model, reasoningEffort} = config;
       const assembly = new BlockAssembler();
       // Direct model call only. No Agent Loop, session, workspace prompt or tools.
-      for await (const chunk of ctx.llm.stream({provider, model, system, reasoningEffort:reasoningEffort ? ReasoningEffortId(reasoningEffort) : undefined,
+      for await (const chunk of ctx.llm.stream({provider, model, system, reasoningEffort:modelSetup.nativeEffort(provider, model, reasoningEffort),
         messages:[{role:'user',content:[{type:'text',text:data}]}],maxTokens:2048,signal:AbortSignal.timeout(50_000)}))
         assembly.push(chunk);
       const blocks = assembly.blocks();
@@ -1338,7 +1364,7 @@ export default class NanoRuntime {
       const resolvedModelInfo = await ctx.llm.resolveModelInfo(next.provider, next.model);
       if (next.reasoningEffort) {
         const supported = resolvedModelInfo.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
-        if (!supported.includes(next.reasoningEffort)) {
+        if (!supported.includes(modelSetup.nativeEffort(next.provider, next.model, next.reasoningEffort)!)) {
           throw new RpcError(-32602, `Unsupported reasoning effort "${next.reasoningEffort}" for ${next.provider}/${next.model}`);
         }
       }
@@ -1726,7 +1752,7 @@ export default class NanoRuntime {
         const key = {}; const diagnostic = createScope(ctx, key, { parent: preset.key });
         try {
           await diagnostic.ctx.plugin(SelectedSkills, {config: entry[1], isWorkWorker: false}).await();
-          return { tools: (await configuration).selection(entry[1], ctx.tools.schemas(key).map(tool => tool.name)),
+          return { tools: (await configuration).selection(entry[1], ctx.tools.getAll(key).map(tool => tool.name)),
             skills: await ctx.skills.list({ scope: key, cwd }) };
         } finally { await diagnostic.dispose(); }
       },

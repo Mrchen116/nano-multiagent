@@ -21,7 +21,6 @@ import {
   type ResolvedCredential,
 } from '@deepseek-ai/dsh-credentials';
 import * as McpClient from '@deepseek-ai/dsh-mcp-client';
-import { probeServer, SERVER_NAME_PATTERN } from '@deepseek-ai/dsh-mcp-client';
 import { scopeOf } from '@deepseek-ai/dsh-scope';
 import {
   defineDomain,
@@ -88,7 +87,8 @@ interface LiveMountEntry {
   targetDisplay: string;
   consumerId?: string;
   slotId?: string;
-  mcpFiber: Fiber;
+  instance: McpClient.McpServerInstance;
+  status: McpClient.McpConnectionStatusHandle;
   credFiber: Fiber;
   stdioPidFile?: string;
   tools: string[];
@@ -226,10 +226,7 @@ async function buildDshMcpConfig(
   spec: McpMountSpec,
   defaultCwd: string,
   platform: NodeJS.Platform = process.platform,
-): Promise<{ config: McpClient.Config; refToFieldKey: Map<string, McpTemplateBinding>; stdioPidFile?: string }> {
-  if (!SERVER_NAME_PATTERN.test(spec.server_name)) {
-    throw new Error(`Invalid MCP server_name "${spec.server_name}": must match ${SERVER_NAME_PATTERN}.`);
-  }
+): Promise<{ config: McpClient.ConfigInput; refToFieldKey: Map<string, McpTemplateBinding>; stdioPidFile?: string }> {
   const refToFieldKey = new Map<string, McpTemplateBinding>();
   if (spec.kind === 'mcp_http') {
     const url = rewriteMcpTemplateString(spec.url_template, refToFieldKey, true);
@@ -368,9 +365,9 @@ export class DynamicMcpService extends Service {
     if (this.platform === 'win32') {
       await terminateStdioPidFile(entry.stdioPidFile, this.terminateTree);
     }
-    await entry.mcpFiber.dispose().catch(() => {});
+    await entry.instance.dispose().catch(() => {});
     if (this.platform === 'win32') {
-      // Sweep any generation spawned by an auto-reconnect race before mcpFiber.dispose() stopped timers.
+      // Sweep any generation spawned by an auto-reconnect race before instance disposal stopped timers.
       await terminateStdioPidFile(entry.stdioPidFile, this.terminateTree);
     }
     await entry.credFiber.dispose().catch(() => {});
@@ -491,7 +488,8 @@ export class DynamicMcpService extends Service {
     });
     try {
       await credFiber.await();
-      const result = await probeServer(probeCtx, config, {
+      const host = new McpClient.McpClientHost(credFiber.ctx.isolate('mcpClientHost'));
+      const result = await host.probe(host.validate(config, [mountSpec.server_name]), {
         timeoutMs: options.timeoutMs ?? 15_000,
         signal: options.signal,
       });
@@ -546,14 +544,18 @@ export class DynamicMcpService extends Service {
     });
     await credFiber.await();
 
-    const mcpFiber = isolated.plugin(McpClient, config);
+    // Ownership follows the slot rather than the whole preset, even during reconnect.
+    let instance: McpClient.McpServerInstance | undefined;
+    let status: McpClient.McpConnectionStatusHandle;
     try {
-      await mcpFiber.await();
+      const host = new McpClient.McpClientHost(credFiber.ctx.isolate('mcpClientHost'));
+      instance = host.mount(host.validate(config, [spec.server_name]));
+      status = await instance.ready;
     } catch (error) {
       if (this.platform === 'win32') {
         await terminateStdioPidFile(stdioPidFile, this.terminateTree);
       }
-      await mcpFiber.dispose().catch(() => {});
+      await instance?.dispose().catch(() => {});
       if (this.platform === 'win32') {
         await terminateStdioPidFile(stdioPidFile, this.terminateTree);
       }
@@ -563,7 +565,7 @@ export class DynamicMcpService extends Service {
 
     const prefix = `mcp__${spec.server_name}__`;
     const tools = this.ctx.tools
-      .schemas(scopeOf(preset.ctx))
+      .getAll(scopeOf(preset.ctx))
       .map(t => t.name)
       .filter(name => name.startsWith(prefix))
       .sort();
@@ -575,7 +577,7 @@ export class DynamicMcpService extends Service {
       targetDisplay: meta.targetDisplay,
       consumerId: meta.consumerId,
       slotId: meta.slotId,
-      mcpFiber,
+      instance, status,
       credFiber,
       stdioPidFile,
       tools,
@@ -712,7 +714,7 @@ export class DynamicMcpService extends Service {
       const preset = this.presets.get(agentId);
       if (preset) {
         const prefix = `mcp__${entry.serverName}__`;
-        for (const t of this.ctx.tools.schemas(scopeOf(preset.ctx))) {
+        for (const t of this.ctx.tools.getAll(scopeOf(preset.ctx))) {
           if (t.name.startsWith(prefix)) out.push(t.name);
         }
       } else {
@@ -741,8 +743,7 @@ export class DynamicMcpService extends Service {
     }
     for (const entry of this.live.values()) {
       if (entry.agentId !== agentId) continue;
-      const statusHandle = McpClient.connectionStatusOf(entry.mcpFiber);
-      const state = statusHandle?.current().state;
+      const state = entry.status.current().state;
       const status: DynamicMcpStatusView['status'] = state === 'connected'
         ? 'connected'
         : state === 'reconnecting' || state === 'connecting'
@@ -751,7 +752,7 @@ export class DynamicMcpService extends Service {
       const preset = this.presets.get(agentId);
       const prefix = `mcp__${entry.serverName}__`;
       const tools = preset
-        ? this.ctx.tools.schemas(scopeOf(preset.ctx)).map(t => t.name).filter(n => n.startsWith(prefix)).sort()
+        ? this.ctx.tools.getAll(scopeOf(preset.ctx)).map(t => t.name).filter(n => n.startsWith(prefix)).sort()
         : entry.tools;
       result.set(entry.serverName, {
         server_name: entry.serverName,

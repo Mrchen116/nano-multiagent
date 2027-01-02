@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build split runtime + app (+ frontend/trajectory UI) archives for Crewden Desktop.
 
-Always fetches and SHA-256 verifies official Node.js v24.22.1 distribution binaries
+Always fetches and SHA-256 verifies the pinned official Node.js distribution binaries
 from nodejs.org (never copying whatever `node` happens to be on the build host's PATH).
 """
 
@@ -42,7 +42,7 @@ collect_files = graph.collect_files
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "node_modules/.pnpm"
-NODE_VERSION = "24.22.1"
+NODE_VERSION = (ROOT / "packaging/node-version").read_text(encoding="utf-8").strip()
 NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
 CUA_DRIVER_VERSION = "0.87.0"
 CUA_DRIVER_DARWIN_ARM64_SHA256 = (
@@ -371,7 +371,7 @@ def download_url_to_file(url: str, dest: Path) -> None:
 def ensure_official_node_archive(
     archive_name: str, node_subdir: str, cache_dir: Path
 ) -> Path:
-    """Download and SHA-256 verify official Node.js v24.22.1 for an explicit archive name."""
+    """Download and SHA-256 verify the pinned official Node.js distribution for an explicit archive name."""
     extracted_root = cache_dir / node_subdir
     marker = extracted_root / ".verified-sha256"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -416,7 +416,7 @@ def ensure_official_node_archive(
 
 
 def ensure_official_node(platform: str, cache_dir: Path) -> Path:
-    """Download and SHA-256 verify official Node.js v24.22.1 for the target platform."""
+    """Download and SHA-256 verify the pinned official Node.js distribution for the target platform."""
     cfg = PLATFORM_CONFIG[platform]
     return ensure_official_node_archive(
         str(cfg["node_archive"]), str(cfg["node_subdir"]), cache_dir

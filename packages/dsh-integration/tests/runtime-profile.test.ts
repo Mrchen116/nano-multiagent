@@ -21,7 +21,7 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
   const launch = async () => {
     client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
-    expect(await client.rpc.request('initialize', config)).toMatchObject({ protocol: 1, version: '0.2.2-rc.5' });
+    expect(await client.rpc.request('initialize', config)).toMatchObject({ protocol: 1, version: '0.4.0-rc.2' });
     await client.rpc.request('session.ensure', binding);
     return client;
   };

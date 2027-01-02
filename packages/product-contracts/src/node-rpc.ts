@@ -126,10 +126,16 @@ const publicError = z.object({code:text,message:text,http_status:z.int().min(100
 const modelProtocol = z.enum(['openai-completions','anthropic-messages','openai-responses','google-generative-ai']);
 const reasoningEffortLevel = z.enum(['off','minimal','low','medium','high','xhigh','max']);
 const reasoningEfforts = z.partialRecord(reasoningEffortLevel, z.union([z.string().min(1), z.null()]));
+/** Node-reported capabilities are independent of editable custom API mappings. */
+export const readonlyModelReasoning = z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('fixed')}),
+  z.object({kind:z.literal('selectable'),default:text,levels:z.array(text)}),
+]);
 const discoveredModel = z.object({id,name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional()});
 const model = z.object({id:id,display_name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional(),
+  reply_limit:z.int().positive().nullish(),
   reasoning_efforts:z.union([reasoningEfforts, z.null()]).optional()});
 const setupFields = z.object({operation_id:id.optional(),allow_unverified:z.boolean().optional(),revision:text.optional(),
   provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:modelProtocol.optional(),
@@ -152,11 +158,14 @@ const sealedProbe = customAcpWorkerProbeInputSchema.omit({env_updates:true}).str
 const sealedUpsert = customAcpWorkerUpsertInputSchema.omit({env_updates:true}).extend({runtime_id:customAcpWorkerRuntimeSchema}).strict();
 function sealedInput<I extends z.ZodType>(input:I) {return z.object({input,submission:submissionSchema});}
 const setup = z.object({protected_login:z.boolean().optional(),reply_envelope:secretEnvelopeSchema.optional(),revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
+  supports_reply_limit:z.literal(true).optional(),
   services:z.array(z.object({provider:text,display_name:text.optional(),native:z.boolean().optional(),source:text.optional(),
-    protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),models:z.array(model.extend({name:text.optional()}))})).optional(),
+    protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),
+    models:z.array(model.extend({name:text.optional(),reasoning:readonlyModelReasoning.optional(),
+      legacy_capabilities:z.boolean().optional(),legacy_reasoning:z.boolean().optional()}))})).optional(),
   models:z.array(z.object({provider:text,model:text,display_name:text.optional()})).optional(),
   catalog:z.array(z.object({provider:text,display_name:text.optional(),models:z.array(z.object({id:text,name:text.optional(),
-    contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
+    contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional(),reasoning:readonlyModelReasoning.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   guardrail:guardrailStatusSchema.nullish(),
@@ -273,10 +282,7 @@ export const nodeCommands = {
         provider:text,
         display_name:text.optional(),
         provider_display_name:text.optional(),
-        reasoning:z.discriminatedUnion('kind',[
-          z.object({kind:z.literal('fixed')}),
-          z.object({kind:z.literal('selectable'),default:text,levels:z.array(text)}),
-        ]).nullish(),
+        reasoning:readonlyModelReasoning.nullish(),
       })).optional(),
       worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
       ...failure,

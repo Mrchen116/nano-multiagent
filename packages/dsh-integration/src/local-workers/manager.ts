@@ -1399,7 +1399,7 @@ export class LocalWorkers {
     const scopes = typeof this.ctx.get === 'function' ? this.ctx.get('nanoConfiguration') : undefined;
     const liveConfig = scopes?.forAgent(root);
     if (!scopes || !liveConfig) return [];
-    const schemas = root.ctx.tools.schemas(root);
+    const schemas = root.ctx.tools.getAll(root);
     const allowedNames = new Set(scopes.exportedPluginTools(liveConfig.agentId, liveConfig, schemas.map(tool => tool.name)));
     if (!allowedNames.size) return [];
     return schemas

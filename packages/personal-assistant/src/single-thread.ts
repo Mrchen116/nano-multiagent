@@ -12,7 +12,7 @@ import { chatDelivery, controlText, isOwnerDirectMessage, needsAttention } from 
 import { SessionControls, sessionControl } from './session-controls.js';
 import { NodeStore } from './store.js';
 import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
-import { argumentsObject, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
+import { argumentsObject, effortResetText, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
 
 interface RelayPort { readonly ready?:boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> }
 type SubmitInput = RuntimeInput<'session.submit'>;
@@ -915,7 +915,7 @@ export class SingleThread {
       }
       store.inputEvidence(inputId, evidence, final);
     }
-    const noticeTurns = runs.filter(run => run.switched || run.attempts.some(attempt => attempt.error)).map(run => run.turn);
+    const noticeTurns = runs.filter(run => run.effortReset || run.switched || run.attempts.some(attempt => attempt.error)).map(run => run.turn);
     const inputs = store.deliveryInputs(sessionId, noticeTurns);
     if (!inputs.length) return;
     const runsByTurn = new Map(runs.map(run => [run.turn, run]));
@@ -1094,6 +1094,7 @@ export class SingleThread {
   }
   private async modelNotices(binding: SessionBinding, input: RelayInput, run: ModelRunProjection) {
     const notices = run.attempts.flatMap(attempt => attempt.error ? [{ id: `${run.id}:failure:${attempt.turn}`, text: `${attempt.route.model} 暂时无法完成回复：${attempt.error.message}`, failed: true }] : []);
+    if (run.effortReset) notices.push({id: `${run.id}:effort-reset`, text: effortResetText(run.effortReset), failed: false});
     if (run.switched && run.state === 'completed') notices.push({ id: `${run.id}:switched`, text: `已改用 ${run.switched}，因为主模型不可用。`, failed: false });
     const terminal=run.terminal as {kind?:string;error?:unknown}|undefined;
     const terminalFailure=run.state==='completed'&&terminal?.kind!==undefined&&terminal.kind!=='completed';

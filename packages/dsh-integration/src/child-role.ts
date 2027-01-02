@@ -32,7 +32,8 @@ export function attachChildRole(agent: Agent, config?: AgentConfiguration): void
   agent.ctx.on('agent/pre-step', async (_payload, next) => {
     const decision = await next();
     if (!first || decision.kind !== 'enter') return decision;
-    const task = decision.messages.find(message => message.source.kind === 'user');
+    const task = decision.messages.find(({source}) => source.kind === 'agent-message' &&
+      source.form === 'relay' && source.senderSessionId === agent.session.header.parentSession);
     if (!task) return decision;
     first = false;
     // Tail guidance leaves the inherited system, tool declarations and history intact.

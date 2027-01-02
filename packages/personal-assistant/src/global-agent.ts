@@ -18,7 +18,7 @@ import { matchDelegatedStopPhrase, type ThreadDelegationEndReason, type ThreadDe
 import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } from './event-inbox.js';
 import type { ManagedEventSources } from './event-sources.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
-import { argumentsObject, logicalEvents } from './presentation.js';
+import { argumentsObject, effortResetText, logicalEvents } from './presentation.js';
 import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
@@ -2669,6 +2669,9 @@ export class GlobalAgent {
       for (const attempt of run.attempts) if (attempt.error) facts.push(this.workEvent(binding, `model-failure:${run.id}:${attempt.turn}`, {type: 'message', payload: {
         role: 'system', text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`, native_turn: attempt.turn,
       }}, run.turn));
+      if (run.effortReset) facts.push(this.workEvent(binding, `model-effort-reset:${run.id}`, {
+        type: 'message', payload: { role: 'system', text: effortResetText(run.effortReset) },
+      }, run.turn));
       if (run.switched) facts.push(this.workEvent(binding, `model-switched:${run.id}`, {type: 'message', payload: { role: 'system', text: `已改用 ${run.switched}，因为主模型不可用。` }}, run.turn));
     }
     return facts;

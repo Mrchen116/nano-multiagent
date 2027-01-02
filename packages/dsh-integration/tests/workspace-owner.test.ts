@@ -25,7 +25,7 @@ it('refreshes once at attach and keeps watching an unchanged package table', asy
     await writeFile(patch, JSON.stringify([{insert:[{id:'sample', name:'sample', disabled:true}]}]));
     await ctx.plugin(Loader).await();
     ctx.provide('profileContext', {});
-    ctx.provide('tools', {register() {}, schemas: () => []});
+    ctx.provide('tools', {register() {}, getAll: () => []});
     ctx.provide('hmr', {
       runExclusive: (run: () => Promise<void>) => run(),
       async watchConfig(path: string, refresh: () => Promise<void>) {

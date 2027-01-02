@@ -49,7 +49,7 @@ H16 中用户让助手跑一次测试，测试返回带随机文件名的失败�
 
 ## 7. Nano 实验设计与运行方式
 
-使用仓库 Node 24.22.1 和 Python 开发环境。先安装依赖，构建产品包。模型沿用 eval_common 的 codexOAuth:gpt-6.2-sol、high。仅 smoke 与 rest 调用本机 127.0.0.1:4000/v1/messages；按需从环境 HANDOFF_EVAL_KEY 取本地代理凭据。先核对计划，再在已授权额度内分步运行。不要把输出目录放入仓库。
+使用仓库 Node 24.22.3 和 Python 开发环境。先安装依赖，构建产品包。模型沿用 eval_common 的 codexOAuth:gpt-6.2-sol、high。仅 smoke 与 rest 调用本机 127.0.0.1:4000/v1/messages；按需从环境 HANDOFF_EVAL_KEY 取本地代理凭据。先核对计划，再在已授权额度内分步运行。不要把输出目录放入仓库。
 
 ```sh
 pnpm install --frozen-lockfile

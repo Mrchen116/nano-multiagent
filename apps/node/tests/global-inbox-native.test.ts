@@ -428,6 +428,7 @@ it('resumes a paged native child after runtime loss and pairs the complete tool 
       presentation:{detail:{native_view:{detail:'z'.repeat(32*1024)}}},
     });
     expect(rows.filter(row=>row.type==='turn_end')).toHaveLength(1);
+    expect(rows.find(row=>row.type==='turn_end')?.payload).toMatchObject({status:'completed'});
     expect(inbox.workOpenEvents(childId!)).toEqual([]);
     expect(inbox.workProcessingPending).toBe(false);
   } catch(error) {throw new Error(`${String(error)}\n${logs}`,{cause:error});}

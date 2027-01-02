@@ -1,9 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { BasicCompactionEngine, type BasicCompactionConfig } from '@deepseek-ai/dsh-compaction-basic';
-import { CONTEXT_WINDOW_EXCEEDED_CODE, freezeMessage, MessageId, type Message, type ToolSchema } from '@deepseek-ai/dsh-llm';
+import { CONTEXT_WINDOW_EXCEEDED_CODE, freezeMessage, MessageId } from '@deepseek-ai/dsh-llm';
 import type { CompactionTrigger } from '@deepseek-ai/dsh-compaction';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { CommandId } from '@deepseek-ai/dsh-commands/brand';
+import type { CommandId } from '@deepseek-ai/dsh-commands';
 
 /** Adds the requested summary focus through the native summarizer's supported hook. */
 export default class NanoCompaction extends BasicCompactionEngine {
@@ -33,7 +33,9 @@ export default class NanoCompaction extends BasicCompactionEngine {
       }
       return next();
     });
-    ctx.on('agent/request-error', async ({ agent, failure, signal }, next) => {
+    ctx.on('agent/request-finish', async ({ agent, reason, signal }, next) => {
+      if (reason.kind !== 'error') return next();
+      const { failure } = reason;
       if (failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE || signal.aborted || this.hasPresetCompaction(agent)) return next();
       const retries = this.nanoOverflowRetries.get(agent) ?? 0;
       if (retries >= this.config.maxOverflowRetries) return next();
@@ -73,7 +75,7 @@ export default class NanoCompaction extends BasicCompactionEngine {
     try { return await this.compactNow(agent, signal, commandId); }
     finally { this.focuses.delete(agent.id); }
   }
-  protected override summarize(input: { readonly messages: readonly Message[]; readonly tools?: readonly ToolSchema[] }, agent: Agent, signal?: AbortSignal): ReturnType<BasicCompactionEngine['summarize']> {
+  protected override summarize(input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): ReturnType<BasicCompactionEngine['summarize']> {
     const focus = this.focuses.get(agent.id);
     if (!focus) return super.summarize(input, agent, signal);
     const guidance = freezeMessage({ id: MessageId(`compact-focus:${agent.id}`), role: 'user',

@@ -1,4 +1,4 @@
-import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types';
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types';
 import { stripContextItemId } from 'dsh-agent-context';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ContentBlock } from '@deepseek-ai/dsh-llm';

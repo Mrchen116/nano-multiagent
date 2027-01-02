@@ -191,7 +191,7 @@ function createTrackedSessionHarness(
   const createdIds: string[] = [];
   const disposedIds: string[] = [];
   const tools = ['read', 'read_image', 'glob', 'grep'].map(name => ({ name, description: name, parameters: { type: 'object' }, execute: async () => '' }));
-  ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), schemas: () => tools });
+  ctx.provide('tools', { get: (name: string) => tools.find(t => t.name === name), getRegistration: (name: string) => tools.find(t => t.name === name), getAll: () => tools });
   ctx.provide('approval', { overrideOf: () => 'ask', setOverride: () => {} });
   ctx.provide('workingDirectory', { get: () => '/tmp' });
   ctx.provide('llm', {
@@ -202,8 +202,10 @@ function createTrackedSessionHarness(
       inputModalities: ['text', 'image'],
     }),
   });
+  ctx.provide('sessionData', { create: async (sessionId: string, meta: unknown, seed: object) => ({sessionId, meta, ...seed}) } as any);
   ctx.provide('agents', {
-    create: async ({ sessionId, seed }: any) => {
+    createFromData: async (data: any, start: any) => {
+      const { sessionId, seed }: any = {...data, ...start};
       const id = sessionId ?? `rev_${++seqId}`;
       createdIds.push(id);
       const events: any[] = seed ? [...seed] : [];

@@ -246,8 +246,10 @@ class Fixture extends LlmAdapter{
       const read = (await client.rpc.request('session.observe', { sessionId: binding.sessionId })) as any;
       const models = read.modelRuns.flatMap((run: any) => run.attempts.map((a: any) => a.route.model));
       expect(models.includes('backup')).toBe(switched || scenario === 'exhausted' || scenario === 'pre-step');
-      if (scenario === 'pre-step')
+      if (scenario === 'pre-step') {
+        expect(read.modelRuns.map((run:any) => run.inputs)).toEqual([['one'], ['two']]);
         expect((await readFile(join(home, 'requests.jsonl'), 'utf8')).includes('\"model\":\"backup\"')).toBe(false);
+      }
       if (scenario === 'prepare')
         expect(read.events.filter((e: any) => e.type === 'user/message' && e.data.id === 'one')).toHaveLength(1);
       if (success) {

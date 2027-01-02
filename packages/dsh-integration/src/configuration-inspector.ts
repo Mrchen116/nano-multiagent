@@ -11,7 +11,7 @@ import {load as loadYaml} from 'js-yaml';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
 import {resolveAgentHome} from './agent-home.js';
 import type {AgentConfiguration} from './index.js';
-import {prepareProfile, RpcError, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
+import {buildProviderPatches, prepareProfile, RpcError, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
 import {WINDOWS_RM_RETRY_OPTIONS} from './fs-retry.js';
 import {terminateRuntimeTree} from './runtime-health.js';
 
@@ -82,7 +82,7 @@ const cleanupFailed = () => new InspectionError('catalog_cleanup_failed', 'Tempo
 function installedProfile(input: ConfigurationInspection): boolean {
   if (input.profilePatch === undefined || (Array.isArray(input.profilePatch) && input.profilePatch.length === 0)) return true;
   // Reverse RPCs carry the active partition's parsed YAML, including its model settings.
-  const providerPatch = input.providers ? [{id:'llm-pi-ai',config:{providers:input.providers}}] : [];
+  const providerPatch = input.providers ? buildProviderPatches(input.providers) : [];
   return [false,true].some(agentDeletion => isDeepStrictEqual(input.profilePatch, standardProfilePatch(providerPatch, agentDeletion)));
 }
 

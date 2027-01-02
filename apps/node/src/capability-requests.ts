@@ -68,15 +68,19 @@ export class CapabilityRequests {
   cancelAll():void { for (const id of this.requests.keys()) this.cancel(id); }
   invalidateModelReasoning():void { this.modelReasoningCache = undefined; }
 
+  /** Expose only the last successful inspection of this model configuration. */
+  getModelReasoningCache() {
+    return this.modelReasoningCache?.revision === this.options.configuration.modelRevision
+      ? this.modelReasoningCache.map : undefined;
+  }
+
   /** Return pure in-memory node model catalog without launching any inspection worker. */
   async modelCatalog() {
     const config = this.options.configuration.value;
-    const revision = this.options.configuration.modelRevision;
-    const cached = this.modelReasoningCache?.revision === revision ? this.modelReasoningCache.map : undefined;
     const workerRuntimesCatalog = this.options.workerCatalogSnapshot
       ? await this.options.workerCatalogSnapshot().catch(() => undefined)
       : undefined;
-    return projectModelCatalog(config, workerRuntimesCatalog, cached);
+    return projectModelCatalog(config, workerRuntimesCatalog, this.getModelReasoningCache());
   }
 
   private target(payload:Target) {

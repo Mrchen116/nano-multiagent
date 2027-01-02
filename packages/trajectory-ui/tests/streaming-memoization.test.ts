@@ -17,7 +17,7 @@ const capturedTableProps: Array<{
 }> = [];
 const capturedTimelineTurns: unknown[] = [];
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   extractMarkdownPlainText: (text: string) => text,
 }));
 

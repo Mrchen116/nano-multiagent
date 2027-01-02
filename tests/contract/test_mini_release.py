@@ -30,7 +30,7 @@ def test_release_and_cloud_use_all_shared_mac_checks():
         "distribution.py verify",
         "apps/desktop/tests/node-lifecycle.mjs",
         "solo_startup_state",
-        "v24.22.1",
+        "v24.22.3",
     ):
         assert command in body
 
@@ -144,7 +144,7 @@ def test_offline_rehearsal_with_dirty_source(tmp_path):
     sha = git("rev-parse", "HEAD")
     (source / "content").write_text("dirty")
     for name, body in {
-        "node": "echo v24.22.1",
+        "node": "echo v24.22.3",
         "pnpm": "echo 11.7.0",
         "rustc": "echo stable",
         "python3": "echo 'Python 3.12.1'",
