@@ -436,7 +436,12 @@ struct ConversationView: View {
                    conv.can_write != false,
                    let peer = conv.peerAgent,
                    peer.is_deleted != true {
-                    ChatPermissionModeButton(client: store.client, agentID: peer.id, variant: .pill)
+                    ChatPermissionModeButton(
+                        client: store.client,
+                        agentID: peer.id,
+                        variant: .pill,
+                        isPersonal: peer.role == "personal"
+                    )
                 }
                 if supportsConversationTasks {
                     Button { showConversationTasks = true } label: { Image(systemName: "checklist") }

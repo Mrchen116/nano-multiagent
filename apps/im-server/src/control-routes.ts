@@ -276,8 +276,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     ).filter(p => canAccessSpace(u, p.space_id)).map((p) => {
       const mainRuntime = (p.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
       const conn = p.node_id ? ctx.gateway.nodes.get(String(p.node_id)) : undefined;
-      const cachedModels = conn && p.node_id ? catalogs.peekModels(String(p.node_id), conn) : undefined;
-      const rtList = cachedModels?.main_runtimes ?? cachedModels?.worker_runtimes;
+      const rtList = conn && p.node_id ? catalogs.peekWorkerRuntimes(String(p.node_id), conn) : undefined;
       const rtItem = rtList?.find(item => item.runtime === mainRuntime);
       const effectiveMode = resolveEffectiveRuntimeModeMeta(mainRuntime, p.runtime_mode, p.approval_mode, rtItem);
       return {
@@ -462,12 +461,17 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({...jsonRouteOptions(controlHttp.config), handler: async (req) => {
     const id = controlRouteId(req, 'agent_id'),
       source = configurationSource(req);
+    const peekCatalogForProfile = (p: AgentProfileRecord) => {
+      const rt = (p.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+      const conn = p.node_id ? ctx.gateway.nodes.get(p.node_id) : undefined;
+      return conn && p.node_id ? catalogs.peekWorkerRuntimes(p.node_id, conn)?.find(item => item.runtime === rt) : undefined;
+    };
     const runtime = ctx.gateway.authenticate(bearer(req));
     if (runtime) {
       if (source !== "mirror") fail(401, "human identity required");
       const p = requireProfile(ctx, id, runtime.owner_id);
       if (p.node_id !== runtime.node_id) fail(404, "agent_id not found");
-      return profileResponse(p, true);
+      return profileResponse(p, true, peekCatalogForProfile(p));
     }
     const u = await user(req);
     if (source !== "live" && source !== "mirror") fail(422, "source must be live or mirror");
@@ -496,10 +500,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
             }
             publishDynamicTitles();
           }
-          return {...profileResponse(p, false),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
+          return {...profileResponse(p, false, peekCatalogForProfile(p)),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
         }
       }
-      return {...profileResponse(p, source === "mirror"),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
+      return {...profileResponse(p, source === "mirror", peekCatalogForProfile(p)),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
     });
   }});
   app.route({...jsonRouteOptions(controlHttp.configure), handler: async (req) => {
@@ -584,10 +588,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       const candidate = candidateFor(p);
       if (candidate.runtime_mode) {
         const conn = settingsConnection(ctx, p);
-        const peeked = conn ? catalogs.peekModels(p.node_id, conn) : undefined;
-        const rtList = peeked?.main_runtimes ?? peeked?.worker_runtimes;
+        const rtList = conn ? catalogs.peekWorkerRuntimes(p.node_id, conn) : undefined;
         const rtEntry = rtList?.find(item => item.runtime === (candidate.main_runtime ?? 'dsh'));
-        if (rtEntry && Array.isArray(rtEntry.available_modes) && rtEntry.available_modes.length > 0) {
+        const probedReady = rtEntry && (rtEntry.model_probe_status === 'ready' || rtEntry.model_probe_status === 'cached');
+        if (rtEntry && Array.isArray(rtEntry.available_modes) && (rtEntry.available_modes.length > 0 || probedReady)) {
           const supported = rtEntry.available_modes.map(m => m.id);
           if (!supported.includes(candidate.runtime_mode)) {
             fail(422, {

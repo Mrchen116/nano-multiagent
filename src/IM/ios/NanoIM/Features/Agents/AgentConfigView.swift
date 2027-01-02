@@ -903,7 +903,7 @@ struct AgentConfigView: View {
             RuntimeModePickerRow(
                 runtime: draft.main_runtime,
                 runtimeDisplayName: WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: modelCapabilities?.main_runtimes ?? modelCapabilities?.worker_runtimes),
-                catalogItem: catalog.entry(draft.main_runtime),
+                catalogItem: (modelCapabilities?.main_runtimes ?? modelCapabilities?.worker_runtimes)?.first(where: { $0.runtime == draft.main_runtime }),
                 value: draft.runtime_mode,
                 legacyApprovalMode: config.approval_mode,
                 collaborationScope: draft.collaboration_scope,

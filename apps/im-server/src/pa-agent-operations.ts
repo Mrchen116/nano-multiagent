@@ -1,6 +1,7 @@
 import { lifecycle } from './agent-lifecycle.js';
 import { activeTaskCount } from './task-graphs.js';
 import { previewAgentDeletion, submitAgentDeletion } from './agent-deletion.js';
+import { catalogReads } from './catalog-reads.js';
 import { readAgentProfile } from './configuration-records.js';
 import { all, fail, type Row } from './context.js';
 import { profileResponse } from './control.js';
@@ -25,7 +26,12 @@ export const agentOperationGuide: Record<string, string> = {
 export async function queryPaProfile(pa: PersonalAgents, b: Row): Promise<Row> {
   const profile = readAgentProfile(pa.db, b.agent_id, b.owner_id);
   if (!profile) fail(404, 'agent_not_found');
-  const current = profileResponse(profile);
+  const mainRuntime = (profile.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+  const conn = profile.node_id ? pa.ctx.gateway.nodes.get(profile.node_id) : undefined;
+  const catalogItem = conn && profile.node_id
+    ? catalogReads(pa.ctx).peekWorkerRuntimes(profile.node_id, conn)?.find(item => item.runtime === mainRuntime)
+    : undefined;
+  const current = profileResponse(profile, false, catalogItem);
   const manager = new PersonalAgentManagement(pa, () => fail(403, 'read_only'));
   const role = await manager.executeRoleRpc(profile).catch(() => ({ status: 'unavailable' }));
   return { agent_id: current.agent_id, display_name: current.display_name, description: current.description,

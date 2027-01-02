@@ -505,6 +505,41 @@ export class NodeConfiguration {
       ],
     };
   }
+  private assertSupportedRuntimeMode(
+    runtime: WorkerRuntime,
+    requestedMode: string | null | undefined,
+    workerCatalog?: readonly WorkerRuntimeCatalogItem[],
+  ): void {
+    if (requestedMode === null || requestedMode === undefined) return;
+    if (runtime === 'dsh') {
+      if (!['ask', 'smart', 'full-auto'].includes(requestedMode)) {
+        throw Object.assign(
+          new Error(`Invalid DSH runtime_mode "${requestedMode}"; expected ask, smart, or full-auto`),
+          { error_code: 'invalid_runtime_mode' },
+        );
+      }
+      return;
+    }
+    const catalogEntry = workerCatalog?.find(item => item.runtime === runtime);
+    const probedReady = Boolean(
+      catalogEntry && (catalogEntry.model_probe_status === 'ready' || catalogEntry.model_probe_status === 'cached'),
+    );
+    const supportedModes = catalogEntry?.available_modes?.length
+      ? catalogEntry.available_modes.map(m => m.id)
+      : probedReady && Array.isArray(catalogEntry?.available_modes)
+        ? []
+        : runtime === 'claude'
+          ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
+          : runtime === 'codex'
+            ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
+            : undefined;
+    if (supportedModes !== undefined && !supportedModes.includes(requestedMode)) {
+      throw Object.assign(
+        new Error(`Unsupported runtime_mode "${requestedMode}" for ${runtime}; supported: ${supportedModes.join(', ')}`),
+        { error_code: 'unsupported_runtime_mode' },
+      );
+    }
+  }
   async resolve(
     candidate: CanonicalAgentConfiguration,
     creating: boolean,
@@ -517,32 +552,7 @@ export class NodeConfiguration {
       throw Object.assign(new Error('SingleThread agents do not support worker_policy'), { error_code: 'invalid_agent_config' });
     }
     const mainRuntime = candidate.main_runtime ?? 'dsh';
-    if (candidate.runtime_mode !== null && candidate.runtime_mode !== undefined) {
-      const requestedMode = candidate.runtime_mode;
-      if (mainRuntime === 'dsh') {
-        if (!['ask', 'smart', 'full-auto'].includes(requestedMode)) {
-          throw Object.assign(
-            new Error(`Invalid DSH runtime_mode "${requestedMode}"; expected ask, smart, or full-auto`),
-            { error_code: 'invalid_runtime_mode' },
-          );
-        }
-      } else {
-        const catalogEntry = workerCatalog?.find(item => item.runtime === mainRuntime);
-        const supportedModes = catalogEntry?.available_modes?.length
-          ? catalogEntry.available_modes.map(m => m.id)
-          : mainRuntime === 'claude'
-            ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
-            : mainRuntime === 'codex'
-              ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
-              : undefined;
-        if (supportedModes && !supportedModes.includes(requestedMode)) {
-          throw Object.assign(
-            new Error(`Unsupported runtime_mode "${requestedMode}" for ${mainRuntime}; supported: ${supportedModes.join(', ')}`),
-            { error_code: 'unsupported_runtime_mode' },
-          );
-        }
-      }
-    }
+    this.assertSupportedRuntimeMode(mainRuntime, candidate.runtime_mode, workerCatalog);
     const enabledRuntimes = new Set(compatibleWorkerRuntimes(this.enabledWorkerRuntimes(), mainRuntime));
     if (candidate.execution_mode !== 'native' && candidate.worker_policy !== null) {
       if (mainRuntime !== 'dsh' && candidate.worker_policy.allowed_runtimes.includes('dsh')) {
@@ -607,32 +617,6 @@ export class NodeConfiguration {
               { error_code: 'invalid_agent_config' },
             );
           }
-        }
-      }
-    }
-    if (candidate.runtime_mode !== null && candidate.runtime_mode !== undefined) {
-      const requestedMode = candidate.runtime_mode;
-      if (mainRuntime === 'dsh') {
-        if (!['ask', 'smart', 'full-auto'].includes(requestedMode)) {
-          throw Object.assign(
-            new Error(`Invalid DSH runtime_mode "${requestedMode}"; expected ask, smart, or full-auto`),
-            { error_code: 'invalid_runtime_mode' },
-          );
-        }
-      } else {
-        const catalogEntry = workerCatalog?.find(item => item.runtime === mainRuntime);
-        const supportedModes = catalogEntry?.available_modes?.length
-          ? catalogEntry.available_modes.map(m => m.id)
-          : mainRuntime === 'claude'
-            ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
-            : mainRuntime === 'codex'
-              ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
-              : undefined;
-        if (supportedModes && !supportedModes.includes(requestedMode)) {
-          throw Object.assign(
-            new Error(`Unsupported runtime_mode "${requestedMode}" for ${mainRuntime}; supported: ${supportedModes.join(', ')}`),
-            { error_code: 'unsupported_runtime_mode' },
-          );
         }
       }
     }
@@ -1023,29 +1007,7 @@ export class NodeConfiguration {
         }
         for (const [rt, mode] of Object.entries(normalizedPatch) as [WorkerRuntime, string | null][]) {
           if (mode !== null) {
-            if (rt === 'dsh') {
-              if (!['ask', 'smart', 'full-auto'].includes(mode)) {
-                throw Object.assign(
-                  new Error(`Invalid DSH default mode "${mode}"`),
-                  { error_code: 'invalid_runtime_mode' },
-                );
-              }
-            } else {
-              const entry = workerCatalog?.find(item => item.runtime === rt);
-              const supported = entry?.available_modes?.length
-                ? entry.available_modes.map(m => m.id)
-                : rt === 'claude'
-                  ? ['default', 'acceptEdits', 'auto', 'bypassPermissions']
-                  : rt === 'codex'
-                    ? ['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access']
-                    : undefined;
-              if (supported && !supported.includes(mode)) {
-                throw Object.assign(
-                  new Error(`Unsupported default mode "${mode}" for ${rt}`),
-                  { error_code: 'unsupported_runtime_mode' },
-                );
-              }
-            }
+            this.assertSupportedRuntimeMode(rt, mode, workerCatalog);
           }
           const prevVal = prevDefaultModes[rt] ?? null;
           if (mode === null) {

@@ -102,8 +102,7 @@ export function configurationDependencies(ctx: ImContext): ConfigurationDependen
       if (!nodeId) return undefined;
       const conn = ctx.gateway.nodes.get(nodeId);
       if (!conn) return undefined;
-      const models = catalogReads(ctx).peekModels(nodeId, conn);
-      const list = models?.main_runtimes ?? models?.worker_runtimes;
+      const list = catalogReads(ctx).peekWorkerRuntimes(nodeId, conn);
       return list?.find(item => item.runtime === runtime);
     },
   };

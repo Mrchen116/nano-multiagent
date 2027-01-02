@@ -55,7 +55,7 @@ import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, typ
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentRuntimeSummaryBar, useRuntimeVerification, RuntimeFeedback, runtimeLabel, knownRuntimeRecoveryReason } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
-import { RuntimeModePicker } from "../shared/runtime-mode-picker";
+import { RuntimeModePicker, resolveModeOptionsForRuntime } from "../shared/runtime-mode-picker";
 import { consumerRuntimeDisplayName } from "../nodes/node-runtime-status";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -1662,10 +1662,14 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     },
     onSettled: () => check.cancel(),
     onSuccess: async (updated, next) => {
+      const switchedModeLabel = updated.effective_runtime_mode_label ?? updated.effective_runtime_mode;
       setSwitched(
         next.runtime_verification
           ? (zh ? "已切换至 " : "Switched to ") + runtimeLabel(updated, mainRuntimes, platformDefaultModel)
             + (next.runtime_verification.allow_unverified ? (zh ? "（未验证）" : " (unverified)") : "")
+            + (switchedModeLabel
+              ? (zh ? ` · 权限模式已重置为「${switchedModeLabel}」` : ` · Permission mode reset to "${switchedModeLabel}"`)
+              : "")
           : updated.mode_apply_timing === "next_turn"
             ? (zh ? "权限模式已保存，当前轮次结束后生效" : "Permission mode saved; takes effect next turn")
             : null,
@@ -2802,6 +2806,22 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
                 {t("agents.form.behavior.runtimeSwitchBody")}
               </p>
               <p className="mt-3 text-sm font-medium [overflow-wrap:anywhere]">{current} → {target}</p>
+              {(() => {
+                const targetRt = normalizedDraft.main_runtime ?? "dsh";
+                const targetEntry = mainRuntimes.find((item) => item.runtime === targetRt);
+                const resolved = resolveModeOptionsForRuntime(targetRt, targetEntry);
+                const targetModeOpt = resolved.defaultMode
+                  ? resolved.modes.find((m) => m.id === resolved.defaultMode)
+                  : undefined;
+                const targetModeLabel = targetModeOpt?.name ?? resolved.defaultMode ?? (zh ? "引擎默认" : "engine default");
+                return (
+                  <p className="mt-2 text-xs text-slate-500" data-testid="runtime-switch-mode-reset-note">
+                    {zh
+                      ? `跨引擎切换后，权限模式将自动重置为目标引擎的电脑默认（${targetModeLabel}）。`
+                      : `Switching engines resets permission mode to the target engine's computer default (${targetModeLabel}).`}
+                  </p>
+                );
+              })()}
             </div>
             <footer className="chat-modal-footer bg-white">
               <button

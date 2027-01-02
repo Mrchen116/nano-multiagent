@@ -145,5 +145,32 @@ describe('Node unified runtime permission modes (feat-1280)', () => {
     const legacyCc = config.runtime(canonicalAgentConfiguration({ agent_id: 'a3', workspace_root: ws, approval_mode: 'cc', runtime_mode: null }));
     expect(legacyCc.approval?.rules).toBe('cc');
     expect(legacyCc.approval?.localFullAuto).toBe(false);
+
+    // Pre-existing legacy approval_mode='codex' with runtime_mode=null inherits node default (G1-C1).
+    const legacyCodex = config.runtime(canonicalAgentConfiguration({ agent_id: 'a4', workspace_root: ws, approval_mode: 'codex', runtime_mode: null }));
+    expect(legacyCodex.approval?.localFullAuto).toBe(true);
+
+    // Probed custom ACP reporting available_modes: [] rejects arbitrary non-null runtime_mode (G1-W3a).
+    const emptyAcpCatalog = [
+      ...baseCatalog,
+      {
+        runtime: 'acp:empty' as const,
+        source: 'custom_acp' as const,
+        enabled: true,
+        available: true,
+        ready_for_main: true,
+        detail: 'ready',
+        resolved_path: '/bin/node',
+        model_probe_status: 'ready' as const,
+        default_model: null,
+        models: [],
+        available_modes: [],
+        default_mode: null,
+        checked_at: null,
+      },
+    ];
+    await expect(
+      config.persistRuntimeSettings({ runtime_default_modes: { 'acp:empty': 'turbo' } }, emptyAcpCatalog),
+    ).rejects.toMatchObject({ error_code: 'unsupported_runtime_mode' });
   });
 });

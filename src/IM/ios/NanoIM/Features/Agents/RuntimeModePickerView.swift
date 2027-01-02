@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// Pending escalation preserves the raw draft value (`""` for inherit) separately from the resolved mode option.
+struct PendingModeEscalation: Identifiable, Equatable {
+    let rawValue: String
+    let option: RuntimeModeOption
+    var id: String { "\(rawValue)::\(option.id)" }
+}
+
 /// Native iOS permission mode selector row with sheet picker and elevated-tier confirmation.
 struct RuntimeModePickerRow: View {
     let runtime: String
@@ -12,7 +19,7 @@ struct RuntimeModePickerRow: View {
     let onChange: (String) -> Void
 
     @State private var showSheet = false
-    @State private var pendingEscalation: RuntimeModeOption? = nil
+    @State private var pendingEscalation: PendingModeEscalation? = nil
 
     private var options: [RuntimeModeOption] {
         RuntimeModeCatalog.options(for: runtime, catalogItem: catalogItem)
@@ -76,7 +83,7 @@ struct RuntimeModePickerRow: View {
                     let nextRisk = nextOpt?.risk_tier ?? RuntimeModeCatalog.inferRiskTier(nextEffectiveID ?? "")
                     showSheet = false
                     if nextRisk == "elevated" && currentRisk != "elevated", let nextOpt {
-                        pendingEscalation = nextOpt
+                        pendingEscalation = PendingModeEscalation(rawValue: next, option: nextOpt)
                     } else {
                         onChange(next)
                     }
@@ -93,9 +100,9 @@ struct RuntimeModePickerRow: View {
         ) { target in
             Button(L("取消", "Cancel"), role: .cancel) { pendingEscalation = nil }
             Button(L("确认切换", "Switch mode")) {
-                let id = target.id
+                let rawValue = target.rawValue
                 pendingEscalation = nil
-                onChange(id)
+                onChange(rawValue)
             }
         } message: { target in
             let sharedNote = collaborationScope != "owner_only"
@@ -103,8 +110,8 @@ struct RuntimeModePickerRow: View {
                 : ""
             Text(
                 L(
-                    "即将切换至「\(target.displayLabel)」。本地工作区常规文件与命令将不再逐次弹窗确认；PA 入站/出站审核与产品安全红线仍独立生效。\(sharedNote)",
-                    "Switching to \"\(target.displayLabel)\" skips per-action prompts for local workspace tools. PA review and product safety redlines remain independent.\(sharedNote)"
+                    "即将切换至「\(target.option.displayLabel)」。本地工作区常规文件与命令将不再逐次弹窗确认；PA 入站/出站审核与产品安全红线仍独立生效。\(sharedNote)",
+                    "Switching to \"\(target.option.displayLabel)\" skips per-action prompts for local workspace tools. PA review and product safety redlines remain independent.\(sharedNote)"
                 )
             )
         }
@@ -215,11 +222,12 @@ struct ChatPermissionModeButton: View {
     let client: IMClient
     let agentID: String
     let variant: Variant
+    var isPersonal: Bool = false
 
     @State private var snapshot: AgentConfigSnapshot? = nil
     @State private var showSheet = false
     @State private var saving = false
-    @State private var pendingEscalation: RuntimeModeOption? = nil
+    @State private var pendingEscalation: PendingModeEscalation? = nil
     @State private var feedbackMessage: String? = nil
 
     private var mainRuntime: String { snapshot?.config.main_runtime ?? "dsh" }
@@ -294,6 +302,17 @@ struct ChatPermissionModeButton: View {
             // Only the agent owner can fetch /settings; non-owners get 404/403 and see nothing.
             snapshot = try? await client.get("/im/v1/agents/\(agentID.pathComponent)/settings")
         }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentConfigUpdated)) { event in
+            guard let data = event.userInfo?["data"] as? JSONValue,
+                  data["agent_id"].stringValue == agentID else { return }
+            Task { snapshot = try? await client.get("/im/v1/agents/\(agentID.pathComponent)/settings") }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenNodeCapabilitiesUpdated)) { event in
+            guard let data = event.userInfo?["data"] as? JSONValue,
+                  let nodeID = data["node_id"].stringValue,
+                  snapshot?.config.node_id == nodeID else { return }
+            Task { snapshot = try? await client.get("/im/v1/agents/\(agentID.pathComponent)/settings") }
+        }
         .sheet(isPresented: $showSheet) {
             if let snap = snapshot {
                 let runtimeName = WorkerRuntimeOrder.displayName(mainRuntime, catalog: catalogItem.map { [$0] })
@@ -314,7 +333,7 @@ struct ChatPermissionModeButton: View {
                         let nextRisk = nextOpt?.risk_tier ?? RuntimeModeCatalog.inferRiskTier(nextEffectiveID ?? "")
                         showSheet = false
                         if nextRisk == "elevated" && currentRisk != "elevated", let nextOpt {
-                            pendingEscalation = nextOpt
+                            pendingEscalation = PendingModeEscalation(rawValue: next, option: nextOpt)
                         } else {
                             Task { await applyMode(next) }
                         }
@@ -332,9 +351,9 @@ struct ChatPermissionModeButton: View {
         ) { target in
             Button(L("取消", "Cancel"), role: .cancel) { pendingEscalation = nil }
             Button(L("确认切换", "Switch mode")) {
-                let id = target.id
+                let rawValue = target.rawValue
                 pendingEscalation = nil
-                Task { await applyMode(id) }
+                Task { await applyMode(rawValue) }
             }
         } message: { target in
             let shared = (snapshot?.config.collaboration_scope ?? "owner_only") != "owner_only"
@@ -343,8 +362,8 @@ struct ChatPermissionModeButton: View {
                 : ""
             Text(
                 L(
-                    "即将切换至「\(target.displayLabel)」。本地工作区常规文件与命令将不再逐次弹窗确认；PA 入站/出站审核与产品安全红线仍独立生效。\(sharedNote)",
-                    "Switching to \"\(target.displayLabel)\" skips per-action prompts for local workspace tools. PA review and product safety redlines remain independent.\(sharedNote)"
+                    "即将切换至「\(target.option.displayLabel)」。本地工作区常规文件与命令将不再逐次弹窗确认；PA 入站/出站审核与产品安全红线仍独立生效。\(sharedNote)",
+                    "Switching to \"\(target.option.displayLabel)\" skips per-action prompts for local workspace tools. PA review and product safety redlines remain independent.\(sharedNote)"
                 )
             )
         }
@@ -368,9 +387,13 @@ struct ChatPermissionModeButton: View {
         defer { saving = false }
         var draft = snap.config.draft
         draft.runtime_mode = nextMode
+        let effectivePersonal = isPersonal || snap.config.tool_allowlist.contains(where: {
+            ["agent_creation", "agent_management", "node_management"].contains($0)
+        })
         let body = draft.payload(
             version: snap.config.profile_version,
             creating: false,
+            personal: effectivePersonal,
             capabilities: snap.live_capabilities
         )
         do {

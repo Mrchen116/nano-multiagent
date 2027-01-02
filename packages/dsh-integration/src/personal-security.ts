@@ -720,7 +720,7 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
         changes: {
           type: 'object',
           additionalProperties: true,
-          description: 'Approval strategy is read-only. Partial patch (null clears). Allowed keys: display_name, description, main_runtime, default_model, model_fallbacks, reasoning_effort, collaboration_scope, skills, tool_allowlist, features, execution_mode (native|super), worker_policy, heartbeat.',
+          description: 'Partial patch (null clears). Allowed keys: display_name, description, main_runtime, runtime_mode (permission mode; changing requires owner approval card via crewden agent.update), default_model, model_fallbacks, reasoning_effort, collaboration_scope, skills, tool_allowlist, features, execution_mode (native|super), worker_policy, heartbeat. Legacy approval_mode is retired/read-only.',
         },
         expected_role_version: { anyOf: [{ type: 'string' }, { type: 'null' }] },
         content: { type: 'string', description: 'ROLE.md (<=2000 UTF-16; "" clears).' },

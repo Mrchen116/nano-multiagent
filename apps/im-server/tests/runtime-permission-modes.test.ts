@@ -203,6 +203,32 @@ describe('IM server unified runtime permission modes (feat-1280)', () => {
       }),
     ).rejects.toMatchObject({ statusCode: 409, detail: { code: 'owner_card_required' } });
 
+    // PA agent_management(list) exposes runtime_mode and effective_runtime_mode* reflecting node default override (G1-H1).
+    const listed = await f.service.handle(f.principal, 'pa.agent.management', {
+      ...f.args,
+      action: 'list',
+    });
+    const managedSummary = listed.agents.find((a: any) => a.agent_id === 'managed');
+    expect(managedSummary).toMatchObject({
+      main_runtime: 'dsh',
+      runtime_mode: null,
+      effective_runtime_mode: 'smart',
+      effective_runtime_mode_label: '智能守护（推荐）',
+      effective_runtime_mode_risk: 'balanced',
+    });
+
+    // PA agent_management(get) also populates effective_runtime_mode from live capabilities.
+    const got = await f.service.handle(f.principal, 'pa.agent.management', {
+      ...f.args,
+      action: 'get',
+      target_agent_id: 'managed',
+    });
+    expect(got.agent).toMatchObject({
+      runtime_mode: null,
+      effective_runtime_mode: 'smart',
+      effective_runtime_mode_risk: 'balanced',
+    });
+
     // PA cannot change its OWN runtime_mode via crewden pa.update (403 personal_permission_change_requires_owner).
     const paProfile = await f.service.handle(f.principal, 'pa.operation', {
       ...f.args,

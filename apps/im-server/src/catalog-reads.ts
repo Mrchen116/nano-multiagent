@@ -1,4 +1,4 @@
-import {inspectionTimeouts} from '@nano/product-contracts';
+import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
 import type {WireLiveModels} from '@nano/product-contracts/im-control-http';
 import {randomUUID} from 'node:crypto';
 import type {ImContext} from './context.js';
@@ -85,6 +85,20 @@ export class CatalogReads {
   peekModels(nodeId: string, connection: object): WireLiveModels | undefined {
     const slot = this.modelSlots.get(nodeId);
     return slot && slot.connection === connection ? freshModels(slot) : undefined;
+  }
+
+  /** Read cached worker/main runtime catalog entries from either the model cache or any fresh capabilities slot. */
+  peekWorkerRuntimes(nodeId: string, connection: object): WorkerRuntimeCatalogItem[] | undefined {
+    const models = this.peekModels(nodeId, connection);
+    const fromModels = (models?.main_runtimes ?? models?.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+    if (fromModels && fromModels.length > 0) return fromModels;
+    for (const slot of this.slots.values()) {
+      if (slot.scope.node_id !== nodeId || slot.scope.connection !== connection) continue;
+      const fresh = freshResult(slot);
+      const list = (fresh?.capabilities.main_runtimes ?? fresh?.capabilities.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+      if (list && list.length > 0) return list;
+    }
+    return fromModels;
   }
 
   /** Record a fresh node model catalog snapshot observed from either `node.models.catalog` or a full catalog read. */

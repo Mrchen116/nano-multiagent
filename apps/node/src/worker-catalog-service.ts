@@ -433,7 +433,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
           && changedModesSet.has('dsh')
         ) {
           const stored = configuration.current(agentCfg.agentId);
-          if (stored && !stored.runtime_mode && stored.approval_mode === null) {
+          if (stored && !stored.runtime_mode && stored.approval_mode !== 'cc') {
             const refreshed = configuration.runtime(stored);
             agentCfg.approval = refreshed.approval;
             inheritingDshUpdates.push(refreshed);

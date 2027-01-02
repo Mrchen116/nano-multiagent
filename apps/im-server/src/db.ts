@@ -38,7 +38,6 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   }
   if (tables.has("pa_source_events")) {
     addColumn("pa_source_events", "dedupe_key", "TEXT");
-  addColumn("agent_profiles", "runtime_mode", "TEXT");
   }
   if (tables.has("agent_work_events")) {
     addColumn("agent_work_events", "canonical_seq", "INTEGER");

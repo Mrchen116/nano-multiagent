@@ -288,7 +288,8 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       const caps = await readNodeCapabilitiesRaw(ctx, id, owner);
       const runtimesList = (Array.isArray(caps.main_runtimes) ? caps.main_runtimes : caps.worker_runtimes) as import('@nano/product-contracts').WorkerRuntimeCatalogItem[] | undefined;
       const runtimeItem = runtimesList?.find(item => item.runtime === mainRuntime);
-      if (runtimeItem?.available_modes && runtimeItem.available_modes.length > 0 && !runtimeItem.available_modes.some(m => m.id === b.runtime_mode)) {
+      const probedReady = runtimeItem && (runtimeItem.model_probe_status === 'ready' || runtimeItem.model_probe_status === 'cached');
+      if (runtimeItem?.available_modes && (runtimeItem.available_modes.length > 0 || probedReady) && !runtimeItem.available_modes.some(m => m.id === b.runtime_mode)) {
         fail(422, {
           code: 'unsupported_runtime_mode',
           message: `Unsupported runtime_mode "${b.runtime_mode}" for ${mainRuntime}`,

@@ -88,8 +88,8 @@ export function ElevatedModeConfirmDialog({
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="chat-modal-backdrop" />
-        <Dialog.Content className="chat-modal" data-testid="elevated-mode-confirm-dialog">
+        <Dialog.Overlay className="rt-mode-confirm-backdrop" />
+        <Dialog.Content className="chat-modal rt-mode-confirm-modal" data-testid="elevated-mode-confirm-dialog">
           <header className="chat-modal-header">
             <Dialog.Title>
               {zh ? "确认切换至高权限模式" : "Confirm elevated permission mode"}

@@ -153,6 +153,27 @@ function AgentPermissionModeTriggerInner({
         execution_mode: cfg.execution_mode,
         worker_policy: cfg.worker_policy,
       });
+      queryClient.setQueryData(["settings", "agents", agentId, "detail-state"], (prev: unknown) => {
+        if (!prev || typeof prev !== "object") return prev;
+        const record = prev as { config?: Record<string, unknown> };
+        if (!record.config) return prev;
+        return { ...record, config: { ...record.config, ...updated } };
+      });
+      queryClient.setQueryData(["settings", "agents"], (prev: unknown) => {
+        if (!Array.isArray(prev)) return prev;
+        return prev.map((item) =>
+          item && typeof item === "object" && (item as { agent_id?: string }).agent_id === agentId
+            ? {
+                ...item,
+                runtime_mode: updated.runtime_mode ?? null,
+                effective_runtime_mode: updated.effective_runtime_mode ?? null,
+                effective_runtime_mode_label: updated.effective_runtime_mode_label ?? null,
+                effective_runtime_mode_risk: updated.effective_runtime_mode_risk ?? null,
+                profile_version: updated.profile_version,
+              }
+            : item,
+        );
+      });
       setOpen(false);
       const nextLabel =
         updated.effective_runtime_mode_label

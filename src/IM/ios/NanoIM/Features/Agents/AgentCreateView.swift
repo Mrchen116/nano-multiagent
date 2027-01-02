@@ -516,7 +516,7 @@ struct AgentCreateView: View {
             RuntimeModePickerRow(
                 runtime: draft.main_runtime,
                 runtimeDisplayName: WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: capabilities?.main_runtimes ?? capabilities?.worker_runtimes),
-                catalogItem: catalog.entry(draft.main_runtime),
+                catalogItem: (capabilities?.main_runtimes ?? capabilities?.worker_runtimes)?.first(where: { $0.runtime == draft.main_runtime }),
                 value: draft.runtime_mode,
                 legacyApprovalMode: nil,
                 collaborationScope: draft.collaboration_scope,

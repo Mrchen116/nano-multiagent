@@ -39,6 +39,7 @@ import {
   normalizeMainRuntimeTransition,
   optionalText,
   profileResponse,
+  resolveEffectiveRuntimeModeMeta,
   type AgentProfileView,
 } from './control.js';
 import { conversationAccess } from './conversation-access.js';
@@ -691,13 +692,19 @@ export class PersonalAgentManagement {
       return {
         agents: rows.map(row => {
           const profile = row as unknown as AgentProfileRecord;
+          const mainRuntime = (profile.main_runtime ?? 'dsh') as MainAgentRuntime;
+          const connection = settingsConnection(ctx, profile);
+          const catalogItem = connection && profile.node_id
+            ? catalogReads(ctx).peekWorkerRuntimes(profile.node_id, connection)?.find(item => item.runtime === mainRuntime)
+            : undefined;
+          const modeMeta = resolveEffectiveRuntimeModeMeta(mainRuntime, profile.runtime_mode, profile.approval_mode, catalogItem);
           return {
             agent_id: profile.agent_id,
             display_name: profile.display_name,
             description: profile.description,
             node_id: profile.node_id,
             node_name: formatNodeName(row.node_alias, row.node_name, profile.node_id),
-            node_online: Boolean(settingsConnection(ctx, profile)),
+            node_online: Boolean(connection),
             ...managedAgentPresence(ctx.db, profile.agent_id, row.node_record_status),
             lifecycle_desired: row.lifecycle_desired === 'disabled' ? 'disabled' : 'enabled',
             lifecycle_observed: normalizeObservedState(row.lifecycle_observed),
@@ -705,7 +712,11 @@ export class PersonalAgentManagement {
             workspace_is_default: profile.workspace_is_default == null ? null : Boolean(profile.workspace_is_default),
             work_mode: profile.work_mode,
             ...(profile.work_mode === 'global' ? {execution_mode:profile.execution_mode ?? 'super'} : {}),
-            main_runtime: profile.main_runtime ?? 'dsh',
+            main_runtime: mainRuntime,
+            runtime_mode: optionalText(profile.runtime_mode),
+            effective_runtime_mode: modeMeta.effective_runtime_mode,
+            effective_runtime_mode_label: modeMeta.effective_runtime_mode_label,
+            effective_runtime_mode_risk: modeMeta.effective_runtime_mode_risk,
             collaboration_scope: profile.collaboration_scope,
             default_model: profile.default_model,
             profile_version: profile.profile_version,
@@ -743,7 +754,11 @@ export class PersonalAgentManagement {
           : rawRole;
 
       const latestPending = activeConfigOperation(ctx.db, profile.agent_id, ownerId);
-      const view = projectManagedAgent(profileResponse(profile, true));
+      const mainRuntime = (profile.main_runtime ?? 'dsh') as MainAgentRuntime;
+      const liveRuntimes = (catalogResult.capabilities?.worker_runtimes as import('@nano/product-contracts').WorkerRuntimeCatalogItem[] | undefined)
+        ?? (connection && profile.node_id ? catalogReads(ctx).peekWorkerRuntimes(profile.node_id, connection) : undefined);
+      const runtimeCatalogItem = liveRuntimes?.find(item => item.runtime === mainRuntime);
+      const view = projectManagedAgent(profileResponse(profile, true, runtimeCatalogItem));
       const urls = buildUrls(ctx, ownerUserId, ownerId, profile);
       const lifecycleState = projectLifecycle(lifecycle(ctx.db, profile.agent_id));
       const nodeInfo = {

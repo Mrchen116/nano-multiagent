@@ -14,6 +14,15 @@ struct NodeRuntimeSettingsView: View {
     @State private var refreshing = false
     @State private var error: String?
     @State private var success: String?
+    @State private var pendingModeEscalation: PendingNodeModeEscalation? = nil
+
+    private struct PendingNodeModeEscalation: Identifiable {
+        let runtime: String
+        let runtimeName: String
+        let modeID: String
+        let option: RuntimeModeOption
+        var id: String { "\(runtime)::\(modeID)" }
+    }
 
     private var dirty: Bool { capabilities != nil && draft != baseline }
     private var updateBlocked: Bool {
@@ -124,9 +133,11 @@ struct NodeRuntimeSettingsView: View {
 
                         let modeOptions = RuntimeModeCatalog.options(for: rt, catalogItem: entry)
                         if available && (!modeOptions.isEmpty || rt == "dsh") {
-                            let storedNodeMode = draft.runtime_default_modes[rt] ?? entry?.default_mode ?? nil
+                            let hasLocalOverride = draft.runtime_default_modes.keys.contains(rt)
+                            let storedNodeMode: String? = hasLocalOverride ? (draft.runtime_default_modes[rt] ?? nil) : entry?.default_mode
                             let effectiveDefaultID = storedNodeMode ?? RuntimeModeCatalog.effectiveDefaultMode(for: rt, catalogItem: entry)
                             let effectiveOpt = RuntimeModeCatalog.resolveOption(runtime: rt, modeID: effectiveDefaultID, catalogItem: entry)
+                            let currentRisk = effectiveOpt?.risk_tier ?? RuntimeModeCatalog.inferRiskTier(effectiveDefaultID ?? "")
                             let effectiveLabel = effectiveOpt?.displayLabel ?? L("引擎默认", "Engine default")
                             HStack {
                                 Text(L("默认权限模式", "Default permission mode"))
@@ -135,10 +146,17 @@ struct NodeRuntimeSettingsView: View {
                                 Spacer()
                                 Menu {
                                     Picker(L("默认权限模式", "Default permission mode"), selection: Binding<String>(
-                                        get: { (draft.runtime_default_modes[rt] ?? nil) ?? "" },
+                                        get: { storedNodeMode ?? "" },
                                         set: { next in
                                             success = nil; error = nil
-                                            draft.runtime_default_modes[rt] = next.isEmpty ? nil : next
+                                            let nextOpt = RuntimeModeCatalog.resolveOption(runtime: rt, modeID: next.isEmpty ? nil : next, catalogItem: entry)
+                                            let nextRisk = nextOpt?.risk_tier ?? RuntimeModeCatalog.inferRiskTier(next)
+                                            if !next.isEmpty && nextRisk == "elevated" && currentRisk != "elevated", let nextOpt {
+                                                let rtName = WorkerRuntimeOrder.displayName(rt, catalog: capabilities.worker_runtimes)
+                                                pendingModeEscalation = PendingNodeModeEscalation(runtime: rt, runtimeName: rtName, modeID: next, option: nextOpt)
+                                            } else {
+                                                draft.runtime_default_modes[rt] = next.isEmpty ? nil : next
+                                            }
                                         }
                                     )) {
                                         Text(L("跟随引擎默认", "Follow engine default")).tag("")
@@ -263,6 +281,27 @@ struct NodeRuntimeSettingsView: View {
         .task(id: "\(node.node_id):\(editable)") {
             if editable { await load() }
         }
+        .alert(
+            L("确认设为高权限默认模式", "Confirm elevated default mode"),
+            isPresented: Binding(
+                get: { pendingModeEscalation != nil },
+                set: { if !$0 { pendingModeEscalation = nil } }
+            ),
+            presenting: pendingModeEscalation
+        ) { target in
+            Button(L("取消", "Cancel"), role: .cancel) { pendingModeEscalation = nil }
+            Button(L("确认切换", "Switch mode")) {
+                draft.runtime_default_modes[target.runtime] = target.modeID
+                pendingModeEscalation = nil
+            }
+        } message: { target in
+            Text(
+                L(
+                    "即将把此电脑「\(target.runtimeName)」的默认权限模式设为「\(target.option.displayLabel)」，所有跟随电脑默认的该引擎助手都会受影响；PA 入站/出站审核与产品安全红线仍独立生效。",
+                    "Setting \"\(target.runtimeName)\" default permission mode to \"\(target.option.displayLabel)\" affects all inheriting assistants on this computer. PA review and product safety redlines remain independent."
+                )
+            )
+        }
     }
 
     @MainActor private func load() async {
@@ -272,14 +311,10 @@ struct NodeRuntimeSettingsView: View {
             let caps = try await client.nodeCapabilities(nodeID: node.node_id)
             capabilities = caps
             let enabled = (caps.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
-            let defaultModes = Dictionary(uniqueKeysWithValues: (caps.worker_runtimes ?? []).compactMap { item -> (String, String?)? in
-                guard let m = item.default_mode, !m.isEmpty else { return nil }
-                return (item.runtime, m)
-            })
             let initial = NodeRuntimeSettingsDraft(
                 worker_runtimes: enabled.isEmpty ? ["dsh"] : WorkerRuntimeOrder.ordered(enabled),
                 tool_approval_model: caps.tool_approval_model ?? "",
-                runtime_default_modes: defaultModes
+                runtime_default_modes: [:]
             )
             baseline = initial
             if !wasDirty { draft = initial }
@@ -308,14 +343,10 @@ struct NodeRuntimeSettingsView: View {
             capabilities?.tool_approval_model = res.tool_approval_model
             capabilities?.guardrail = res.guardrail
             let enabled = res.worker_runtimes.filter(\.enabled).map(\.runtime)
-            let nextDefaultModes = res.runtime_default_modes ?? Dictionary(uniqueKeysWithValues: res.worker_runtimes.compactMap { item -> (String, String?)? in
-                guard let m = item.default_mode, !m.isEmpty else { return nil }
-                return (item.runtime, m)
-            })
             let committed = NodeRuntimeSettingsDraft(
                 worker_runtimes: enabled.isEmpty ? draft.worker_runtimes : WorkerRuntimeOrder.ordered(enabled),
                 tool_approval_model: res.tool_approval_model ?? "",
-                runtime_default_modes: nextDefaultModes
+                runtime_default_modes: [:]
             )
             baseline = committed
             draft = committed
