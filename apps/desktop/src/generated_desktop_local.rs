@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 17 } else { 16 };
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 18 } else { 17 };
 
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
@@ -200,7 +200,8 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("capabilities").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("imageViewer").is_none_or(|v| v.is_boolean())
         && obj.get("directoryPicker").is_none_or(|v| v.is_boolean())
-        && obj.get("externalOAuth").is_none_or(|v| v.is_boolean())))
+        && obj.get("externalOAuth").is_none_or(|v| v.is_boolean())
+        && obj.get("notificationPreferences").is_none_or(|v| v.is_boolean())))
         && obj.get("seedReady").is_none_or(|v| v.is_boolean())
         && obj.get("seedError").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("hostLogPath").is_none_or(|v| v.is_string())
@@ -244,7 +245,8 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("soloStartupState").is_none_or(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("soloStartupError").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("lastRemoteImOrigin").is_none_or(|v| v.is_string() || v.is_null())
-        && obj.get("displayZoomPercent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150)))
+        && obj.get("displayZoomPercent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 80 && n <= 150))
+        && obj.get("notificationPopupMode").is_none_or(|v| matches!(v.as_str(), Some("all" | "important" | "none"))))
 }
 
 fn admin_inspect_input(v: &Value) -> bool {

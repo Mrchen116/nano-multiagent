@@ -393,6 +393,27 @@ pub fn render_windows_tray_icon_rgba(
     Ok((rgba, width, height))
 }
 
+/// Render the platform-appropriate tray / menu bar icon RGBA bytes and template flag.
+///
+/// - On Windows: always uses the colorful brand icon (`is_template = false`), compositing the
+///   red unread dot when `show_unread_dot` is `true`.
+/// - On macOS: uses the monochrome menu-bar template icon (`is_template = true`) when idle so
+///   AppKit adapts cleanly to light/dark menu bars, and switches atomically to the high-contrast
+///   brand icon with `#F04438` red dot (`is_template = false`) when `show_unread_dot` is `true`.
+pub fn render_tray_icon_for_platform(
+    is_macos: bool,
+    template_png: &[u8],
+    color_png: &[u8],
+    show_unread_dot: bool,
+) -> Result<(Vec<u8>, u32, u32, bool), String> {
+    if is_macos && !show_unread_dot {
+        let base = tauri::image::Image::from_bytes(template_png).map_err(|e| e.to_string())?;
+        return Ok((base.rgba().to_vec(), base.width(), base.height(), true));
+    }
+    let (rgba, width, height) = render_windows_tray_icon_rgba(color_png, show_unread_dot)?;
+    Ok((rgba, width, height, false))
+}
+
 /// Apply a Windows native taskbar highlight or stop command directly via Win32 `FlashWindowEx`.
 ///
 /// Using `FlashWindowEx` directly ensures `FLASHW_STOP` executes unconditionally even when the

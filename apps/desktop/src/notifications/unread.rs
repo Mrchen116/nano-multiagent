@@ -388,7 +388,7 @@ impl NotificationCenterState {
     }
 
     #[cfg(test)]
-    pub(super) fn take_delivered_notifications(&self) -> Vec<super::DesktopNotificationRecord> {
+    pub(crate) fn take_delivered_notifications(&self) -> Vec<super::DesktopNotificationRecord> {
         std::mem::take(&mut *self.delivered_notifications.lock().unwrap())
     }
 

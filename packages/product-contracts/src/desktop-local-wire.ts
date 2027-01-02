@@ -207,10 +207,13 @@ export type DesktopWorkspaceMode = z.output<typeof desktopWorkspaceModes>;
 export type DesktopSoloStartupState = z.output<typeof desktopSoloStartupStates>;
 
 export const desktopDisplayZoomPercent = int.min(80).max(150);
+export const desktopNotificationPopupMode = z.enum(['all', 'important', 'none']);
+export type DesktopNotificationPopupMode = z.output<typeof desktopNotificationPopupMode>;
 export const desktopShellCapabilities = z.object({
   imageViewer: bool.optional(),
   directoryPicker: bool.optional(),
   externalOAuth: bool.optional(),
+  notificationPreferences: bool.optional(),
 });
 export type DesktopShellCapabilities = z.output<typeof desktopShellCapabilities>;
 export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
@@ -230,6 +233,7 @@ export const desktopBootPayload = z.object({
   soloStartupState:desktopSoloStartupStates.optional(), soloStartupError:str.nullable().optional(),
   lastRemoteImOrigin:str.nullable().optional(),
   displayZoomPercent:desktopDisplayZoomPercent.optional(),
+  notificationPopupMode:desktopNotificationPopupMode.optional(),
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 

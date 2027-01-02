@@ -119,8 +119,6 @@ pub(super) fn deliver_os_notification(
     active: &ActiveDaemonSession,
     item: &DesktopNotificationRecord,
 ) {
-    #[cfg(test)]
-    host.notification_center.record_delivered_notification(item.clone());
     let is_zero_unread_alert = !host
         .notification_center
         .has_unread_for_route(&item.target_route);
@@ -132,6 +130,12 @@ pub(super) fn deliver_os_notification(
             Some(&meta),
         );
     });
+    let popup_mode = super::preferences::effective_notification_popup_mode(host);
+    if !popup_mode.allows_os_popup(&item.kind) {
+        return;
+    }
+    #[cfg(test)]
+    host.notification_center.record_delivered_notification(item.clone());
     if !os_notification_center_allowed(&host.paths, true) {
         return;
     }

@@ -21,6 +21,7 @@ pub(super) fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cf
             "imageViewer": true,
             "directoryPicker": true,
             "externalOAuth": true,
+            "notificationPreferences": true,
         },
         "seedReady": state.is_seed_ready(),
         "seedError": state.seed_error(),
@@ -38,6 +39,7 @@ pub(super) fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cf
         "soloStartupError": if cfg.is_solo() { solo_state.error() } else { None },
         "lastRemoteImOrigin": cfg.last_remote_im_origin,
         "displayZoomPercent": crate::display_zoom::clamp_display_zoom(cfg.display_zoom_percent),
+        "notificationPopupMode": cfg.notification_popup_mode.as_str(),
     });
     // Legacy or hand-edited sessions.json may contain a partial/corrupt cached_user; drop it cleanly instead of panicking.
     if !generated_desktop_local::valid_desktop_boot(&payload) {
