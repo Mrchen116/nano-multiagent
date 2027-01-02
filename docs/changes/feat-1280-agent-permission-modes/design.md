@@ -8,148 +8,187 @@
 
 ### 涉及范围
 
-- **共享契约与校验生成** (`packages/product-contracts/src/`、`scripts/generate-client-contracts.ts`、`src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`)：定义引擎能力目录 (`worker-runtimes.ts`)、Agent 配置规范化与摘要 (`configuration.ts`)、IM HTTP 控制目录 (`im-control-catalog.ts`)、节点配置 RPC (`configuration-rpc.ts` / `node-rpc.ts`) 与系统提示类型。
-- **节点配置与引擎目录探测** (`apps/node/src/`：`worker-models.ts`、`worker-catalog-service.ts`、`configuration.ts`、`capabilities.ts`、`capability-requests.ts`、`agent-configuration-service.ts`、`local-admin.ts`)：探测本机外部 CLI / 自定义 ACP 能力与可选模式、校验并持久化 Agent 与节点配置、将更新推送到 DSH 分区与 `CliMainRuntime`。
-- **外部 CLI / ACP 运行时** (`packages/cli-runtime/src/`：`drivers/drivers.ts`、`drivers/acp-driver.ts`、`drivers/acp-driver-helpers.ts`、`runtime/cli-main-runtime.ts`)：当前将 Codex 写死 `workspace-write + on-request + auto_review`，Claude Code 写死 `--permission-mode auto` + `set_permission_mode('auto')`，Antigravity 写死 ACP `mode: 'auto'`，自定义 ACP 仅读取节点级 `acpLaunch.mode`；`CliMainRuntime.registerAgent` 仅检查 `model`/`reasoningEffort`/`revision` 变化且尚未对 `runtimeMode` 提供同会话热切。
-- **内置 DSH 审批与安全门禁** (`packages/dsh-integration/src/`：`policy/approval.ts`、`policy/codex.ts`、`policy/codex-context.ts`、`index.ts`)：当前 `dangerouslySkipPermissions` 判断排在 `propose_event_source`、`external_credential`、`dynamic_mcp`、`mcp__*`、`thread_reply` 与非 PA `send_message` 审核之前；且 `route()` 对 `config.mode === 'global'` 一律返回 `'return_to_agent'`，导致 Global / PA 关闭自动审批后无法向主人发私聊审批卡。
-- **IM 服务端与 PA 管理** (`apps/im-server/src/`：`schema.sql`、`control.ts`、`control-routes.ts`、`agent-creation.ts`、`agent-settings.ts`、`configuration-input.ts`、`configuration-records.ts`、`pa-agent-management.ts`、`agent-deletion.ts`、`scripts/contract-inventory/pa-coverage.ts`)：持久化 Agent 配置、处理跨引擎重置、输出仅主人可见系统通知、约束 PA 代管边界。
-- **随包内置 Skill** (`packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md`、`nano-agent-management/SKILL.md`、`packages/personal-assistant/assets/skills/nanoassistant-docs/references/`)：同步说明全引擎权限模式含义与 PA 代管边界。
-- **Web / Desktop 共享前端** (`src/IM/frontend/src/features/settings/nodes/custom-acp-mode-controls.tsx`、`custom-acp-worker-modal.tsx`、`features/settings/agents/{agent-create-page,agent-detail-page,agent-behavior-fields,agent-draft-fields,agent-settings-comparison}.tsx`、`features/chat/components/{message-pane-header,permission-card,system-notice}.tsx`、`features/chat/chat-api.ts`)。
+- **共享契约与校验生成** (`packages/product-contracts/src/`：`worker-runtimes.ts`、`configuration.ts`、`im-control-catalog.ts`、`im-chat-http.ts`、`chat.ts`、`chat-codec.ts`、`configuration-rpc.ts`、`node-rpc.ts`、`desktop-local-wire.ts`，及 `scripts/generate-client-contracts.ts`、`src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`)：扩展全引擎模式目录、Agent `runtime_mode` 字段、节点默认模式更新、DSH 主助手审批卡帧（支持 `runtime: 'dsh'`）与权限变更系统通知 schema。
+- **节点配置、引擎目录探测与本地桥接** (`apps/node/src/`：`worker-models.ts`、`worker-catalog-service.ts`、`configuration.ts`、`capabilities.ts`、`capability-requests.ts`、`agent-configuration-service.ts`、`local-admin.ts`、`local-admin-bridge.ts`、`local-bridge.ts`)：探测本机各引擎能力与可选模式、持久化节点级引擎默认模式与单 Agent `runtime_mode`、向活跃 DSH 分区与 `CliMainRuntime` 推送热更新。
+- **外部 CLI / ACP 运行时** (`packages/cli-runtime/src/`：`drivers/drivers.ts`、`drivers/acp-driver.ts`、`drivers/acp-driver-helpers.ts`、`runtime/cli-main-runtime.ts`)：当前将 Codex 写死 `workspace-write + on-request + auto_review`（`drivers.ts:517-520`），Claude Code 写死 `--permission-mode auto` + `set_permission_mode('auto')`（`drivers.ts:628,895`），Antigravity 写死 ACP `mode: 'auto'`（`drivers.ts:951`），自定义 ACP 仅读取节点级 `acpLaunch.mode`；`CliMainRuntime.registerAgent`（`cli-main-runtime.ts:449`）当前把 `prev.revision !== config.revision` 一律并入 `modelChanged` 导致热切可能误休眠活进程，挂起审批集合名为 `pendingApprovals`。
+- **内置 DSH 审批与安全门禁** (`packages/dsh-integration/src/`：`policy/approval.ts`、`policy/codex.ts`、`policy/codex-context.ts`、`agent-config.ts`、`index.ts`)：
+  1. `approval.ts:340` 的 `dangerouslySkipPermissions` 判断排在 `propose_event_source`、`external_credential`、`dynamic_mcp`、`mcp__*`、`thread_reply` 与非 PA `send_message` 审核之前，且未对 `bash`/`write`/`edit`/`apply_patch` 前置 `isExternalEventTurn` 拦截；
+  2. `approval.ts:199` 对 `config.mode === 'global'` 一律返回 `'return_to_agent'`，且 `index.ts:756` 对 `config?.mode === 'global'` 直接返回 `'rejected'`，同时未向 `waitForApproval` 传 `isMainAgent: true`；
+  3. `agent-config.ts:435`（`setConfiguration`）配置更新后未刷新 `ctx.permissionPresets`，导致活会话从 `ask` 切到 `smart`/`full-auto` 时 `downstream` 仍短路返回 `ask`；
+  4. `index.ts:1404` 对非 metadata-only 配置更新执行 `await scopes.whenIdle`，运行中切模式会触发 `ConfigurationOperations`（`packages/personal-assistant/src/configuration.ts:176-188`）快返 `waiting_idle`（HTTP 503）。
+- **个人助手审批中继与配置回执** (`packages/personal-assistant/src/`：`worker-approvals.ts`、`configuration.ts`、`global-agent.ts`)：`worker-approvals.ts:90` 在 `isMainAgent` 分支将 DSH 错标为 `'codex'`；`configuration.ts:116-123` 需透传 `mode_apply_timing`。
+- **IM 服务端与 PA 管理** (`apps/im-server/src/`：`schema.sql`、`control.ts`、`control-routes.ts`、`node-control-helpers.ts`、`agent-creation.ts`、`agent-settings.ts`、`configuration-input.ts`、`configuration-records.ts`、`message-records.ts`、`gateway-user-events.ts`、`personal-agent-management.ts`、`pa-agent-operations.ts`、`pa-create-agent.ts`、`agent-deletion.ts`、`scripts/contract-inventory/pa-coverage.ts`)：`control.ts:855-862` 现行 `lockApproval` 硬锁 DSH `approval_mode`；`personal-agent-management.ts` + `pa-agent-operations.ts` + `pa-create-agent.ts` 负责 PA 确认卡与 `managementNeedsApproval`。
+- **随包内置 Skill** (`packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md`、`nano-agent-management/SKILL.md`、`packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md`、`skills-tools-memory.md`)。
+- **Web / Desktop 共享前端** (`src/IM/frontend/src/features/settings/nodes/{custom-acp-mode-controls,custom-acp-worker-modal,node-runtime-engine-row}.tsx`、`features/settings/agents/{agent-create-page,agent-detail-page,agent-behavior-fields,agent-draft-fields,agent-settings-comparison}.tsx`、`features/chat/components/{message-pane-header,permission-card,system-notice-message}.tsx`、`features/chat/system-notice.ts`)。
 - **iOS 原生端** (`src/IM/ios/NanoIM/Features/Agents/{AgentModels,AgentCreateView,AgentConfigView,AgentCapabilityQueueStore}.swift`、`Features/Chat/{ChatMessageView,ChatPermissionPresentation,ChatModels}.swift`)。
 
 ### 既有约束
 
 - **架构红线 (`AGENTS.md` / `SPEC.md`)**：PA / Channels / IM 禁止 import DSH；外部 CLI / ACP 主运行引擎仅由零 DSH 依赖的 `packages/cli-runtime` 承载；`apps/node` 仅经公开 exports 与 stdio RPC 通信。
-- **产品安全红线 (`docs/specs/gateway/tool-approval.md` / `personal-agent.md`)**：PA 入站防注入、出站披露审核（`guardrail-review.ts` / `personal-security.ts`）、外部事件轮次禁写、受保护凭据与动态 MCP 无人值守 fail-closed、`computer_use` 电脑控制审批均必须独立生效，绝不因工具权限放宽而被跳过。
+- **产品安全红线 (`docs/specs/gateway/tool-approval.md` / `personal-agent.md`)**：PA 入站防注入、出站披露审核（`guardrail-review.ts` / `personal-security.ts`）、外部事件轮次禁写、受保护凭据与动态 MCP 无人值守 fail-closed、`computer_use` 电脑控制审批、子 Agent `approval=never`、非主人 `thread_reply` 审核均必须独立生效，绝不因工具权限放宽而被跳过。
 - **同引擎上下文延续**：同 Harness 内修改权限模式严禁清除 `cliSessionId`、严禁新建 session 或触发跨引擎 `handoff` 摘要。
-- **多端对齐与契约登记**：所有共享 HTTP/WS 契约变动须同步重生成 `NativeHTTPValidation.js`；PA 字段权限须在 `scripts/contract-inventory/pa-coverage.ts` 登记并通过 `pnpm inventory:contracts`；生产源码新文件不超过 800 行，新测试文件不超过 400 行。
-- **向后兼容**：存量 `config.yaml` 与 IM 数据库中旧 `approval_mode`（`codex`/`cc`/`dsh`）与旧自定义 ACP 节点 `acp.mode` 升级后必须平滑加载不报错。
+- **多端对齐与契约登记**：所有共享 HTTP/WS 契约变动须同步重生成 `NativeHTTPValidation.js`；PA 字段权限须在 `scripts/contract-inventory/pa-coverage.ts` 登记并通过 `pnpm inventory:contracts`；关键场景命中 `scripts/ci_change_scope.py` `JOURNEYS`（`agent_creation`、`agent_settings`）须同步覆盖 Web 与 iOS 并在 `review.md` 核验。
+- **向后兼容**：存量 `config.yaml` 与 IM 数据库中旧 `approval_mode`（`codex`/`cc`/`dsh`）与旧自定义 ACP 节点 `acp.mode` 升级后必须平滑加载不报错；`agentConfigurationFingerprint` 在 `runtime_mode == null` 时省略该键以保持存量指纹兼容。
 
 ### 可复用能力
 
-- **`probeAcpV1Models()` (`apps/node/src/worker-models.ts`)**：**直接复用并扩展**。它已经对 `antigravity` 和自定义 ACP 执行零 Token ACP v1 握手并提取 `available_modes` 与 `default_mode`；当前仅因 `probeAntigravityModels()` 第 1023 行丢弃了这两个字段导致 `antigravity` 看不到模式列表，只需停止丢弃并提升到 `WorkerRuntimeCatalogItem` 顶层即可。
-- **`CustomAcpModeOption` & `custom-acp-mode-controls.tsx`**：**演进升级为全引擎通用组件**。已有 `id / name / description` 结构、实时上报标注、`当前默认: ...` 徽标与未上报模式降级态，直接抽象为 `RuntimeModeOption` 与 `RuntimeModePicker` 供节点弹窗、助手创建/编辑页与聊天 Popover 共享。
-- **既有配置同步与乐观锁通道 (`PATCH /im/v1/agents/:agent_id` → `agent.config.apply`)**：**直接复用**。聊天内权限胶囊与设置页均走同一条权威配置写入链（带 `profile_version` 乐观锁与节点应用回执），不另起旁路状态源。
-- **外部 CLI 活进程控制通道 (`acp-driver.ts` 的 `session/set_mode`、`drivers.ts` Claude 的 `control('set_permission_mode', ...)`)**：**直接复用并暴露为 controller 方法**，实现零重启、零上下文损失的空闲热切换。
-- **既有系统通知投影 (`messages.system_notice_json`) 与单人可见过滤**：复用既有聊天时间线轻量系统消息渲染机制，呈现仅主人可见的「权限模式已切换（上下文已保留）」提示。
+- **`probeAcpV1Models()` (`apps/node/src/worker-models.ts:1015-1024`)**：**直接复用并扩展**。它已对 `antigravity` 和自定义 ACP 执行零 Token ACP v1 握手并提取 `available_modes` 与 `default_mode`；只需停止在 `probeAntigravityModels()` 第 1023 行丢弃这两个字段，并提升至 `WorkerRuntimeCatalogItem` 顶层。
+- **`CustomAcpModeOption` & `custom-acp-mode-controls.tsx`**：**演进升级为全引擎通用组件**（`RuntimeModeOption` / `RuntimeModePicker`），供节点默认模式、助手创建/编辑页与聊天 Popover 统一复用。
+- **既有配置同步与乐观锁通道 (`PATCH /im/v1/agents/:agent_id` → `agent.config.apply`)**：**直接复用**，不另起旁路状态源。
+- **外部 CLI 活进程控制通道 (`acp-driver.ts` `session/set_mode`、`drivers.ts` Claude `control('set_permission_mode', ...)`)**：**直接复用并暴露为 controller 方法**。
+- **既有用户实时事件流 (`agent.config.updated` / `node.capabilities.updated`) & `WorkerApprovals` 主人私聊审批卡中继**：**直接复用并扩展支持 `runtime: 'dsh'` 主助手**，同时经用户事件流实时刷新已打开私聊窗口的权限胶囊。
 
 ### 相关历史
 
-- `feat-1244` / `feat-1255`（本地自定义 ACP v1 与运行模式探测）：建立了 ACP `available_modes` / `default_mode` 探针和节点侧编辑弹窗，本单将其提升为全引擎一等公民并下沉到单 Agent 覆盖。
-- `feat-1259`（设置体验连续性）与 `feat-1274`（PA 操作能力对齐）：确立了设置保存并发队列、创建页无缝恢复与 `pa-coverage.ts` 字段级权限清点基线。
+- `feat-1244` / `feat-1255`（本地自定义 ACP v1 与运行模式探测）：建立了 ACP `available_modes` / `default_mode` 探针和节点侧编辑弹窗。
+- `feat-1259`（设置体验连续性）与 `feat-1274`（PA 操作能力对齐）：确立了设置保存并发队列、创建页恢复与 `pa-coverage.ts` 权限清点基线。
 - `bugfix-1275`（旧配置失效档位安全降级启动）：确立了旧字段失效时安全降级、不阻塞节点初始化的兼容性纪律。
 
 ## 架构总览
 
-改动沿「引擎能力目录 → 单 Agent 权威配置 → 运行时无损热切换 → 五端一致透明呈现」四段闭合：
+改动沿「全引擎能力目录与节点默认模式 → 单 Agent 权威配置与 PA 边界 → 运行时无损热切换与安全门禁 → 五端一致透明呈现」四段闭合：
 
 ```mermaid
 flowchart LR
   subgraph Node["Node (apps/node)"]
-    Probe["WorkerModelCatalogManager\n(ACP live probe + Codex/Claude/DSH modes)"]
-    Cfg["NodeConfiguration\n(node default + per-agent runtime_mode)"]
-    DshPart["DSH Partition\n(policy/approval.ts)"]
+    Probe["WorkerModelCatalogManager\n(ACP live probe + Codex/Claude/DSH modes + risk_tier)"]
+    Cfg["NodeConfiguration\n(gateway.runtime_default_modes + per-agent runtime_mode)"]
+    DshPart["DSH Partition\n(policy/approval.ts + turn-frozen snapshot)"]
     CliRt["CliMainRuntime\n(Codex / Claude / Agy / Custom ACP)"]
   end
 
   subgraph IM["IM Server (apps/im-server)"]
     Cat["Node Capabilities Cache\n(available_modes + default_mode)"]
     Prof["agent_profiles\n(runtime_mode + legacy approval_mode)"]
-    ChatNotice["Owner-only System Notice\n(agent_permission_mode_changed)"]
+    DmNotice["Owner 1:1 DM System Notice\n(agent_permission_mode_changed, no relay/unread)"]
   end
 
   subgraph Clients["Clients (Web / Desktop / iOS)"]
-    NodeUI["Node Engine Modal\n(Engine Default Mode)"]
-    AgentUI["Agent Create & Settings\n(RuntimeModePicker)"]
-    ChatUI["Owner DM Pill & Approval Card\n(Live Mode + Quick Switch)"]
+    NodeUI["Node Engine Row & Modal\n(Engine Default Mode)"]
+    AgentUI["Agent Create & Settings\n(Unified RuntimeModePicker)"]
+    ChatUI["Owner DM Header Pill & Approval Card\n(Live Mode + Quick Switch + WS Sync)"]
   end
 
   Probe --> Cat
   Cat --> NodeUI
   Cat --> AgentUI
   Cat --> ChatUI
+  NodeUI -->|"node.runtime_settings.update"| Cfg
   AgentUI -->|"PATCH /im/v1/agents/:id"| Prof
   ChatUI -->|"PATCH /im/v1/agents/:id"| Prof
   Prof -->|"agent.config.apply"| Cfg
   Cfg --> DshPart
   Cfg --> CliRt
-  Prof -->|"on apply success"| ChatNotice
-  ChatNotice --> ChatUI
+  Prof -->|"on apply success"| DmNotice
+  Prof -->|"agent.config.updated WS"| ChatUI
+  DmNotice --> ChatUI
 ```
 
 **Before vs After**：
-- **Before**：普通 ACP 仅在节点弹窗配 `acp.mode`；内置 CLI（Codex/Claude/Antigravity）写死在驱动源码里且不可见；DSH 单独使用 `approval_mode`（暴露 `codex`/`cc` 研发代号）且 Global/PA 无法在手动确认下发审批卡；聊天界面无任何权限可见锚点。
-- **After**：全部引擎统一在 `WorkerRuntimeCatalogItem` 暴露 `available_modes` / `default_mode`；节点侧管理“引擎默认模式”，每个 Agent 独立持有 `runtime_mode`；同引擎切换复用原 session/thread 热切或下一轮生效；全端（创建页、设置页、私聊顶栏胶囊、审批卡底部）共用同一套模式呈现与切换体验；产品安全红线始终独立于工具权限模式生效。
+- **Before**：普通 ACP 仅在节点弹窗配 `acp.mode`；内置外部 CLI（Codex/Claude/Antigravity）写死在驱动源码里不可见；DSH 单独锁定 `approval_mode`（`approval_mode_locked`）且 Global/PA 在手动确认下无审批卡通道；聊天与审批卡均无权限模式可见锚点。
+- **After**：全部引擎统一在 `WorkerRuntimeCatalogItem` 暴露 `available_modes`（含 Node 统一计算的 `risk_tier`）与 `default_mode`；节点侧全引擎统一可配“默认运行模式”，每个 Agent 独立持有 `runtime_mode`；同引擎切换复用原 session/thread 热切或下一轮生效；全端共用同一套模式呈现与切换体验；产品安全红线与 PA 入站/出站审核始终独立生效。
 
 ## 关键决策
 
-### 决策 1：将 `available_modes` / `default_mode` 提升为全引擎一等公民，外部引擎直出原生名、DSH 收口为三档产品名
+### 决策 1：将 `available_modes` / `default_mode`（含 Node 统一计算的 `risk_tier`）提升为全引擎一等公民，外部引擎直出原生名、DSH 收口为三档产品名
 
-- **理由**：外部 CLI 用户依赖上游建立的信任心智（如 `agy` 的 `ask`/`auto`/`turbo`，Claude Code 的 `default`/`acceptEdits`/`auto`/`bypassPermissions`，Codex 的原生 `approvalPolicy` + `sandbox` 组合，自定义 ACP 的实时上报模式）；而 DSH 是 Crewden 自研原生引擎，其原 `codex` 规则实际深度融合了 Crewden 多人/PA 委托/话题委派/`ROLE.md` 保护，重塑为「手动确认 (`ask`) / 智能守护（推荐）(`smart`) / 本地全自动 (`full-auto`)」并屏蔽已停止维护的 `cc` 与弱单 Agent 规则 `dsh`，既消除了内部代号困惑又防止用户误切降级。
-- **各引擎统一模式目录定义**：
+- **理由**：外部 CLI 用户依赖上游建立的信任心智；DSH 作为 Crewden 自研原生引擎，其原 `codex` 规则实际深度融合了多人/PA 委托/话题委派/`ROLE.md` 保护，重塑为三档清晰产品名并屏蔽 `auto-cc` 与日常 `auto-dsh`；由 Node 侧统一输出 `risk_tier`（`conservative | balanced | elevated`），避免 Web 与 iOS 各自维护启发式分类产生风险色或升权确认弹窗分歧。
+- **各引擎统一模式目录与底层映射**：
   - **`dsh`**（Crewden 内置引擎）：
-    - `ask`（展示名：`手动确认` / `Ask before actions`，`risk_tier: 'conservative'`）
-    - `smart`（展示名：`智能守护（推荐）` / `Smart Guard (Recommended)`，`risk_tier: 'balanced'`，默认）——说明明确体现专为多助手与团队协作设计，结合真人身份、PA 委托关系与角色约定自动把关并放行工作区常规文件修改
-    - `full-auto`（展示名：`本地全自动` / `Workspace Full-Auto`，`risk_tier: 'elevated'`）——仅放行常规本地工具，明示 PA 入站/出站审核、团队边界、凭据与电脑控制保护独立生效
+    - `ask`（展示名：`手动确认` / `Ask before actions`，`risk_tier: 'conservative'`）→ `enabled: false, localFullAuto: false`
+    - `smart`（展示名：`智能守护（推荐）` / `Smart Guard (Recommended)`，`risk_tier: 'balanced'`，默认）→ `enabled: true, rules: 'codex', localFullAuto: false`（说明明确体现专为多助手与团队协作设计，结合真人身份、PA 委托关系与角色约定自动把关并放行工作区常规文件修改）
+    - `full-auto`（展示名：`本地全自动` / `Workspace Full-Auto`，`risk_tier: 'elevated'`）→ `enabled: true, rules: 'codex', localFullAuto: true`（保持 `enabled: true` 保证 `thread_reply`/`send_message` 门禁正常，仅放行非外部事件/非无人值守禁写的常规本地工具）
   - **`antigravity` & 自定义 `acp:<slug>`**：
-    - 统一由 `probeAcpV1Models()` 实时采集引擎上报的 `available_modes` 与 `default_mode`；对 `antigravity` 默认选中引擎上报的 `auto`（若不存在则跟随 `default_mode`），并对常见原生 ID 附加保守/常规/高放行 `risk_tier` 推断（如 `ask`/`safe`/`plan`/`read-only` → `conservative`，`turbo`/`yolo`/`bypass`/`full-auto`/`unrestricted` → `elevated`，其余 → `balanced`）及内置中文人话兜底说明（优先使用引擎上报的 `description`）。
-    - 自定义 ACP 节点配置 `acp.mode` 继续有效，语义明确为该引擎的 `default_mode` 覆盖；未上报任何 `available_modes` 的自定义 ACP 返回空数组，UI 诚实显示沿用引擎自身默认。
+    - 统一由 `probeAcpV1Models()` 实时采集引擎上报的 `available_modes` 与 `default_mode`；`antigravity` 默认跟随节点配置或引擎上报的 `auto`（不存在则取 `default_mode`）。Node 按原生 ID 统一计算 `risk_tier`（`ask`/`safe`/`plan`/`read-only` → `conservative`；`turbo`/`yolo`/`bypass`/`full-auto`/`unrestricted` → `elevated`；其余 → `balanced`），并优先使用引擎上报的 `description`。
+    - 未上报任何 `available_modes` 的自定义 ACP 返回空数组，UI 诚实显示沿用引擎自身默认。
   - **`claude`**（Claude Code 原生 `--permission-mode`）：
-    - `default`（`conservative`：写入文件与执行命令前均需你确认）
-    - `acceptEdits`（`balanced`：工作区内文件编辑自动放行，执行命令前仍需确认）
-    - `auto`（`balanced`，默认：由 Claude Code 原生 Auto 模式智能判断，高风险操作再确认）
-    - `bypassPermissions`（`elevated`：跳过 Claude Code 内部工具权限审批，高权限直通）
-  - **`codex`**（Codex 原生 `approvalPolicy` × `sandbox` 清晰组合，标题直写 Codex 原词）：
-    - `read-only`（展示名：`read-only · on-request`，`conservative`：`sandbox=read-only, approvalPolicy=on-request`）
-    - `on-request`（展示名：`workspace-write · on-request`，`conservative`：`sandbox=workspace-write, approvalPolicy=on-request`，关 `auto_review`）
-    - `auto-review`（展示名：`workspace-write · auto_review`，`balanced`，默认：`sandbox=workspace-write, approvalPolicy=on-request, approvalsReviewer=auto_review`，完全兼容现状）
-    - `workspace-full-auto`（展示名：`workspace-write · never`，`elevated`：`sandbox=workspace-write, approvalPolicy=never`）
-    - `danger-full-access`（展示名：`danger-full-access · never`，`elevated`：`sandbox=danger-full-access, approvalPolicy=never`）
-- **拒绝备选**：把所有外部 CLI 抽象成 Crewden 自造三档名称（会被熟悉 CLI 的用户质疑黑箱不透明，且无法兼容自定义 ACP 任意模式）；为 Codex 单独在设置页和聊天胶囊里做两套双下拉交互（破坏跨引擎和 iOS 端交互统一性）。
-- **风险**：旧版 Claude/Codex CLI 若不支持某个新增模式（如旧版 Claude 不支持 `auto`），由节点 `agent.config.apply` 或活切探测返回结构化错误 `unsupported_runtime_mode`，前端诚实提示不假装成功。
+    - `default`（`conservative`）、`acceptEdits`（`balanced`）、`auto`（`balanced`，默认）、`bypassPermissions`（`elevated`）。
+    - **旧版 CLI 能力校验**：`probeClaudeModels()` 同步检查本机 `claude --help`（轻量零 Token 缓存）提取支持的 `--permission-mode` 枚举，仅将当前本机实际支持的模式标记为可用；对已安装旧版不支持的模式（如不支持 `auto`）在目录中剔除并在保存校验返回 `422 unsupported_runtime_mode`，避免 `dormant`/`hibernated` 状态下假保存成功。
+  - **`codex`**（Codex 原生 `approvalPolicy` × `sandbox` × `approvalsReviewer` 精确映射表，标题直写 Codex 原词）：
 
-### 决策 2：Agent Profile 新增统一字段 `runtime_mode: string | null`，节点级仅保留“引擎默认模式”语义，平滑兼容历史 `approval_mode`
+| `runtime_mode` ID | 展示名（直出原词） | `risk_tier` | `sandbox` | `approvalPolicy` | `approvalsReviewer` |
+|---|---|---|---|---|---|
+| `read-only` | `read-only · on-request` | `conservative` | `read-only` | `on-request` | *(省略 / `user`)* |
+| `on-request` | `workspace-write · on-request` | `conservative` | `workspace-write` | `on-request` | *(省略 / `user`)* |
+| `auto-review` *(默认)* | `workspace-write · auto_review` | `balanced` | `workspace-write` | `on-request` | `auto_review` |
+| `workspace-full-auto` | `workspace-write · never` | `elevated` | `workspace-write` | `never` | *(省略)* |
+| `danger-full-access` | `danger-full-access · never` | `elevated` | `danger-full-access` | `never` | *(省略)* |
 
-- **理由**：每个 Agent 独立持有 `runtime_mode`（`null` 表示跟随所属电脑该引擎的 `default_mode`），天然支持同一电脑上同引擎多助手各自不同模式，且与 `default_model` / `reasoning_effort` 的继承模型完全同构。
-- **向后兼容映射规则**：
-  - 存量数据库行与 `config.yaml` 中旧 `approval_mode` 字段保持可读不删列；对 `main_runtime === 'dsh'` 且 `runtime_mode == null` 的旧 Agent：
-    - 若节点/Agent 显式有旧 `approval_mode: 'cc'` 或节点 YAML 有 `auto_mode.rules: 'dsh'` / `'cc'`：节点启动时平滑承接原有规则运行不报错，UI 侧将其呈现为「跟随节点配置（当前生效：历史兼容模式）」并提示切换至推荐的「智能守护」，一旦用户在 UI 显式保存 `runtime_mode`（`ask` / `smart` / `full-auto`），即切入新体系并清空旧 `approval_mode`。
-    - 历史 `approval_mode: 'codex'` 或 `null`（且节点默认 `codex`）无缝对应 `smart`（「智能守护（推荐）」）。
-  - 跨引擎切换（`prev.main_runtime !== next.main_runtime`）时，服务端与前端自动将 `runtime_mode` 归零为 `null`（重置为目标引擎默认安全模式），拒绝把原引擎的高放行 `runtime_mode` 隐式透传到目标引擎。
-- **拒绝备选**：复用旧字段名 `approval_mode` 承载所有引擎模式（`approval_mode` 在既有测试、PA 契约和历史哈希中强绑定 `'cc' | 'codex' | null` 且外部引擎提交非空会返回 `422 unsupported_for_main_runtime`，强复用会污染历史兼容逻辑）。
+    - `probeCodexModels()` 同时探测本机 Codex 版本是否支持 `auto_review`（通过初始化能力或版本特征；不支持时目录中移除 `auto-review` 并以 `on-request` 兜底默认），避免旧版假保存成功。
 
-### 决策 3：同引擎切换严守“零上下文重建”，区分空闲热切与运行中延后生效
+### 决策 2：补齐全引擎统一的节点级默认模式与 Agent 独立 `runtime_mode`，平滑解除 `approval_mode_locked` 冲突
 
-- **理由**：用户核心诉求是获得“像自己在 CLI 终端原生切模式一样”的丝滑体验，切换权限模式绝不能丢掉聊了几十轮的上下文，也不能强杀正在执行的任务或黑箱自动放行旧审批卡。
-- **各引擎热切换机制**：
-  - **ACP (`antigravity` & 自定义 `acp:<slug>`)**：`runAcpV1Worker()` 返回的 controller 新增 `setMode(modeId: string): Promise<void>`，直接发送 JSON-RPC `session/set_mode({ sessionId, modeId })`。若某第三方 ACP 不支持热切（返回 `-32601` 或模式错误），且在已知支持列表中，则在空闲态安全关闭子进程（**保留 `ledger.cliSessionId`**）让下一轮以 `session/resume` / `session/load` + 新 `modeId` 恢复原上下文。
-  - **Claude Code**：`claude()` driver 返回的 controller 新增 `setMode(modeId: string): Promise<void>`，直接发送 `control('set_permission_mode', { mode: modeId })`；休眠或重启恢复时以 `--resume <sessionId> --permission-mode <modeId>` 启动。
-  - **Codex (`app-server`)**：空闲态热切时关闭旧子进程但**严格保留 `ledger.cliSessionId`（即原 `threadId`）**，下一轮以 `thread/resume` 传入新的 `sandbox`、`approvalPolicy` 与 `approvalsReviewer`，完整延续原线程上下文（若上游 `codex app-server` 支持 `turn/start` 覆写则同步支持，不依赖实验私有字段）。
-  - **DSH**：`NanoApproval` 每次 `review()` 实时读取最新 `config.approval`，`attach()` 同步刷新 `permissionPresets` / `setApprovalPolicy`，零 session 重建。
-- **运行中并发处理**：
-  - 若 `CliMainRuntime` 某 session 处于 `running`（或存在挂起审批卡）：仅更新内存 `config` 并标记 `slot.pendingModeApply = effectiveMode`（不调用 `stop()`、不修改 `pendingPermissions`、不清空 `cliSessionId`），在当前 turn 结束进入 `idle_warm` 时自动执行 `setMode()` / 下一轮生效；`agent.config.apply` 回执返回 `mode_apply_timing: 'immediate' | 'next_turn'`，供前端精确提示用户。
-- **拒绝备选**：复用 `modelChanged` 清除 `cliSessionId` 或触发跨引擎 `handoff`（直接违反用户“不重建上下文”核心底线）。
+- **节点级默认模式完整闭环**：
+  - `NodeConfigurationFile.gateway` 新增可选映射 `runtime_default_modes?: Partial<Record<WorkerRuntime, string | null>>`（兼容既有自定义 ACP `acp_workers[].mode`，读写自定义 ACP 时同步镜像到 `acp.mode`）。
+  - 扩展 `nodeCommands['node.runtime_settings.update']`（`node-rpc.ts:366`）、IM `PATCH /im/v1/nodes/:node_id/runtime-settings`（`node-control-helpers.ts:259`）、Desktop 本地桥接 `desktopBridgeRequests.updateRuntimeSettings`（`desktop-local-wire.ts:265`）与 `localAdminCommands.config`，支持可选 `runtime_default_modes?: Record<string, string | null>`（权威校验每个值必须属于该引擎当前 `available_modes`）。
+  - **跟随默认 Agent 的热传播**：节点保存新的 `runtime_default_modes` 后，通过 `worker-catalog-service.ts` 对该引擎下所有 `runtime_mode === null`（跟随引擎默认）的活跃/休眠 Agent 重新解析有效模式并推送至 DSH 分区与 `CliMainRuntime`（走决策 3 同引擎无损热切逻辑），随后推送 `node.capabilities.updated` 实时刷新前端与 iOS 胶囊。
+  - **PA 权限分类**：`node.runtime_settings.update` 中的 `runtime_default_modes` 在 `pa-coverage.ts` 归为 `owner H`（与节点全局运行策略一致，避免 PA 一次改动波及整机多个跟随默认的助手）。
+- **Agent 级 `runtime_mode` 与历史 `approval_mode` 兼容**：
+  - `agent_profiles` 新增可空列 `runtime_mode TEXT`（默认 `NULL`）；`agentConfigurationFingerprint`（`packages/product-contracts/src/configuration.ts:127-136` & `apps/im-server/src/control.ts:137-143`）在 `runtime_mode == null` 时省略该键，**100% 保持既有存量指纹兼容**。
+  - **替换 `control.ts:855-862` 的 `lockApproval` 硬锁**：
+    - 解除对 DSH `runtime_mode` 的硬锁，允许合法 `runtime_mode`（`null | 'ask' | 'smart' | 'full-auto'`）创建与修改；当用户显式写入非空 `runtime_mode` 时，同步将旧列 `approval_mode` 置为 `null`（进入新体系）。
+    - 旧 `approval_mode` 参数本身继续阻止写入已屏蔽的 `'cc'` 或其他非法值；仅当请求未传 `runtime_mode` 且为旧客户端补偿/历史读时保持向后兼容。
+    - 历史节点 YAML 若显式配置了 `auto_mode.rules: 'cc'` 或 `'dsh'`，且 Agent `runtime_mode === null`，节点启动沿用历史规则不报错；UI 展示为「跟随节点配置（历史兼容）」并引导一键切至「智能守护（推荐）」。
+  - **跨引擎切换重置规则**：无论请求体中是否误带旧引擎的 `runtime_mode`，只要 `prev.main_runtime !== next.main_runtime`，服务端与前端一律强制将目标 `runtime_mode` 重置为 `null`（目标引擎默认安全模式），并在切换确认提示中直接展示目标引擎的默认模式名与说明（取自节点能力目录 `main_runtimes[].default_mode`）。
 
-### 决策 4：收紧 DSH `full-auto` 安全门禁顺序，并补齐 Global / PA 在 `ask` 模式下的主人私聊审批卡闭环
+### 决策 3：同引擎零上下文丢失热切 + DSH 与 CLI 统一的运行中“下一轮生效”状态机
 
-- **理由**：实查 `packages/dsh-integration/src/policy/approval.ts` 发现两个阻断商用落地的缺陷：
-  1. 原第 340 行 `if (policy.dangerouslySkipPermissions && exec.name !== 'computer_use') return allow('explicit_skip')` 排在产品级安全门禁之前，会误绕过外部事件禁写、受保护凭据/动态 MCP 无人值守拦截、`thread_reply` 审核与非 PA `send_message` 审核；
-  2. 原第 199 行 `route()` 对 `config.mode === 'global'` 一律返回 `'return_to_agent'`，导致 DSH Global / PA 切到「手动确认」后所有写工具直接拒绝卡死而非弹审批卡。
-- **方案**：
-  1. 在 `approval.ts` 中新增显式字段 `policy.localFullAuto`（当 DSH `runtime_mode === 'full-auto'` 时开启），**严格置于全部产品级安全门禁之后**（PA 授权/外部事件拦截 → `propose_event_source` / `external_credential` / `dynamic_mcp` / `mcp__*` 边界 → `computer_use` 审批 → `thread_reply` 审核 → `send_message` 披露/对外审核 全部走完之后，仅对剩余常规本地工具如 `bash` / `write` / `edit` / `apply_patch` 放行），保留历史内部评测专用 `dangerouslySkipPermissions` 行为不变以防破坏既有评测套件。
-  2. 当 `config.mode === 'global' && !policy.enabled`（DSH Global / PA 处于 `ask` 手动确认模式）且当前轮为有人值守交互（非 `unattended`、非 `external_event`、非 `subagent`，即主人直接私聊或主人参与的实时互动）时，`route()` 返回 `'interactive'`，经既有人类审批卡通道将单次审批卡投递至主人与该 Agent 的私聊，答卡后执行，超时按 `askTimeoutSec` 自动拒绝收尾；无人值守与外部事件轮次依然严格 fail-closed。
-- **拒绝备选**：禁止 Global / PA 选择「手动确认」（会直接破坏“每个 Agent 独立可选保守模式”的产品承诺）。
+- **外部 CLI (`CliMainRuntime`) 拆分 `runtimeMode` 变更与 `revision` 误休眠解耦**：
+  - 在 `packages/cli-runtime/src/runtime/cli-main-runtime.ts:449` 的 `registerAgent(config)` 中，**不再把 `prev.revision !== config.revision` 无条件当成 `modelChanged`**；改为按字段精确比较：
+    - `modelOrEffortChanged`（`model` / `reasoningEffort` / `instructions` / `workspace` / `mcp` 等需重建启动参数的变更）沿用既有休眠路径；
+    - `onlyModeChanged`（同 `mainRuntime` 且仅有效 `runtimeMode` 变化）：**严禁清除 `ledger.cliSessionId`**，严禁设置 `slot.rehydrated = 'reset'`。
+      - `slot.state === 'idle_warm'` 且 `this.pendingApprovals` 无该 session 挂起卡：
+        - Antigravity / 自定义 ACP / Claude：直接调用 `slot.controller.setMode(effectiveMode)`（ACP `session/set_mode` / Claude `control('set_permission_mode', { mode })`），零重启热生效；若第三方 ACP 返回 `-32601` 不支持活切（但 `effectiveMode` 属于其 `available_modes`），则安全 `hibernateSession(slot)`（保留 `cliSessionId`），下轮 `session/resume`/`load` 原会话 + 新 `modeId`。
+        - Codex：安全 `hibernateSession(slot)`（保留原 `threadId`），下轮 `thread/resume` 携带新 `sandbox`、`approvalPolicy`、`approvalsReviewer`。
+      - `slot.state === 'running'` 或 `this.pendingApprovals` 存在该 session 挂起审批卡：不中断当前 turn、不修改挂起审批卡，记录 `slot.pendingModeApply = effectiveMode`；在当前 turn 结束回到空闲瞬间自动执行上述 `setMode` / `hibernateSession`，返回 `mode_apply_timing: 'next_turn'`。
+      - `slot.state === 'hibernated'`：直接返回 `mode_apply_timing: 'immediate'`，下次唤醒自动以 `ledger.cliSessionId` + 新 `effectiveMode` 恢复。
+- **DSH 运行中切换与 `mode_apply_timing` 统一协议（消除 503 冲突）**：
+  - 在 `packages/dsh-integration/src/policy/approval.ts` 中，每个 session 维护一个**每 turn 冻结的审批快照 `turnApproval`**（在 `turn/start` 时从最新 `config.approval` 抓取一份冻结快照；整个进行中的 turn 内所有 `review()` 读该冻结快照，确保**不会在轮次中途突变权限**，也不改动已发出的待决审批卡）。
+  - 在 `packages/dsh-integration/src/index.ts:1388-1416` 的配置更新入口中，**对纯 `runtime_mode`（审批模式）变更豁免 `await scopes.whenIdle(next.agentId)`**：
+    - 立即更新 `configurationService` 与 `agent.approval`，并在空闲时立刻同步调用 `ctx.permissionPresets.set(agent.session, ...)` 与 `setApprovalPolicy(...)`（`agent-config.ts:435` 的 `setConfiguration` 同步刷新，彻底修复 `ask → smart/full-auto` 活会话失效问题）；
+    - 若目标 Agent 当下正在执行 turn，则立即落盘并返回成功 + `mode_apply_timing: 'next_turn'`（不触发 `waiting_idle` HTTP 503！），在下一轮 `turn/start` 自动抓取新 `turnApproval` 并刷新 `permissionPresets`。
+  - 扩展 `ConfigurationOperations.result()`（`packages/personal-assistant/src/configuration.ts:116-123`）与 `agent.config.apply` 回执，透传可选 `mode_apply_timing: 'immediate' | 'next_turn'`。
 
-### 决策 5：全端统一透明体验与 PA 代管边界
+### 决策 4：DSH `localFullAuto` 安全门禁后置 + DSH Global/PA `ask` 审批卡全链路闭合
 
-- **理由**：让新用户一眼安心、老手 2 步解脱、非主人零泄露、PA 代管不越权。
-- **前端与 iOS 统一落点**：
-  - **聊天顶栏常驻轻量胶囊**（Web/Desktop 落在 `message-pane-header.tsx` 助手名称旁/右侧操作区，iOS 落在 `ChatMessageView.swift` 顶栏副标题/操作区；**仅当 `currentUser === agent.owner` 且为与该助手的私聊时渲染**）：显示 `引擎简称 · 原生模式` + 风险视觉态（`conservative`: 柔和盾牌；`balanced`: 极淡中性态；`elevated`: 暖琥珀色边框/底色警示）。点击弹出统一 `RuntimeModePicker`（iOS 为原生 Sheet）。
-  - **权限审批卡底部快捷入口**（Web/Desktop `permission-card.tsx`、iOS `ChatPermissionPresentation.swift`，仅主人可见）：在待决审批卡底部增加一行次级文字按钮「当前模式：`<mode>` · 切换权限模式 ›」，点击直接唤起同一切换浮层，不打断审批卡本身。
-  - **升权确认与时间线留痕**：从非 `elevated` 切到 `elevated` 时弹轻确认弹窗（若 `collaboration_scope` 为 `team` 或 `project`，额外渲染琥珀色风险提示框说明群内其他成员消息可能间接触发免审本地命令）；切向更保守档零确认直接提交。保存成功后，IM 在该主人私聊写入一条 `system_notice_json.kind = 'agent_permission_mode_changed'` 且 `owner_only` 可见的轻量时间线分隔提示（注明新模式、上下文保留，以及若是运行中切换则注明「当前操作完成后生效」）。
-- **PA 代管边界（按 `change-workflow.md#用户操作与主-pa`）**：
-  - **查看（`D` / 自主只读）**：`agent_management(action="get"|"list")` 与 `agent_creation(action="inspect")` 返回每个 Agent 的 `runtime_mode`、`effective_runtime_mode` 及所属节点各引擎 `available_modes`，主人问 PA“我的 agy 助手现在是什么权限模式”时 PA 可直接准确回答。
-  - **修改（`C` / 须主人明确交办并经本人确认卡批准）**：PA `agent_management(action="update")` 支持 `runtime_mode`，但**每次经 PA 修改 `runtime_mode`（无论升权或降权，均须经过主人明确交办且在私聊生成确认卡由主人亲自确认后才提交）**，后台定时、外部事件、非主人消息一律硬拦截；同步登记在 `scripts/contract-inventory/pa-coverage.ts`。
+- **DSH `localFullAuto` 精确安全门禁顺序（`packages/dsh-integration/src/policy/approval.ts`）**：
+  1. PA 自主只读 / 写操作 `source_message_id` 校验与外部事件/无人值守拦截（既有第 323-339 行）；
+  2. `propose_event_source`、`external_credential`、`dynamic_mcp`、`mcp__*` 的外部事件与无人值守 fail-closed 拦截（既有第 343-379 行）；
+  3. `computer_use` 电脑控制审批（始终独立走审核/人工确认）；
+  4. `thread_reply` 委派话题审核 & `send_message` / `send_user_message` 披露与对外审核（PA 走 `product_disclosure_gate`；非 PA Global 走非主人对外审核；因 `full-auto` 保持 `policy.enabled = true`，以上所有门禁全部正常工作）；
+  5. **显式外部事件与无人值守本地工具守卫**：在进入 `localFullAuto` 前，强制检查 `if (this.isExternalEventTurn(agent))` → fail-closed 拒绝；若当前轮为 `unattended`（定时/心跳/主动筹划）且 `policy.unattendedFallback !== 'allow'` → 按既有无人值守规则交分类器/拒绝，**绝不借 `localFullAuto` 绕过外部事件禁写或无人值守保护**；
+  6. 仅当以上 5 层全部通过后，对剩余常规本地工具（`bash`、`write`、`edit`、`apply_patch`、本地工作区工具）若 `policy.localFullAuto === true`，直接返回 `allow('local_full_auto')`。
+  - 同步更新 `approval.attach()` 第 174 行：`if (config.approval.enabled || config.approval.localFullAuto || config.approval.dangerouslySkipPermissions) this.ctx.permissionPresets.set(agent.session, 'auto')`。
+- **DSH Global / PA `ask`（手动确认）审批卡 4 段完整闭合**：
+  1. **精确主人直连交互判定 (`approval.ts:199`)**：仅当 `config.mode === 'global' && !policy.enabled`、非 `subagent`、非 `unattended`、非 `external_event`，且**当轮存在经过宿主核验的真实主人直连参与输入**（通过 `this.sources.humanInputs(agent, { personal: Boolean(config.personal), participantInboxOnly: true })` 确认存在 `input.sender?.is_owner === true && !input.pa_agent_id` 的当轮输入，严格排除纯非主人群聊/私聊与 PA 旁观 `observer` 轮次）时，`route()` 返回 `'interactive'`；纯非主人或旁观轮次仍走 `'return_to_agent'`（绝不向主人错发非主人触发的审批卡）。
+  2. **放行 DSH Global/PA 主会话 `approval/request` (`dsh-integration/src/index.ts:756`)**：将第 756 行拦截条件细化为仅阻止 `subagent`、非主人交互轮次，以及 `config?.mode === 'global' && config.approval?.enabled !== false`；当 Global/PA 处于 `ask` 模式且命中上述主人直连交互判定时放行，并在调用 `waitForApproval(...)` 时显式透传 `isMainAgent: true`、`runtime: 'dsh'` 与 `runtimeDisplayName`。
+  3. **扩展 `WorkerApprovals` (`packages/personal-assistant/src/worker-approvals.ts:90`)**：当 `request.isMainAgent` 为真时，读取 `agentCfg?.mainRuntime ?? 'dsh'`（不再强制回退为 `'codex'`），正确设置 `workerMeta.runtime = 'dsh'` 与 `isMainAgent: true`。
+  4. **扩展共享契约与解码器 (`packages/product-contracts/src/chat.ts:81` & `chat-codec.ts:82`)**：将 `WorkerPermissionRequest.worker.runtime` 类型从 `Exclude<WorkerRuntime, 'dsh'>` 放宽为 `WorkerRuntime`（`decodeChatStream` 当 `worker.isMainAgent === true` 时允许 `runtime === 'dsh'`，仍拒绝非主会话的非法值）；Web `permission-card.tsx` 与 iOS `ChatPermissionPresentation.swift` 正确展示 DSH 主助手名称（如「Crewden 内置」或助手显示名）而非「Codex」。
+
+### 决策 5：主人私聊时间线提示、跨端实时胶囊同步、PA 确认卡路由与前端 UX 基线
+
+- **仅主人可见系统提示（无虚假“单人可见过滤”假设）**：
+  - 写入条件：当 `PATCH /im/v1/agents/:agent_id` 或 PA 确认卡成功变更了 `effective_runtime_mode` 时，IM 仅查找主人与该助手**已存在的 1:1 私聊**（`findDirectChatId(owner, agent)`）；若尚未创建私聊则跳过写入（不凭空新建聊天，绝不写入群聊或他人私聊）。
+  - 副效应隔离：写入 `messages` 时跳过 `relay_tasks` 入队（不唤醒 Agent、不进入其对话上下文/Inbox）、不递增主人未读数、不覆盖会话列表 `last_message_preview`（仅作为聊天内操作留痕分隔线）。
+  - 防御性可见性门禁：在 `apps/im-server/src/message-records.ts` 与 `gateway-user-events.ts` 中对 `system_notice_json.kind === 'agent_permission_mode_changed'` 加显式 `viewerId === owner_user_id` 过滤兜底（确保历史交接或只读查看视图绝不向非主人泄露）。
+  - 契约同步：在 `packages/product-contracts/src/im-chat-http.ts` 的 `chatSystemNoticeSchema` 中正式注册 `agent_permission_mode_changed` 字段并重生成 `NativeHTTPValidation.js`；前端 `system-notice.ts` / `system-notice-message.tsx` 与 iOS `ChatMessageView.swift` 统一渲染为轻量灰色居中分隔提示。
+- **跨端实时胶囊同步**：`PATCH /im/v1/agents/:id` 与节点 `runtime_default_modes` 生效后，经既有用户 WS 事件（`agent.config.updated` / `node.capabilities.updated`）携带最新 `runtime_mode` / `effective_runtime_mode` / `effective_runtime_mode_label` / `effective_runtime_mode_risk`，Web/Desktop 与 iOS 已打开的私聊页直接无刷新更新顶栏胶囊。
+- **PA 全路径权限边界与确认卡路由（修复 `R1-C5`）**：
+  - `agent_management(action="get"|"list")`、`agent_creation(action="options")`、`pa.profile`：自主只读（`D`），返回 `runtime_mode`、`effective_runtime_mode`、`effective_runtime_mode_risk` 与各引擎 `available_modes` / `default_mode`；PA 仅在主人私聊中向主人回报，不得在非主人群聊/会话中泄露主人助手的权限模式配置。
+  - `agent_management(action="update")` + `crewden(action="request", operation="agent.update")`：在 `personal-agent-management.ts` 的 `managementNeedsApproval(profile, changes)` 中将 `'runtime_mode' in changes` 判定为**必须经主人确认卡批准**（`agent_management` 返回 `409 owner_approval_required` 引导改走 `crewden(action="request", operation="agent.update")`），并在 `pa-agent-operations.ts` 补齐 `runtime_mode` 字段标签、目标风险说明及共享助手（`team`/`project`）额外警示。
+  - `agent_creation` / `crewden(action="request", operation="agent.create")`：若创建请求包含非空 `runtime_mode`，在 `pa-create-agent.ts` 中强制 `requiresConfirmation = true`（走主人确认卡 `C`），杜绝通过新建助手绕过升权确认。
+  - `pa.update`（PA 自管）：严格沿用 `personal_permission_change_requires_owner`（`owner H`），**禁止 PA 修改自身 `runtime_mode`**（仅主人亲自在界面修改）。
+  - 同步更新 `scripts/contract-inventory/pa-coverage.ts`（`commonProfile` 登记 `runtime_mode` 为 `agent.update C` / `agent.create C`，`pa.update` 与 `node.runtime_settings.update` 的 `runtime_default_modes` 登记为 `owner H`），确保 `pnpm inventory:contracts` 通过。
+
+### 现有 UX 基线与增量布局契约（不另建独立 HTML 原型，原因：全部控件均为既有设计系统组件的增量扩展）
+
+| 当前产品入口 | 现状画面与操作基线 | 本次增量布局与信息层级契约 | 下游验收投影 |
+|---|---|---|---|
+| Web/Desktop 私聊顶栏 (`message-pane-header.tsx`) | 左侧返回/头像/标题/签名/停用徽章；右侧依次为 `NodeChip`、`DirectConversationMenu`、任务/工件/配置图标按钮 | 在主人与助手 1:1 私聊中，于右侧操作区 `NodeChip` 旁置入紧凑单行 `AgentPermissionModePill`（图标 + 简短原生模式名，超宽截断 `max-width: 148px` + tooltip 全称）；移动端窄屏（`< 640px`）自动收窄为「风险图标 + 原生模式短名」置于标题副行，不挤压返回按钮与标题；非主人或群聊完全不渲染 | M1b `[reviewer]` / `[worker]` |
+| Web/Desktop 权限审批卡 (`permission-card.tsx`) | 主体展示来源、动作、目标、倒计时；底部为主操作按钮组（允许一次 / 拒绝） | 仅在主人可见的待决审批卡主按钮组下方，新增一条极轻量次级分隔底栏：`当前模式：<引擎 · 模式> · 切换权限模式 ›`（低对比次级文字链接，绝不与「允许 / 拒绝」主按钮争抢视觉权重）；点击打开与顶栏共用的 `RuntimeModePicker` Popover | M1b `[reviewer]` / `[worker]` |
+| 升权知情确认弹窗（新建共享组件） | 复用 `im-modal` / `settings` 既有确认对话框体系 | 仅在非 `elevated` → `elevated` 切换时弹出：标题写明目标助手名与原生模式名；正文 2 句讲清「仅作用于本助手本地工具审批」与「不绕过 PA/团队/凭据/电脑控制红线」；当助手 `collaboration_scope !== 'owner_only'` 时渲染暖琥珀色警示条提醒团队/项目成员消息风险；降权零确认 | M1b `[reviewer]` / `[worker]` |
+| 节点引擎行 (`node-runtime-engine-row.tsx`) 与助手创建/编辑页 (`agent-create-page.tsx`, `agent-detail-page.tsx`) | 节点行仅对 `isCustom` 显示 ACP 模式徽标与编辑；创建/编辑页仅对 DSH 显示旧审批摘要 | 节点页全部已启用引擎行统一展示当前默认模式并支持行内选择默认模式（自定义 ACP 仍保留弹窗入口）；创建页与编辑页在模型选择下方统一呈现 `RuntimeModePicker`（「跟随引擎默认 · 当前生效: `<mode>`」+ 各原生模式项及简明说明），内置 DSH 仅呈现 3 档清晰选项 | M1b `[reviewer]` / `[worker]` |
+| iOS 原生私聊与助手设置 (`ChatMessageView.swift`, `ChatPermissionPresentation.swift`, `AgentCreateView.swift`, `AgentConfigView.swift`) | 原生导航栏标题区 + `List` / `Form` 设置页 + 原生审批卡 | 遵循 iOS 原生 HIG 增量接入：私聊导航栏副标题/菜单区展示轻量模式胶囊（点击弹原生 `.sheet` 选择器）、审批卡底部次级按钮唤起同一 `.sheet`、创建/设置页统一列表项与升权原生 `.alert`（含共享助手警示） | M2 `[reviewer]` / `[worker]` |
 
 ## 接口与数据流
 
@@ -159,24 +198,22 @@ flowchart LR
 export type RuntimeModeRiskTier = 'conservative' | 'balanced' | 'elevated';
 
 export interface RuntimeModeOption {
-  id: string;                 // 引擎原生模式 ID（如 'ask' | 'smart' | 'full-auto' | 'auto' | 'turbo' | 'bypassPermissions' | 'workspace-full-auto'）
-  name?: string;              // 可读名称（外部引擎默认直出原生词；DSH 展示中文/英文产品名）
-  description?: string;       // 简明人话说明（<= 240 字）
+  id: string;
+  name?: string;
+  description?: string;
   risk_tier?: RuntimeModeRiskTier;
 }
 ```
 
-- **`WorkerRuntimeCatalogItem` 扩展**：
-  - 顶层新增 `available_modes?: RuntimeModeOption[]` 与 `default_mode?: string | null`（全部引擎统一填充；自定义 ACP 同时保留 `acp.available_modes` / `acp.default_mode` 镜像兼容旧端）。
-- **Agent 配置与 IM HTTP 契约扩展**：
-  - `agent_profiles` 新增列 `runtime_mode TEXT`（默认 `NULL`，支持幂等 `ALTER TABLE` 升级）；
-  - `AgentProfile` / `GET /im/v1/agents/:agent_id` / `GET /im/v1/agents` 返回：
-    - `runtime_mode: string | null`（显式配置值，`null` = 跟随引擎默认）
-    - `effective_runtime_mode: string | null`（结合当前节点能力解析出的实际生效原生模式 ID）
-    - `effective_runtime_mode_label?: string | null`、`effective_runtime_mode_risk?: RuntimeModeRiskTier | null`（供聊天列表/顶栏胶囊 0 额外请求直出，节点离线时基于最近缓存兜底）
-  - `POST /im/v1/agents` 与 `PATCH /im/v1/agents/:agent_id` 接受 `runtime_mode?: string | null`（以及升至 `elevated` 时的前端确认已由 UI 承载，IM 与 Node 按当前引擎 `available_modes` 执行白名单校验，非法值返回 `422 invalid_runtime_mode` 或 `422 unsupported_runtime_mode`）；
-  - `agent.config.apply` 回执扩展可选字段 `mode_apply_timing?: 'immediate' | 'next_turn'`；
-  - 聊天私聊时间线新增系统通知类型 `system_notice.kind = 'agent_permission_mode_changed'`：`{ kind: 'agent_permission_mode_changed', agent_id, main_runtime, mode_id, mode_label, risk_tier, apply_timing: 'immediate' | 'next_turn', context_preserved: true }`，仅对 `owner_user_id` 投影可见。
+- **`WorkerRuntimeCatalogItem` 扩展**：顶层新增 `available_modes?: RuntimeModeOption[]` 与 `default_mode?: string | null`（自定义 ACP 同时镜像 `acp.available_modes` / `acp.default_mode`）。
+- **节点运行设置扩展**：`node.runtime_settings.update` / `PATCH /im/v1/nodes/:node_id/runtime-settings` / `desktopBridgeRequests.updateRuntimeSettings` 新增可选 `runtime_default_modes?: Record<string, string | null>`。
+- **Agent Profile 与 IM HTTP 契约扩展**：
+  - `agent_profiles` 新增可空列 `runtime_mode TEXT`；
+  - `AgentProfile` / `GET /im/v1/agents/:id` / `GET /im/v1/agents` 返回 `runtime_mode: string | null`、`effective_runtime_mode: string | null`、`effective_runtime_mode_label?: string | null`、`effective_runtime_mode_risk?: RuntimeModeRiskTier | null`；
+  - `POST /im/v1/agents` 与 `PATCH /im/v1/agents/:id` 接受 `runtime_mode?: string | null`，非法或本机版本不支持返回 `422 invalid_runtime_mode` / `422 unsupported_runtime_mode`；
+  - `agent.config.apply` 回执及 `PATCH` 响应新增 `mode_apply_timing?: 'immediate' | 'next_turn'`；
+  - `WorkerPermissionRequest.worker.runtime` 扩展为 `WorkerRuntime`（`isMainAgent: true` 时允许 `'dsh'`）；
+  - `chatSystemNoticeSchema` 新增 `agent_permission_mode_changed` 变体，并重生成 `NativeHTTPValidation.js`。
 
 ### 2. 核心主流程时序（聊天内热切换权限模式）
 
@@ -187,81 +224,120 @@ sequenceDiagram
   participant IM as IM Server
   participant Node as Node (agent-configuration-service)
   participant RT as CliMainRuntime / DSH Partition
-  participant CLI as Live CLI Process (Agy / Claude / Codex)
+  participant CLI as Live Process (Agy / Claude / Codex / DSH)
 
   Owner->>IM: PATCH /im/v1/agents/:id { runtime_mode: "turbo", profile_version }
-  IM->>IM: 校验 owner 身份、乐观锁与目标引擎支持列表
+  IM->>IM: 校验 owner 身份、乐观锁与节点当前 available_modes
   IM->>Node: agent.config.apply (canonical config with runtime_mode)
-  Node->>Node: 原子落盘 config.yaml（保持原 session/thread 映射不变）
-  Node->>RT: registerAgent(updatedConfig)
-  alt 会话空闲 (idle_warm) 且支持活切 (Agy / Custom ACP / Claude)
-    RT->>CLI: session/set_mode 或 control(set_permission_mode)
+  Node->>Node: 校验本机 CLI 支持并原子落盘 config.yaml（保留原 session/thread 映射）
+  Node->>RT: registerAgent / setConfiguration (纯 runtime_mode 变更豁免 whenIdle)
+  alt 会话空闲且支持活切 (Agy / ACP / Claude / DSH)
+    RT->>CLI: session/set_mode | set_permission_mode | 刷新 DSH approval+presets
     CLI-->>RT: OK (原 sessionId 完整保留)
     RT-->>Node: mode_apply_timing = "immediate"
   else 会话空闲但需 resume 生效 (Codex / 非热切 ACP)
     RT->>CLI: 优雅休眠子进程（保留 ledger.cliSessionId）
-    RT-->>Node: mode_apply_timing = "immediate" (下轮自动 resume 原会话)
-  else 会话运行中或有挂起审批卡
-    RT->>RT: 标记 pendingModeApply，不中断当前轮、不放行旧卡
+    RT-->>Node: mode_apply_timing = "immediate"
+  else 会话运行中或有挂起审批卡 (pendingApprovals / activeTurn)
+    RT->>RT: 冻结当前 turn 权限，标记 pendingModeApply，不中断、不放行旧卡
     RT-->>Node: mode_apply_timing = "next_turn"
   end
   Node-->>IM: apply ok + effective_runtime_mode + mode_apply_timing
-  IM->>IM: 写入 owner-only 系统提示 (agent_permission_mode_changed)
-  IM-->>Owner: 200 OK (更新胶囊 + 时间线提示)
+  IM->>IM: 若主人 1:1 私聊已存在则写入 owner-only 系统提示（不入 relay、不增未读）
+  IM-->>Owner: 200 OK + agent.config.updated WS 同步全端胶囊
 ```
 
 ### 3. 模型可见 Context 影响与设计（Agent Context Engineering）
 
-- **Consumer**：主 PA（通过 `agent_management` / `agent_creation` 帮主人查询或按确认修改名下助手的权限模式）与普通/全局 Agent（阅读随包产品手册回答用户关于权限模式的提问）。
+- **Consumer**：主 PA（通过 `agent_management` / `agent_creation` / `crewden` 帮主人查看或按确认修改名下助手权限模式）与普通/全局 Agent（查阅随包 `nanoassistant-docs` 回答用户关于权限模式的提问）。
 - **Context Lifecycle**：
-  - **获取**：`agent_management(action="get"|"list")` 返回每助手的 `runtime_mode` 与 `effective_runtime_mode`；`agent_creation(action="inspect")` 返回节点各引擎的 `available_modes` 与 `default_mode`。
-  - **更新**：通过 PA 发起 `agent_management(action="update", runtime_mode=...)` 时必须经过主人确认卡（`C` 级授权）；确认成功后再次查询立即可见最新值。
-  - **清理/隔离**：跨引擎切换时自动清空旧 `runtime_mode`，避免上下文中残留无效模式名。
-- **Before / After 关键差异**：
-  - Before：`nano-agent-management/SKILL.md` 与 `nanoassistant-docs` 仍引导 DSH 使用 `approval_mode`（`codex`/`cc`），且声称外部 CLI 不可配置权限模式。
-  - After：同步更新 `nano-agent-creation/SKILL.md`、`nano-agent-management/SKILL.md` 与 `nanoassistant-docs/references/skills-tools-memory.md`（及相关配置参考页），明确全引擎统一的 `runtime_mode`、DSH 三档产品名（不再提及废弃 `auto-cc` 与 `auto-codex`）、外部引擎直出原生模式名、以及工具权限模式不绕过 PA 入站/出站审核的红线。
-- **Validation**：经 `sync-builtin-skills.test.ts`、实际工具 Schema 与 PA 工具返回检查，以及代表性真实模型（或独立 Context 审查）验证 PA 正确回答“某助手当前权限模式”和“修改权限模式须经主人确认”。
+  - **读取**：`agent_management(action="list"|"get")` 与 `pa.profile` 返回每个助手的 `runtime_mode`（`null` 表示继承引擎默认）、`effective_runtime_mode`（当前实际生效原生 ID）、`effective_runtime_mode_label`、`effective_runtime_mode_risk`；`agent_creation(action="options")` 返回所属节点各引擎的 `available_modes`（含 `id / name / description / risk_tier`）与 `default_mode`。
+  - **修改与确认**：`agent_management(action="update")` 收到 `runtime_mode` 时由 `managementNeedsApproval` 返回 `409 owner_approval_required`，引导改走 `crewden(action="request", operation="agent.update")` 生成主人私聊确认卡；`agent_creation` 携带非空 `runtime_mode` 时强制走确认卡；`pa.update` 拒绝改 PA 自身 `runtime_mode`（`personal_permission_change_requires_owner`）。
+  - **隐私隔离**：PA 仅可在主人私聊中告知主人名下助手的权限模式，不得在非主人群聊或对外回复中泄露权限模式细节。
+- **模型可见输出样例（Before / After）**：
+  - `agent_management(action="get", agent_id="a_refactor")` 返回片段：
+    ```json
+    {
+      "agent_id": "a_refactor",
+      "main_runtime": "antigravity",
+      "runtime_mode": "turbo",
+      "runtime_mode_inherited": false,
+      "effective_runtime_mode": "turbo",
+      "effective_runtime_mode_label": "turbo",
+      "effective_runtime_mode_risk": "elevated"
+    }
+    ```
+  - `agent_creation(action="options", node_id="n_mac")` 返回片段：
+    ```json
+    {
+      "main_runtimes": [
+        {
+          "runtime": "dsh",
+          "default_mode": "smart",
+          "available_modes": [
+            { "id": "ask", "name": "手动确认", "risk_tier": "conservative" },
+            { "id": "smart", "name": "智能守护（推荐）", "risk_tier": "balanced" },
+            { "id": "full-auto", "name": "本地全自动", "risk_tier": "elevated" }
+          ]
+        }
+      ]
+    }
+    ```
+  - 失败恢复样例：提交旧版 CLI 不支持的模式时返回 `{ "error": "unsupported_runtime_mode", "runtime": "claude", "requested_mode": "auto", "supported_modes": ["default", "acceptEdits", "bypassPermissions"] }`，使模型可直接向主人报出本机实际支持的原生选项而非盲目重试。
+- **同步清单**：
+  1. `packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md`（修正 `action="options"` 中的 `available_modes` / `runtime_mode` 引导及非默认必确认规则）；
+  2. `packages/personal-assistant/assets/personal-skills/nano-agent-management/SKILL.md`（说明查看 `effective_runtime_mode` 与修改 `runtime_mode` 须经 `crewden` 确认卡，以及不可自改 PA 权限）；
+  3. `packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md`（替换第 58–105 行“固定使用 Codex 审批策略且只读”与“外部 CLI 不可配权限”等过时表述）及 `skills-tools-memory.md`；
+  4. `apps/im-server/src/pa-agent-operations.ts` 中的 `agentOperationGuide` 与工具 schema 描述。
 
 ## 五端对齐矩阵
 
 | 平台 | 处置方式 | 具体落点与验证投影 |
 |---|---|---|
-| Web | `native-sync` | 统一 `RuntimeModePicker` 接入节点引擎默认模式、助手创建/编辑页；私聊顶栏 `AgentPermissionModePill`、审批卡底部快捷入口、升权确认弹窗（含共享助手警示）与仅主人可见时间线提示；Vitest 组件测试 + 真实浏览器联调验证 |
-| Desktop (macOS) | `shared` | 复用 WebView 共享前端界面与桌面本地桥接能力目录透传（`desktop-local-wire.ts` 同步 `available_modes` / `default_mode`）；桌面壳无独立原生弹窗改动 |
-| Desktop (Windows) | `shared` | 同 Desktop (macOS)，复用 WebView 共享前端界面与 `desktop-local-wire.ts` 本地桥接能力透传 |
+| Web | `native-sync` | 统一 `RuntimeModePicker` 接入节点引擎行、自定义 ACP 弹窗、助手创建/编辑页；私聊顶栏 `AgentPermissionModePill`、审批卡底部快捷入口、升权确认弹窗（含共享助手警示）、仅主人可见时间线提示与 WS 实时刷新；Vitest 组件测试 + 真实浏览器验证 |
+| Desktop (macOS) | `shared` | 复用 WebView 共享前端界面，并在 `desktop-local-wire.ts` / `local-admin.ts` 同步 `available_modes` / `default_mode` / `runtime_default_modes` 本地桥接透传 |
+| Desktop (Windows) | `shared` | 同 Desktop (macOS)，复用 WebView 共享前端界面与 `desktop-local-wire.ts` 本地桥接透传 |
 | iOS | `native-sync` | `AgentModels.swift`、`AgentCreateView.swift`、`AgentConfigView.swift`、`ChatMessageView.swift`、`ChatPermissionPresentation.swift` 与 `NativeHTTPValidation.js` 同步接入全引擎权限模式查看、创建/设置选择、私聊顶栏胶囊、审批卡快捷入口与升权确认；Swift XCTest 回归验证 |
-| Node (macOS / Windows / Linux) | `native-sync` | `worker-models.ts`（含 `antigravity` 保留 ACP 模式）、`configuration.ts`、`cli-main-runtime.ts`、`drivers.ts`、`acp-driver.ts` 与 `dsh-integration/src/policy/approval.ts` 全三系统统一实现与单测/集成验证 |
+| Node (macOS / Windows / Linux) | `native-sync` | `worker-models.ts`（含 `antigravity` 保留 ACP 模式与 Claude/Codex 能力探测）、`configuration.ts`（`runtime_default_modes` + `runtime_mode`）、`cli-main-runtime.ts`、`drivers.ts`、`acp-driver.ts`、`worker-approvals.ts` 与 `dsh-integration/src/policy/approval.ts` / `index.ts` 全三系统统一实现与验证 |
 
 ## 本次审查安排
 
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
-| Group 1：核心代码、契约与 Context 审查 | 全引擎 `available_modes`/`runtime_mode` 契约一致性、同引擎零上下文丢失（ACP/Claude/Codex/DSH）、DSH `localFullAuto` 安全红线顺序、Global/PA `ask` 审批卡闭环、历史配置兼容、PA `pa-coverage.ts` 与随包内置 Skill 准确性及 canonical delta 校对 | `change-code-review`（含 `corrected-delta`）+ `agent-context-review`（实施模式） | 全量 diff 审查；Node/DSH/CLI/IM 自动化测试套件与 `pnpm inventory:contracts`；读取真实出站 `requests.jsonl` 与加载后的随包 Skill 正文及代表性真实模型 PA 问答/代管交互验证（缺真实模型凭据时按规则标 `Blocked (Inconclusive)` 不降级） |
-| Group 2：前端体验与端到端产品旅程审查 | 建助手可见性、私聊胶囊心理感知与风险配色、审批卡底部就地切换、升权确认与共享助手警示、运行中切换延后提示、非主人隐藏、跨端（Web/Desktop/iOS）一致体验 | `frontend-experience-review` + `product-journey-review` | 隔离栈（`./scripts/e2e-up.sh`）实跑完整用户旅程：新建保守助手 → 聊天看胶囊 → 模拟频繁审批卡就地切高放行模式 → 多轮对话验证上下文未丢失 → 运行中切换不误放行旧卡 → 降回保守模式 → 验证 PA 入站/出站与安全红线仍生效；检查桌面与移动端视口真实画面及 iOS Swift 测试 |
+| Group 1：核心代码、契约与 Context 审查 | 全引擎 `available_modes`/`runtime_default_modes`/`runtime_mode` 契约闭合、同引擎零上下文丢失（ACP/Claude/Codex/DSH）、DSH `localFullAuto` 门禁顺序、DSH Global/PA `ask` 审批卡 4 段闭环、`lockApproval` 替换与指纹兼容、PA `pa-coverage.ts` 与随包内置 Skill 准确性及 canonical delta 校对 | `change-code-review`（含 `corrected-delta`）+ `agent-context-review`（实施模式） | 全量 diff 审查；Node/DSH/CLI/PA/IM 自动化测试套件、`pnpm inventory:contracts` 与 `sync-builtin-skills.test.ts`；读取实际出站 `requests.jsonl`、加载后的随包 Skill 正文及代表性真实模型 PA 问答/代管验证（若测试机无真实 LLM 凭据，按规则对真实模型部分标 `Blocked (Inconclusive)` 绝不降级） |
+| Group 2：前端体验与端到端产品旅程审查 | 建助手可见性、节点全引擎默认模式统一体验、私聊顶栏胶囊（桌面+窄屏）与风险色、审批卡底部就地切换、升权确认与共享助手警示、运行中切换延后提示与不放行旧卡、非主人隐藏、跨端 WS 刷新与 iOS 原生同步 | `frontend-experience-review` + `product-journey-review` | 隔离栈（`./scripts/e2e-up.sh --profile daily`）实跑完整用户旅程并检查桌面/移动端视口真实画面；同步核对 `scripts/ci_change_scope.py` `JOURNEYS`（`agent_creation`、`agent_settings`）的 Web 与 iOS 覆盖及 CI `Mini iOS` 模拟器测试结果 |
 
-**关键旅程录屏**: 需要录制 1 段紧凑关键旅程录屏（Web / Desktop 桌面视口，覆盖：新建助手看到清晰权限模式 → 私聊顶栏胶囊查看 → 审批卡底部一键切至高放行模式并确认 → 时间线留痕且继续同上下文对话 → 一键零确认降回保守模式），随最终交付交给 owner；iOS 原生端若无本机 macOS 模拟器条件，则以 CI `Mini iOS` 真模拟器构建与单元测试证据替代并明确说明。
+**关键旅程录屏**: 录制 1 段紧凑关键旅程录屏（Web / Desktop 桌面视口，覆盖：新建助手看到清晰权限模式 → 私聊顶栏胶囊查看 → 审批卡底部一键切至高放行模式并确认 → 时间线留痕且继续同上下文对话 → 一键零确认降回保守模式），随最终交付交给 owner；iOS 原生端若无本机 macOS 模拟器条件，以 CI `Mini iOS` 模拟器测试与 Swift 单元测试证据替代并明确说明。
 
 ## 契约层增量 (delta-spec)
 
-- **`docs/specs/gateway/tool-approval.md`**：新增「内置引擎（DSH）三档权限模式（手动确认 / 智能守护 / 本地全自动）与产品安全红线不可绕过边界」及「Global / PA 在手动确认下经主人私聊审批卡交互」条款；明确 `cc` 对用户屏蔽、历史配置仅向后兼容。
-- **`docs/specs/gateway/agent-capabilities.md`**：将 `available_modes` / `default_mode` 扩展至全部引擎（DSH / Codex / Claude Code / Antigravity / 自定义 ACP）；定义 Agent 级 `runtime_mode` 与同引擎切换保留原会话/线程上下文、运行中延后生效及跨引擎安全重置契约；放宽外部引擎仅拒绝废弃 `approval_mode` 而支持合法 `runtime_mode`。
-- **`docs/specs/im/agents-nodes.md`**：统一节点侧“引擎默认模式”与助手创建/编辑页“权限模式”选择器体验；明确外部引擎直出原生模式名、DSH 呈现「手动确认 / 智能守护（推荐）/ 本地全自动」并屏蔽 `auto-cc` 与日常 `auto-dsh`。
-- **`docs/specs/im/web-chat-ux.md`**：新增主人私聊顶栏常驻权限模式胶囊（按风险分级视觉态）、审批卡底部快捷切换入口、升权知情确认（含共享助手警示）与仅主人可见时间线切换提示。
-- **`docs/specs/im/ios-client.md`**：同步 iOS 原生助手创建/设置页权限模式选择器、私聊顶栏胶囊、审批卡快捷切换与升权确认。
-- **`docs/specs/im/personal-agent.md`**：补充 PA 自主查看名下助手当前权限模式、以及修改权限模式须经主人明确交办与确认卡批准的边界。
+- **`docs/specs/gateway/tool-approval.md`**：
+  - `MODIFIED` `Requirement: Auto默认采用Codex规则且可配置为CC或DSH规则`：声明面向产品的 DSH 三档权限模式（`ask` 手动确认 / `smart` 智能守护（推荐，底层沿用多人多助手定制审核内核）/ `full-auto` 本地全自动）；屏蔽 `cc` 选项与日常 `dsh` 选项（仅保留历史本地 YAML 兼容读取）；补充 `localFullAuto` 严守全部产品级安全门禁（外部事件禁写、无人值守、凭据/动态 MCP、`computer_use`、`thread_reply`、`send_message` 披露审核）之后才放行常规本地工具。
+  - `MODIFIED` Global 主会话审批升级与熔断条款：明确 DSH Global/PA 在「手动确认（`ask`）」且有人值守主人直连交互轮次下经主人私聊审批卡单次授权（严格隔离纯非主人群聊/PA 旁观/外部事件/无人值守）；**保留不变量**：子 Agent 统一 `approval=never`、`computer_use` 独立审批边界、非主人 `thread_reply` 与 `auto` 轮次不降级。
+- **`docs/specs/gateway/agent-capabilities.md`**：
+  - `MODIFIED` 节点引擎目录与在线热更新条款：将 `available_modes`（含 `risk_tier`）与 `default_mode` 扩展至全部引擎（DSH / Codex / Claude Code / Antigravity / 自定义 ACP），支持节点级 `runtime_default_modes` 在线热更新并自动同步至跟随默认的 Agent。
+  - `MODIFIED` 外部主运行引擎创建与热切换条款：允许全引擎配置合法 `runtime_mode`（仅拒绝已废弃/非法 `approval_mode` 与本机不支持的 `unsupported_runtime_mode`）；规定同引擎切换 `runtime_mode` 严格复用原 session/thread 保留上下文、运行中不中断不放行旧卡并下一轮生效、跨引擎切换强制重置为目标引擎默认安全模式。
+- **`docs/specs/im/agents-nodes.md`**：
+  - `MODIFIED` `Requirement: 产品侧锁定审批策略并保留已有配置`：替换为「节点引擎默认模式与逐 Agent 独立权限模式统一管理」——解除只读锁定，统一内置引擎、外部 CLI 与自定义 ACP 的模式选择器体验；外部引擎直出原生名，内置 DSH 展示三档产品名并屏蔽 `auto-cc` 与日常 `auto-dsh`；保留对存量配置向后兼容读取。
+- **`docs/specs/im/web-chat-ux.md`**：
+  - `ADDED` `Requirement: 助手私聊权限模式可见胶囊、审批卡快捷切换与时间线留痕`：定义主人私聊顶栏常驻权限胶囊（桌面与窄屏布局及风险分级视觉态）、审批卡底部次级切换入口、升权知情确认（含共享助手警示）、降权零确认、仅主人可见时间线提示、跨端 WS 实时同步及非主人完全隐藏。
+- **`docs/specs/im/ios-client.md`**：
+  - `ADDED` `Requirement: iOS 原生同步全引擎权限模式配置、私聊胶囊与审批卡快捷切换`：对齐助手创建/设置页、私聊顶栏胶囊/Sheet、审批卡快捷入口、升权 Alert 与非主人隐藏。
+- **`docs/specs/im/personal-agent.md`**：
+  - `MODIFIED` 主 PA 聊天管理名下独立 Agent 条款：允许 PA 自主只读查询名下助手生效权限模式（禁止向非主人泄露）；经 PA 创建含非默认模式或修改名下助手 `runtime_mode` 须经主人明确交办与确认卡批准（`C`）；禁止 PA 修改自身 `runtime_mode`（`H`）。
 
 ## 风险与回退
 
-- **风险 1：第三方自定义 ACP 或旧版 CLI 不支持活切 `session/set_mode` / 某个原生模式**
-  - **缓解**：活切失败且属已知支持模式时，安全休眠子进程（保留 `cliSessionId`）由下一轮 `session/resume`/`load` 生效；若引擎明确拒绝该模式 ID，返回 `unsupported_runtime_mode` 并保留原模式不变，不静默降级。
-- **风险 2：DSH `full-auto` 误放过跨人/外部事件高危操作**
-  - **缓解**：将 `localFullAuto` 严格后置在 PA 授权、外部事件禁写、凭据/动态 MCP、`computer_use`、`thread_reply` 与非主人 `send_message` 门禁之后，并补充逐项回归单测。
-- **风险 3：存量节点配置或旧版客户端兼容**
-  - **缓解**：`runtime_mode` 默认 `NULL`，旧字段 `approval_mode` 与 `acp.mode` 均向后兼容；若需回退本变更，只需回滚代码，新增可空列 `agent_profiles.runtime_mode` 与未识别字段会被旧版本安全忽略。
+- **风险 1：第三方自定义 ACP 或旧版 CLI 不支持活切 `session/set_mode` 或某原生模式**
+  - **缓解**：目录探测阶段优先过滤本机不支持的模式；保存校验拦截并返回 `422 unsupported_runtime_mode`；活切遇到 `-32601` 时安全休眠保留 `cliSessionId` 由下轮 `session/resume`/`load` 生效。
+- **风险 2：DSH `localFullAuto` 误放过外部事件、无人值守或跨人消息**
+  - **缓解**：严格后置在 5 层产品级安全门禁之后，并保持 `policy.enabled = true`，补齐逐项红线单测。
+- **风险 3：存量节点配置与配置指纹兼容**
+  - **缓解**：`runtime_mode` 默认 `NULL` 且为空时不进入指纹哈希；旧 `approval_mode` 与 `acp.mode` 平滑兼容；回退只需回滚代码，可空新增列与未识别键会被旧版本安全忽略。
 
 ## 一次性部署迁移
 
-无。`agent_profiles.runtime_mode` 为可空新增列，通过既有机理在 IM 启动时幂等补列；存量 `config.yaml` 的旧 `approval_mode` 与 `acp.mode` 均原地平滑兼容，无需离线停机或一次性数据脚本迁移。
+无。`agent_profiles.runtime_mode` 为可空新增列（IM 启动幂等补列）；节点 `gateway.runtime_default_modes` 为可选新增字段；存量 `approval_mode` 与 `acp.mode` 均原地向后兼容。
 
 ## Runbook for Reviewer
 
@@ -270,15 +346,21 @@ sequenceDiagram
 | 隔离 IM + Node 联调栈（含 Web 前端） | `./scripts/e2e-down.sh`（在目标 worktree 根目录执行） | `./scripts/e2e-up.sh --profile daily`（隔离端口、DB、config 与 workspace） | 检查 `.e2e-daily.json` 输出的 IM HTTP `/healthz` 返回 `200` 且 Node 在线 |
 
 **Review 驱动方式**：
-- 单元测试与契约检查：`pnpm build && pnpm typecheck && pnpm run check:client-contracts && pnpm inventory:contracts` + 针对性 Vitest（`packages/product-contracts`、`packages/cli-runtime`、`packages/dsh-integration`、`apps/node`、`apps/im-server`、`src/IM/frontend`）+ Pytest 架构与命名契约测试。
-- 真实体验与旅程验收：在隔离栈通过真实浏览器验证建助手、设置页、私聊胶囊、审批卡切换、同上下文续聊、运行中切换与安全红线；iOS 端在 macOS / CI `Mini iOS` 跑 Swift 编译与 XCTest。
-- 真实模型 Context 验收：配置有效 LLM API 凭据后验证 PA 查询/代管助手权限模式与 DSH 三档审核行为；若执行机无真实 LLM 凭据须如实记录 `Blocked (Inconclusive)`。
+- 自动化与契约检查：`pnpm build && pnpm typecheck && pnpm run check:client-contracts && pnpm inventory:contracts` + 针对性 Vitest（`packages/product-contracts`、`packages/cli-runtime`、`packages/dsh-integration`、`packages/personal-assistant`、`apps/node`、`apps/im-server`、`src/IM/frontend`）+ Pytest 架构/测试规模契约 + `check_platform_parity.py`（核验 `JOURNEYS` 中 `agent_creation`/`agent_settings` 的 Web 与 iOS 覆盖）。
+- 前端与产品旅程实测：在隔离栈真实浏览器中走通建助手、节点引擎默认设置、私聊胶囊（桌面与窄屏）、审批卡切换、同上下文续聊、运行中切换与安全红线；iOS 端在 macOS / CI `Mini iOS` 跑 Swift 编译与 XCTest。
+- 真实模型 Context 验证：需在具备有效 LLM API 凭据的环境（检查 `python3 scripts/dev_host.py check`）运行代表性真实模型 PA 问答与代管确认旅程；若当前执行机无真实 LLM API 凭据（如本 Windows 开发机 `configured: false`），则诚实记录为 `Blocked (Inconclusive)` 待凭据环境复核或由 owner 明确授权 `User-Waived`，绝不以单测/桩替代。
 
-**验收前置**：真实浏览器与隔离栈验证无需外网付费账号（使用受控测试模型/桩 CLI 驱动即可覆盖同引擎上下文延续与审批卡流）；真实模型 PA Context 交互验证需具备有效 LLM API 凭据的测试机，iOS 编译与 XCTest 需 macOS / CI `Mini iOS` 环境。
+**验收前置**：
+- 隔离栈与浏览器体验验证：依赖本仓 `./scripts/e2e-up.sh --profile daily` 与受控桩 CLI 驱动，无外网付费账号前置。
+- 真实模型 Context 实测：需要有效 LLM API 凭据（通过 `dev_host.py check` 核实；当前开发机未配置，需在带凭据环境补验或由 owner 授权豁免）。
+- iOS 真机/模拟器编译与测试：依赖 macOS Xcode 或 GitHub CI `Mini iOS`。
 
 ## Milestones
 
+> 拆分依据：按真实可独立验证与无冲突能力边界拆分为 M1a（核心契约、Node/DSH/CLI/IM 运行时与 PA/Skill 底座）、M1b（Web/Desktop 统一前端体验与隔离栈旅程验证）与 M2（iOS 原生端同步、Canonical Spec 归并与五端闭环），避免单步跨越 8 个子系统导致回归与评审负载失控。
+
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | 全引擎统一权限模式核心链路、Web/Desktop 体验与 PA/Skill 同步 | 无 | G1 | `packages/product-contracts/`、`packages/cli-runtime/`、`packages/dsh-integration/`、`apps/node/`、`apps/im-server/`、`src/IM/frontend/`、`scripts/contract-inventory/pa-coverage.ts`、`packages/personal-assistant/assets/` | **[reviewer]** 1. DSH 仅展示「手动确认 / 智能守护（推荐）/ 本地全自动」并屏蔽 `auto-cc` 与日常 `auto-dsh`，历史配置平滑启动；2. Codex / Claude / Antigravity / 自定义 ACP 统一展示原生模式名与说明，单 Agent 独立覆盖不影响节点默认与其他助手；3. 聊天顶栏胶囊与审批卡底部均可就地切换，升权轻确认（共享助手额外警示）、降权零确认、非主人不可见、时间线仅主人可见留痕；4. 同引擎空闲切换与运行中延后切换均完整保留原上下文且不黑箱放行旧审批卡；5. `full-auto` / 高放行模式不绕过 PA 入站/出站、外部事件、凭据与电脑控制红线，DSH Global/PA 在「手动确认」下可正常走私聊审批卡。<br>**[worker]** 覆盖全部新契约/驱动热切/DSH 门禁顺序/IM API/Web 组件与 PA 覆盖测试；`pnpm build`、`pnpm typecheck`、`pnpm run check:client-contracts`、`pnpm inventory:contracts`、前端 `tsc -b`/Vitest 与 `sync-builtin-skills.test.ts` 全通过。 |
-| M2 | iOS 原生端同步、Canonical Spec 归并与五端验收闭环 | M1 | G2 | `src/IM/ios/`、`src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`、`docs/specs/{gateway,im}/` | **[reviewer]** iOS 原生端在助手创建页、助手设置页、私聊顶栏权限胶囊与审批卡快捷入口与 Web/Desktop 保持语义与安全边界一致（非主人隐藏、升权确认、共享助手警示、多端状态实时同步）；canonical specs 与实现完全对齐。<br>**[worker]** `NativeHTTPValidation.js` 校验通过，iOS Swift 单元测试更新覆盖新字段与交互状态（经 macOS / CI `Mini iOS` 通过）；`docs_check.py`、`check_platform_parity.py`、`check_source_size.py` 与 `change_unit_ids.py check` 全部通过。 |
+| M1a | 全引擎统一权限模式契约、Node/DSH/CLI 热切、IM 服务端与 PA/Skill 底座 | 无 | G1 | `packages/product-contracts/`、`packages/cli-runtime/`、`packages/dsh-integration/`、`packages/personal-assistant/`、`apps/node/`、`apps/im-server/`、`scripts/contract-inventory/pa-coverage.ts` | **[reviewer]** 1. 全引擎（DSH/Codex/Claude/Antigravity/自定义 ACP）均统一上报 `available_modes`（含 `risk_tier`）与 `default_mode`，支持节点级 `runtime_default_modes` 在线更新并热传播至跟随默认的助手；2. 单 Agent `runtime_mode` 独立生效且历史 `approval_mode`（`codex`/`cc`/`dsh`）与指纹平滑兼容；3. 同引擎空闲热切与运行中延后切换（含 DSH 每 turn 冻结快照）100% 保留原会话/线程上下文、不中断当前轮、不放行旧审批卡且返回正确 `mode_apply_timing`；4. 跨引擎切换强制重置为目标默认安全模式；5. DSH `localFullAuto` 严守 5 层产品安全红线，DSH Global/PA 在 `ask` 下仅对主人直连交互轮次发私聊审批卡（正确标为 DSH）；6. 主人 1:1 私聊 `agent_permission_mode_changed` 通知不入 relay、不增未读、非主人不可见；7. PA `agent_management` 只读可见、修改与带非默认模式创建强制走 `crewden` 确认卡、`pa.update` 禁改自身模式。<br>**[worker]** 覆盖上述全部契约、驱动热切（ACP/Claude/Codex）、DSH 安全红线与 Global `ask` 审批卡、节点默认热传播、IM 锁解除与 PA 权限的单测/集成测试通过；`pnpm build`、`pnpm typecheck`、`pnpm run check:client-contracts`、`pnpm inventory:contracts` 与 `sync-builtin-skills.test.ts` 全通过。 |
+| M1b | Web / Desktop 全流程统一权限模式体验与隔离栈旅程验证 | M1a | G2 | `src/IM/frontend/src/features/settings/{nodes,agents}/`、`src/IM/frontend/src/features/chat/` | **[reviewer]** 1. 节点引擎页全部引擎行统一支持查看与修改默认模式；2. 建助手与设置页统一呈现 `RuntimeModePicker`（外部引擎直出原生名与说明，DSH 仅呈现「手动确认 / 智能守护（推荐）/ 本地全自动」并屏蔽 `auto-cc` 与 `auto-dsh`，跟随默认明示当前生效值）；3. 主人私聊顶栏（桌面+窄屏）常驻 `AgentPermissionModePill`（按风险分级视觉态）与跨端 WS 实时同步；4. 审批卡底部次级入口可就地切换；5. 升权弹出知情确认（共享助手附额外警示）、降权零确认、时间线留痕、非主人完全隐藏；6. 完成隔离栈关键旅程实测与 1 段桌面关键旅程录屏。<br>**[worker]** 新增/更新前端组件与集成 Vitest 全通过，前端 `tsc -b` 与构建通过，保存真实视口截图与关键旅程录屏定位。 |
+| M2 | iOS 原生端同步、Canonical Spec 归并与五端验收闭环 | M1a | G2 | `src/IM/ios/`、`src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`、`docs/specs/{gateway,im}/` | **[reviewer]** iOS 原生端在助手创建页、助手设置页、私聊顶栏权限胶囊/Sheet、审批卡快捷切换与升权 Alert 上与 Web/Desktop 保持语义与安全边界一致（非主人隐藏、共享助手警示、多端同步）；canonical specs 与实现完全对齐。<br>**[worker]** `NativeHTTPValidation.js` 与 iOS Swift 单元测试更新覆盖新字段与状态（经 macOS / CI `Mini iOS` 通过）；`docs_check.py`、`check_platform_parity.py`（覆盖 `JOURNEYS`）、`check_source_size.py` 与 `change_unit_ids.py check` 全部通过。 |
