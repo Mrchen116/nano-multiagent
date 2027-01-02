@@ -31,7 +31,7 @@ Classify the upstream system before writing code:
 
 ## 3. Managed One-Shot `poll` Contract (Recommended Default)
 
-- **Never write listener scripts into the user's workspace or Git repository.** All custom plugin code is staged into Nano's Agent Home managed artifact store via `events(action="stage")`, and promoted to an immutable SHA-256 directory only after the owner confirms.
+- **Never write listener scripts into the user's workspace or Git repository.** All custom plugin code is staged into Crewden's Agent Home managed artifact store via `events(action="stage")`, and promoted to an immutable SHA-256 directory only after the owner confirms.
 - **Stdin (single JSON object from host)**:
   ```json
   {"cursor":null,"deadline_ms":30000,"source_id":"es_...","scope_generation":1}
@@ -50,7 +50,7 @@ Classify the upstream system before writing code:
     {"type":"error","code":"auth_expired","message":"Upstream token expired"}
     ```
 - **Stderr**: write all debug/diagnostic logs ONLY to `stderr` — never print stray text to `stdout`.
-- **Runtime portability**: `"node"` with an `.mjs` entry works uniformly across macOS/Windows/Linux; `"python3"` works on macOS/Linux (on Windows verify real `"python"` path). Respect `deadline_ms` (use bounded HTTP timeouts).
+- **Runtime portability**: `"node"` with an `.mjs` entry works uniformly across macOS/Windows/Linux; `"python3"` works on macOS/Linux (on Windows verify a real Python interpreter first because `python3.exe` under `WindowsApps` is often a Microsoft Store alias stub that exits with code 9009). Respect `deadline_ms` (use bounded HTTP timeouts).
 
 ## 4. Stage (Zero-Credential Dry-Run) & Propose Activation
 
