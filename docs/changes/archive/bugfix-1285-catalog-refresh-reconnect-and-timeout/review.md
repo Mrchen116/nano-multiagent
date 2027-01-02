@@ -1,7 +1,7 @@
 # bugfix-1285-catalog-refresh-reconnect-and-timeout 独立审查报告
 
+- **受审版本**：`327c4bfd683c6bfe0e980e96635f46c78d08b18c`（基线 `origin/develop` `8f013da75`）
 - **受审范围**：`apps/im-server/src/{catalog-reads,gateway-registration,gateway,control-routes,node-rpc,agent-deletion}.ts`、`apps/node/src/{worker-catalog-service,relay-session,main}.ts`、`packages/product-contracts/src/{configuration-rpc,im-http-query,im-chat-frames,im-gateway-inputs}.ts`、`packages/dsh-integration/src/configuration-inspector.ts`、`src/IM/frontend/src/features/settings/`、`src/IM/ios/NanoIM/` 及配套测试与 `fix.md`
-- **基线**：`origin/develop`（`8f013da75`）
 - **整体结论**：Approved（二轮复核与定向修复已闭环）
 
 ## 审查结果
