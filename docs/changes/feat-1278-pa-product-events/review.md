@@ -3,8 +3,8 @@
 ## 范围与版本
 
 - 本次问题与需求/设计位置：[`spec.md`](spec.md)、[`design.md`](design.md)、[`design-review.md`](design-review.md)（关联 Issue #1072）
-- 实际 `executed_base` / `validated_at`：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee` / `16cbac6f67f1c8fbd858fee2fd0a2f9c252d4b0d`
-- 最终 `effective_base` / `effective_through` 与保留依据：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee` / `16cbac6f67f1c8fbd858fee2fd0a2f9c252d4b0d`（本提交仅新增 `review.md`，未修改任何生产源码、测试或契约，保留 Round 3 结论）
+- 实际 `executed_base` / `validated_at`：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee` / `4c880a94319a31e8f4856f941fe271be0f390b36`
+- 最终 `effective_base` / `effective_through` 与保留依据：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee` / `4c880a94319a31e8f4856f941fe271be0f390b36`（已完成外部 PR 审查全部 5 项阻断与 4 项次级缺陷修复及 17/17 回归测试与全仓 typecheck，仍因缺真实 LLM 凭据保留 `G4-B1` 与 active Draft PR 状态）
 - 整体结论：`Blocked (Inconclusive)`（0 个存活代码、契约或受控 Context 缺陷；仅因当前 Windows 开发机未配置真实 LLM API 凭据，真实模型端到端交互证据 `G4-B1` 保持 `inconclusive`，按规则保持 active Draft PR，不提前归档）
 
 ## 审查结果
@@ -44,6 +44,7 @@
 | `G4-W5` | `global-agent.ts`, `proactive-coordinator.ts`, `pa-product-signals.ts` | `recoverPersonalObservations` 重复 RPC；`prior.accepted` 崩溃恢复漏 ack；`resolved_object_keys` 持续回显 | `INFO` / `CONFIRMED` | 引入 `{ skipSync: true }`、补全崩溃恢复 ack、`read()` 投影已解决键时推进 `acked_version` | `closed`（独立 R2 复验 `9fcc7dd24`） |
 | `G4-M1` | `apps/im-server/tests/`, `packages/personal-assistant/tests/` | 缺少 `changeMember(..., 'suspend')`、`ON DELETE CASCADE`、心跳防风暴与禁用 `task_graph` 回归断言 | `INFO` / `CONFIRMED` | 已全部补齐对应回归测试并全部通过 | `closed`（独立 R2 复验 `9fcc7dd24`） |
 | `G4-R2-W1` | `apps/im-server/src/schema.sql`, `pa-product-signals.ts` | 旧离线周期 `ep-1` 迟到 `ack(v1)` 在 `online -> ep-2` 之后到达会误把 `acked_episode_id` 标成 `ep-2` | `WARNING` / `CONFIRMED` | 新增 `episode_start_version` 列，仅当 `clamped >= episode_start_version` 时才标记当前周期已确认，补回归测试 | `closed`（独立 R3 复验 `16cbac6f6`） |
+| `PR-B1`–`PR-B5` & `PR-S1`–`PR-S4` | `approval.ts`, `computer/host.ts`, `sources.ts`, `cli-main-runtime.ts`, `security-gate.ts`, `product-signals.ts`, `pa-product-signals.ts`, `global-agent.ts`, `proactive-coordinator.ts`, `runtime-assembly.ts`, `runtime-product-bridge.ts`, `dsh-integration/src/index.ts`, `evals/owner-chat-product.ts` | 外部 PR 审查指出的 5 项阻断（DSH `NanoApproval`/`ComputerHost` 漏 `'product-signal'`、CLI `propose_event_source` 绕过、IM 静默/新宽限期未清理 Node 缓存、同周期二次紧急唤醒与 `proactive_nightly` 吞告警、DSH Inbox steer 合并丢 `<product-event-clues>`）与 4 项次级缺陷（多机崩溃恢复误 ack、评测宿主缺 RPC、XML 闭合标签未转义与 `ApprovalSources` 非受信标记、心跳 3-RPC 节流） | `BLOCKING` / `CONFIRMED` | 全部 9 项已修复并补充针对性跨包回归测试（4 套件 17/17 + 全仓 `pnpm typecheck` 通过） | `closed`（提交 `4c880a943`，待随 `G4-B1` 一并做最终归档复核） |
 | `G4-B1` | 宿主环境（无真实 LLM API 凭据） | 无法在本机以真实模型跑隔离栈实测验证模型决策、静默与工具调用 | `BLOCKING` / `INCONCLUSIVE` | 需在配置真实 LLM API 凭据的环境补跑真实模型 E2E 审查，或由用户明确授予 `User-Waived` | `still_open (inconclusive)` — 阻断归档与 Ready for Review |
 
 ## 流程收口
