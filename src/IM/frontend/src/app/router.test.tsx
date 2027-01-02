@@ -290,7 +290,8 @@ describe("app routes", () => {
   it("renders the settings agents entry", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/agents"] });
     const agent = await screen.findByRole("button", {name: "Route Planner"});
-    expect(within(agent).getByText("Route Mini")).toBeVisible();
+    expect(within(agent).queryByText("Route Mini")).toBeNull();
+    expect(screen.getByTestId("agent-directory-toolbar")).toBeVisible();
     expect(screen.getByRole("searchbox")).toBeEnabled();
   });
 
