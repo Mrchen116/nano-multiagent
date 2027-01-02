@@ -9,7 +9,7 @@ import {candidateFingerprint, gatewayCandidate} from '../src/control.js';
 import {registerControlRoutes} from '../src/control-routes.js';
 import { fixture, connectFixtureGateway } from './control-fixture.js';
 
-it('locks new DSH agents to Codex and preserves existing strategies through the API', async () => {
+it('defaults new DSH agents to unified smart mode and preserves legacy approval strategies through the API', async () => {
   const {ctx, db} = fixture(); connectFixtureGateway({ctx,db});
   const app = Fastify();
   app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.message}));
@@ -22,8 +22,8 @@ it('locks new DSH agents to Codex and preserves existing strategies through the 
     expect((await create('cc')).statusCode).toBe(422);
     const created=await create(null);
     expect(created.statusCode).toBe(201);
-    expect(created.json().approval_mode).toBe('codex');
-    for (const mode of ['cc', null]) {
+    expect(created.json()).toMatchObject({approval_mode: null, runtime_mode: null, effective_runtime_mode: 'smart'});
+    for (const mode of ['cc', 'codex']) {
       const rejected=await app.inject({method:'PATCH',url:'/im/v1/agents/b/config',
         payload:{display_name:'Updated',profile_version:1,approval_mode:mode}});
       expect(rejected.statusCode).toBe(422);
