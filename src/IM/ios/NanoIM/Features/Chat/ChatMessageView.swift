@@ -218,6 +218,8 @@ struct ChatMessageView: View {
             AgentProcessingFailedNoticeView(chat: chat, message: message, showName: showSenderName)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
+        } else if let serviceCard = message.event_source_service_card {
+            ChatEventSourceServiceCardView(client: client, card: serviceCard)
         } else if message.isSystemMessage {
             Text(ChatText.systemNoticeAttributedText(message.content, participants: participants, baseURL: client.baseURL))
                 .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
@@ -1243,7 +1245,12 @@ struct ChatEventSourceProposalCard: View {
         )
     }
 
+    private var isFaultRepair: Bool {
+        proposal.origin == "fault_repair"
+    }
+
     private var actionTitle: String {
+        if isFaultRepair { return L("同源修复更新", "Same-source repair update") }
         switch proposal.action {
         case "create": return L("新增外部事件源", "Add event source")
         case "update": return L("更新外部事件源", "Update event source")
@@ -1257,7 +1264,7 @@ struct ChatEventSourceProposalCard: View {
         case "confirmed": return L("已确认生效", "Confirmed")
         case "cancelled": return L("已取消", "Cancelled")
         case "expired": return L("已过期", "Expired")
-        default: return L("待主人确认", "Pending confirmation")
+        default: return isFaultRepair ? L("待确认更新", "Awaiting update confirmation") : L("待主人确认", "Pending confirmation")
         }
     }
 
@@ -1271,8 +1278,19 @@ struct ChatEventSourceProposalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if isFaultRepair {
+                HStack(spacing: 6) {
+                    Text(L("故障诊断触发 · 同源修复更新", "From fault diagnosis · code repair"))
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .foregroundStyle(.orange)
+                    Text(L("接入范围与密钥不变", "Scope & secrets unchanged"))
+                        .font(.caption2).foregroundStyle(NanoTheme.muted)
+                }
+            }
             HStack(alignment: .center, spacing: 8) {
-                CrewdenIconBadge(symbol: "bolt.horizontal.circle", tone: .brand, size: 28)
+                CrewdenIconBadge(symbol: "bolt.horizontal.circle", tone: isFaultRepair ? .warm : .brand, size: 28)
                 Text("\(actionTitle)：\(proposal.display_name)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(NanoTheme.ink)
@@ -1280,22 +1298,91 @@ struct ChatEventSourceProposalCard: View {
                 Spacer(minLength: 4)
                 CrewdenStatusPill(text: statusTitle, tone: statusTone)
             }
-            if !proposal.summary_items.isEmpty {
+            if isFaultRepair {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let diag = proposal.diagnosis_summary, !diag.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("哪里出了问题", "What broke")).font(.caption2.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                            Text(diag).font(.caption).foregroundStyle(NanoTheme.ink)
+                        }
+                    }
+                    if let change = proposal.change_summary, !change.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("本次修复改动", "What changed")).font(.caption2.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                            Text(change).font(.caption).foregroundStyle(NanoTheme.ink)
+                        }
+                    }
+                    HStack(spacing: 5) {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                        Text(L("零凭据隔离样本试跑通过", "Zero-credential isolated sample dry-run passed"))
+                            .font(.caption2.weight(.medium)).foregroundStyle(.green)
+                    }
+                    if (proposal.diff_preview?.isEmpty == false) || (proposal.artifact_digest?.isEmpty == false) {
+                        DisclosureGroup(L("查看代码改动预览与摘要", "View diff preview & digest")) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let diff = proposal.diff_preview, !diff.isEmpty {
+                                    Text(diff)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(NanoTheme.ink)
+                                        .textSelection(.enabled)
+                                }
+                                if let digest = proposal.artifact_digest, !digest.isEmpty {
+                                    Text("SHA-256: \(digest.prefix(16))…")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(NanoTheme.muted)
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.caption2.weight(.medium))
+                    }
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if !proposal.summary_items.isEmpty {
+                let filtered = proposal.summary_items.filter { item in
+                    !((item.label == "名称" || item.label == "Name") && item.value.trimmingCharacters(in: .whitespacesAndNewlines) == proposal.display_name.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                let isTech: (ChatEventSourceProposalItem) -> Bool = { item in
+                    ["启动命令", "启动参数", "工作目录", "Command", "Args", "Working directory"].contains(item.label)
+                }
+                let humanItems = filtered.filter { !isTech($0) }
+                let primaryItems = Array(humanItems.prefix(3))
+                let extraItems = Array(humanItems.dropFirst(3)) + filtered.filter { isTech($0) }
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(proposal.summary_items.enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(primaryItems.enumerated()), id: \.offset) { _, item in
                         HStack(alignment: .top, spacing: 8) {
                             Text(item.label).font(.caption).foregroundStyle(NanoTheme.muted).frame(width: 72, alignment: .leading)
                             Text(item.value).font(.caption).foregroundStyle(NanoTheme.ink).textSelection(.enabled)
                         }
+                    }
+                    if !extraItems.isEmpty {
+                        DisclosureGroup(L("查看技术细节", "Technical details")) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(extraItems.enumerated()), id: \.offset) { _, item in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text(item.label).font(.caption2).foregroundStyle(NanoTheme.muted).frame(width: 72, alignment: .leading)
+                                        Text(item.value).font(.caption2).foregroundStyle(NanoTheme.ink).textSelection(.enabled)
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.caption2.weight(.medium))
                     }
                 }
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            Text(L("安全边界：外部事件是不可信输入，不会绕过审批直接触发未授权高风险动作。", "Security boundary: External events are untrusted inputs and cannot bypass approval."))
+                .font(.caption2)
+                .foregroundStyle(NanoTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
             CrewdenFeedbackBanner(error: error)
             if proposal.status == "pending" {
-                Text(L("请在网页端或桌面端确认此变更并查看一次性凭据；也可以在下方直接取消。", "Confirm this change on Web or Desktop (required for OAuth or one-time Webhook tokens), or cancel below."))
+                Text(L("请在网页端或桌面端确认此变更并查看一次性凭据；也可以在下方直接取消。", "Confirm this change on Web or Desktop (required for OAuth, local scripts, or one-time Webhook tokens), or cancel below."))
                     .font(.caption)
                     .foregroundStyle(NanoTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1319,6 +1406,13 @@ struct ChatEventSourceProposalCard: View {
             }
         }
         .chatProposalSurface()
+        .overlay {
+            if isFaultRepair {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+            }
+        }
+        .textSelection(.disabled)
     }
 
     private func cancel() async {
@@ -1331,6 +1425,101 @@ struct ChatEventSourceProposalCard: View {
             refreshed()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+struct ChatEventSourceServiceCardView: View {
+    let client: IMClient
+    let card: ChatEventSourceServiceCard
+    @Environment(\.openURL) private var openURL
+
+    private var isRecovered: Bool { card.health_phase == "healthy" || card.reason_code == "recovered" }
+    private var isAuthExpired: Bool { card.health_phase == "auth_expired" || card.reason_code == "auth_expired" }
+
+    private var statusTitle: String {
+        if isRecovered { return L("已恢复正常", "Recovered") }
+        if isAuthExpired { return L("需重新授权", "Reauth required") }
+        return L("已暂停 · 待处理", "Paused · action needed")
+    }
+
+    private var statusTone: CrewdenIconTone {
+        if isRecovered { return .success }
+        if isAuthExpired { return .warm }
+        return .danger
+    }
+
+    private var bodyText: String {
+        if isRecovered {
+            return L("「\(card.display_name)」已恢复正常监听，期间无须额外操作。", "\"\(card.display_name)\" has recovered and resumed monitoring.")
+        }
+        if isAuthExpired {
+            return L("「\(card.display_name)」授权已失效，监听已暂停。请在方便时前往设置页重新授权。", "\"\(card.display_name)\" needs re-authorization. Open Event Sources settings whenever convenient.")
+        }
+        return L("「\(card.display_name)」已暂停自动重试，助手当前暂无法主动联系你。请在方便时前往设置页查看或手动重试。", "\"\(card.display_name)\" is paused and your assistant could not reach you right now. Open Event Sources settings whenever convenient.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(L("系统状态提醒", "System status notice"))
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .foregroundStyle(NanoTheme.muted)
+                Text(card.display_name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.ink)
+                Spacer(minLength: 4)
+                CrewdenStatusPill(text: statusTitle, tone: statusTone)
+            }
+            Text(bodyText)
+                .font(.caption)
+                .foregroundStyle(NanoTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if card.last_success_at != nil || (card.gap_from != nil && card.gap_to != nil) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let lastOk = card.last_success_at {
+                        HStack(spacing: 4) {
+                            Text(L("上次成功：", "Last success: ")).font(.caption2).foregroundStyle(NanoTheme.muted)
+                            NanoDateTime(value: lastOk).font(.caption2).foregroundStyle(NanoTheme.muted)
+                        }
+                    }
+                    if let from = card.gap_from, let to = card.gap_to {
+                        HStack(spacing: 4) {
+                            Text(L("中断窗口：", "Gap window: ")).font(.caption2).foregroundStyle(.orange)
+                            NanoDateTime(value: from).font(.caption2).foregroundStyle(.orange)
+                            Text("–").font(.caption2).foregroundStyle(.orange)
+                            NanoDateTime(value: to).font(.caption2).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            HStack {
+                Text(L("静音提醒 · 恢复后自动原地更新", "Muted notice · updates in place upon recovery"))
+                    .font(.caption2).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                if let url = InAppIMLinkResolver.resolveOpenURL(card.settings_path, origin: client.baseURL) {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        Text(L("打开事件源设置页 →", "Open Event Sources →"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(NanoTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(NanoTheme.border, lineWidth: 1)
         }
     }
 }

@@ -932,14 +932,19 @@ describe('EventInboxStore orthogonality from ProactiveCoordinator and Heartbeat'
     emitStatus({ state: 'error', code: 'process_exited', message: 'still crashing' });
     expect(emittedAlerts).toHaveLength(1);
 
-    // 4) Recovery resets dedupe so a later new failure wakes the Agent again.
-    emitStatus({ state: 'running', code: null, message: null });
-    emitStatus({ state: 'error', code: 'process_exited', message: 'new failure after recovery' });
+    // 4) Recovery requires 2 consecutive real successes before re-arming alerts (flapping 1x running does not re-arm).
+    emitStatus({ state: 'running', checkSucceeded: true, code: null, message: null });
+    emitStatus({ state: 'error', code: 'process_exited', message: 'flapping failure' });
+    expect(emittedAlerts).toHaveLength(1);
+    emitStatus({ state: 'running', checkSucceeded: true, code: null, message: null });
+    emitStatus({ state: 'running', checkSucceeded: true, code: null, message: null });
+    emitStatus({ state: 'error', code: 'process_exited', message: 'new failure after real recovery' });
     expect(emittedAlerts).toHaveLength(2);
 
-    // 5) Manual retry clears dedupe so repeated failure after retry still alerts immediately.
+    // 5) Manual retry probes once without clearing the active incident dedupe budget.
+    manager2.ackFailureAlerts('zen', [manager2.pendingFailureAlerts('zen')[0]!.alert_id]);
     await manager2.retry('zen', 'es-gh');
-    expect(emittedAlerts).toHaveLength(3);
+    expect(emittedAlerts).toHaveLength(2);
 
     // 6) Pausing disabled Agent clears pending alerts and suppresses new alerts while disabled.
     enabled = false;
@@ -1147,13 +1152,12 @@ describe('EventInboxStore orthogonality from ProactiveCoordinator and Heartbeat'
     inbox.commitWork(binding.sessionId, { rootSessionId: binding.sessionId, throughSeq: 10, replayFrom: 0, modelVersion: '1' }, []);
 
     try {
-      // Pending diagnostic keeps GlobalAgent.busy true.
-      expect(agent.busy).toBe(true);
+      // Pending fault diagnostic does NOT block safe node updates (GlobalAgent.busy stays false).
+      expect(agent.busy).toBe(false);
 
-      // Without durable ACK, pending alert MUST remain unacked!
+      // Without durable ACK, pending alert MUST remain unacked and reschedule without throwing.
       durableAck = false;
       await agent.notifyEventSourceFailure('daily-zen');
-      expect(errors.length).toBeGreaterThanOrEqual(1);
       expect(managed.pendingFailureAlerts('daily-zen')).toHaveLength(1);
 
       // With durable ACK, recoverForAgent (restoreRoot) MUST NOT early-return and drains the pending diagnostic!

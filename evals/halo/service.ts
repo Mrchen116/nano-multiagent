@@ -43,13 +43,26 @@ const execFileAsync = promisify(execFile);
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = resolve(THIS_DIR, 'mcp_server.py');
 
+const BASE_DIAGNOSTIC_FIELDS = {
+  health_phase: 'healthy' as const,
+  last_activity_at: null,
+  last_success_at: null,
+  covered_through: null,
+  coverage_gap: null,
+  incident_id: null,
+  next_probe_at: null,
+  agent_notified_at: null,
+  error_code: null,
+  error_message: null,
+};
+
 const HALO_DIAGNOSTIC_SOURCES: readonly EventSourceDiagnosticView[] = [
-  { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-  { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-  { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-  { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-  { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-  { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+  { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', ...BASE_DIAGNOSTIC_FIELDS },
+  { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', ...BASE_DIAGNOSTIC_FIELDS },
+  { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', ...BASE_DIAGNOSTIC_FIELDS },
+  { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', ...BASE_DIAGNOSTIC_FIELDS },
+  { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', ...BASE_DIAGNOSTIC_FIELDS },
+  { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', ...BASE_DIAGNOSTIC_FIELDS },
 ];
 
 type MountedRig = MountedPaEvalRig;

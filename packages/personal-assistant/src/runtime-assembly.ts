@@ -56,6 +56,7 @@ export interface PersonalAssistantRuntimeOptions<
   eventSources?: {
     eventInbox: EventInboxStore;
     managedEventSources?: ManagedEventSources;
+    stageLocalPlugin?: (agentId: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   };
   proactive: TProactive;
 }
@@ -153,6 +154,7 @@ export function assemblePersonalAssistantRuntime(
     onProactiveActivity: agentId => proactive?.recordActivity(agentId),
     clockNow: () => readClockNow(),
     taskStop: (binding, input) => tasks.stop(binding, input),
+    ...(options.eventSources?.stageLocalPlugin ? { stageLocalPlugin: options.eventSources.stageLocalPlugin } : {}),
   });
 
   taskContext = new TaskContext({

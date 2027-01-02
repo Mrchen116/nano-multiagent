@@ -8,6 +8,7 @@ import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents
 import { useTranslation } from "../../../i18n";
 import { OperationCard } from "./pa-operation-card";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
+import { EventSourceServiceCard } from "./event-source-service-card";
 import { CredentialRequestCard } from "./credential-request-card";
 import { MessageTaskCards } from "./message-task-cards";
 import { isStandaloneApproval } from "./approval-runs";
@@ -42,6 +43,9 @@ export function SystemNoticeBody({
   onRetryProcessing?: (noticeMessageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  if (message.event_source_service_card) {
+    return <EventSourceServiceCard card={message.event_source_service_card} />;
+  }
   if (message.system_notice?.kind === "agent_processing_failed") {
     return (
       <AgentProcessingFailedNotice

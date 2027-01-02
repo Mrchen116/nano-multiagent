@@ -205,6 +205,7 @@ export function latestOperation(current: Message["pa_operation"], incoming: Mess
 function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderNames): Message {
   const cards = ev.task_cards === undefined ? current?.task_cards : ev.task_cards;
   const proposals = ev.event_source_proposals === undefined ? current?.event_source_proposals : ev.event_source_proposals;
+  const serviceCard = ev.event_source_service_card === undefined ? current?.event_source_service_card : ev.event_source_service_card;
   const credentialRequests = ev.credential_requests === undefined ? current?.credential_requests : ev.credential_requests;
   const common = {
     id: ev.message_id,
@@ -234,6 +235,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     ...(cards || (ev.type === "message.reconciled" && ev.task_cards !== undefined) ? { task_cards: cards } : {}),
     pa_operation: latestOperation(current?.pa_operation, ev.pa_operation),
     ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
+    ...(serviceCard !== undefined ? { event_source_service_card: serviceCard } : {}),
     ...(credentialRequests || (ev.type === "message.reconciled" && ev.credential_requests !== undefined) ? { credential_requests: credentialRequests } : {}),
     // A delayed WS echo or reconciled snapshot omits sender-only projections.
     ...(current?.agent_handling ? { agent_handling: current.agent_handling, agent_wait: current.agent_wait } : {}),
@@ -315,6 +317,7 @@ export function applyWsEvent(
         ...(ev.permission_requests !== undefined ? { permission_requests: ev.permission_requests } : {}),
         pa_operation: latestOperation(m.pa_operation, ev.pa_operation),
         ...(ev.event_source_proposals !== undefined ? { event_source_proposals: ev.event_source_proposals } : {}),
+        ...(ev.event_source_service_card !== undefined ? { event_source_service_card: ev.event_source_service_card } : {}),
         ...(ev.credential_requests !== undefined ? { credential_requests: ev.credential_requests } : {}),
         reply_process: m.reply_process?.map(item => item.kind === "revalidation" && item.status === "running" ? {...item, status: ev.delivery_status === "failed" ? "failed" : "completed"} : item),
         delivery_status: ev.delivery_status === "failed" ? "failed" : "completed",
@@ -413,6 +416,12 @@ export function applyWsEvent(
           : [...current, ev.proposal];
         return { ...m, event_source_proposals: next };
       });
+    }
+    case "event_source.service_card.updated": {
+      return patchMessage(state, ev.message_id, (m) => ({
+        ...m,
+        event_source_service_card: ev.service_card,
+      }));
     }
     default:
       return state;

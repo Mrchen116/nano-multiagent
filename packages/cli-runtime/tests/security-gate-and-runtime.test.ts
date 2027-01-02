@@ -323,6 +323,8 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       route: 'unattended',
       interactive: false,
       isExternalEvent: true,
+      isDiagnosticWake: true,
+      faultIncidentBySource: {},
     });
 
     const built = await buildCliMainSystemPrompt({
@@ -340,7 +342,7 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       enabledTools: ['inbox', 'events', 'propose_event_source', 'send_message'],
       ownerRef: 'u_owner1',
     });
-    expect(built.prompt).toContain('host diagnostic wake');
+    expect(built.prompt).toContain('idle diagnostic wake');
     expect(built.prompt).toContain('[事件源设置页](settings_url)');
     expect(built.prompt).toContain('never send Crewden relative links to external channels');
 
@@ -362,6 +364,6 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
     const eventsTool = tools.find(t => t.name === 'events');
     const proposeTool = tools.find(t => t.name === 'propose_event_source');
     expect(eventsTool?.description).toContain('settings_url');
-    expect(proposeTool?.description).toContain('event-source-diagnostic');
+    expect(proposeTool?.description).toContain('fault-diagnostic turn');
   });
 });

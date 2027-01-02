@@ -22,8 +22,35 @@ export { heartbeatTasks, heartbeatDue, withinActiveHours, type HeartbeatSettings
 export { ExternalChannels, type ResolvedExternalAttachment } from './external.js';
 export { needsAttention, chatDelivery, isOwnerDirectMessage } from './attention.js';
 export { ManagedChannels, type ManagedChannel, type ChannelManifest } from './managed-channels.js';
-export { EventInboxStore, type IngestExternalEventInput, type StoredExternalEvent } from './event-inbox.js';
-export { ManagedEventSources, type EventSourceRuntime, type EventSourceStatusUpdate, type EmittedSourceEvent, type EventSourceDiagnosticView, type EventSourceFailureDiagnostic } from './event-sources.js';
+export {
+  EventInboxStore,
+  type IngestExternalEventInput,
+  type StoredExternalEvent,
+  type PollCursorRecord,
+  type PollBatchEventInput,
+  type CommitPollBatchInput,
+  type CommitPollBatchResult,
+} from './event-inbox.js';
+export {
+  ManagedEventSources,
+  type EventSourceRuntime,
+  type EventSourceStatusUpdate,
+  type EventSourceCallbacks,
+  type EventIngestOutcome,
+  type EmittedSourceEvent,
+  type EventSourceDiagnosticView,
+  type EventSourceFailureDiagnostic,
+} from './event-sources.js';
+export {
+  EventSourceIncidentStore,
+  classifyEventSourceError,
+  DEFAULT_ONLINE_FAILURE_THRESHOLD_MS,
+  DEFAULT_SLEEP_RESUME_GRACE_MS,
+  DEFAULT_LLM_UNAVAILABLE_FALLBACK_MS,
+  RECOVERY_REARM_SUCCESSES,
+  type IncidentRow,
+  type IncidentTransitionResult,
+} from './event-source-incidents.js';
 export { GmailEventSourceDriver, classifyGmailMessage, type GmailDriverOptions } from './gmail-event-source.js';
 export { KnowledgeUpdates } from './knowledge.js';
 export { ConversationHistory } from './history.js';

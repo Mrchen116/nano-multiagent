@@ -265,6 +265,7 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   db.prepare('DELETE FROM agent_event_recent WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM oauth_pending_states WHERE agent_id=?').run(id);
   db.prepare("UPDATE event_source_proposals SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
+  db.prepare('DELETE FROM event_source_service_cards WHERE agent_id=?').run(id);
   db.prepare("UPDATE credential_requests SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
   db.prepare('DELETE FROM credential_requests WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM credential_clear_operations WHERE agent_id=?').run(id);

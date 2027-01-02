@@ -105,6 +105,7 @@ const correlations: Record<string, [string, string]> = {
   'event.delivery.ack': ['event.delivery.ack.result', 'request_id'],
   'event.recent_report': ['event.recent_report.result', 'request_id'],
   'event_source.proposal.create': ['event_source.proposal.create.result', 'request_id'],
+  'event_source.service_card.upsert': ['event_source.service_card.upsert.result', 'request_id'],
   'credential.request.create': ['credential.request.create.result', 'request_id'],
   'credential.request.clear_fence': ['credential.request.clear_fence.result', 'request_id'],
   'credential.request.resume_check': ['credential.request.resume_check.result', 'request_id'],
@@ -132,6 +133,7 @@ const gatewayResults = {
   'event.recent_report':z.object({outcome:z.enum(['accepted','ignored'])}),
   'event.delivery.ack':z.object({outcome:id}),
   'event_source.proposal.create':z.object({proposal_id:id,message_id:id,conversation_id:id,status:z.enum(EVENT_SOURCE_PROPOSAL_STATUSES)}),
+  'event_source.service_card.upsert':z.object({ok:z.literal(true),card_id:id,message_id:id,conversation_id:id,created:z.boolean()}),
   'node.register':z.lazy(()=>nodeRegistrationAck.received),
   'node.heartbeat':z.object({node_id:id}),
   'node.work.progress':z.object({}),
@@ -202,7 +204,8 @@ export const nodeRegistration = z.looseObject({
   credential_key_id:text.optional(),credential_public_key:text.optional(),
   capabilities:z.looseObject({node_secret_v1:z.boolean().optional(),model_setup:z.boolean().optional(),channel_bootstrap:z.boolean().optional(),
     agent_lifecycle_v1:z.boolean().optional(),agent_deletion_v1:z.boolean().optional(),
-    pa_deletion_v1:z.boolean().optional(),work_interrupt_turn_v1:z.boolean().optional(),work_edge_relay:z.boolean().optional()}).optional(),
+    pa_deletion_v1:z.boolean().optional(),work_interrupt_turn_v1:z.boolean().optional(),work_edge_relay:z.boolean().optional(),
+    event_source_poll_v1:z.boolean().optional()}).optional(),
 });
 const registerAck = z.looseObject({
   node_secret_policy:z.enum(['compatible','sealed-only']).optional(),

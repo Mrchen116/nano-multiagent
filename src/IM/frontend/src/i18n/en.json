@@ -673,9 +673,11 @@
       },
       "status": {
         "disabled": "Disabled",
+        "reconnecting": "Reconnecting",
         "auth_expired": "Reauth required",
+        "paused_error": "Paused · action needed",
         "error": "Error",
-        "starting": "Starting",
+        "starting": "Waiting for first check",
         "running": "Running"
       },
       "delivery": {
@@ -697,9 +699,13 @@
         "rejected": "Rejected {{count}} invalid requests",
         "cwd": "Working dir: {{cwd}}",
         "secretConfigured": "Environment secrets configured",
-        "lastActivity": "Last activity: {{time}}"
+        "lastActivity": "Last activity: {{time}}",
+        "coveredThrough": "Covered through {{time}}",
+        "awaitingFirstCheck": "Enabled · waiting for first check",
+        "coverageGap": "Gap {{from}} – {{to}}"
       },
       "actions": {
+        "more": "More actions",
         "enable": "Enable",
         "disable": "Disable",
         "copyUrl": "Copy URL",
@@ -720,6 +726,7 @@
         "confirmDelete": "Delete source"
       },
       "banner": {
+        "reconnectingQuiet": "Temporary network issue · retrying silently",
         "authExpired": "Authorization expired or incomplete. Listening is paused until you authorize again.",
         "runtimeError": "This event source encountered a runtime error. Inspect configuration or retry.",
         "diagnostics": "View diagnostics",
@@ -732,13 +739,18 @@
         "empty": "No events received yet."
       },
       "modal": {
-        "createTitle": "Add external event source",
+        "createTitle": "Add source",
         "editTitle": "Edit external event source",
+        "recommendTitle": "Recommended: just tell your assistant",
+        "recommendDesc": "Describe what you want to watch in plain language. Your assistant writes and dry-runs it, then sends one confirmation card.",
+        "advancedManualShow": "Advanced: configure local script manually",
+        "advancedManualHide": "Hide manual local script configuration",
         "typeGroupLabel": "Event source type",
         "typeLocked": "Type locked: {{type}}",
         "nameLabel": "Event source name",
         "nameRequired": "Please enter a name for this event source",
         "gmailIntervalLabel": "Check interval (seconds)",
+        "pollIntervalLabel": "Check interval (seconds)",
         "gmailIntervalHelp": "Your node polls incremental history changes and only fetches summaries for new mail.",
         "gmailKeywordsLabel": "Immediate-wake keywords (comma-separated)",
         "gmailKeywordsHelp": "Matching mail wakes immediately; other inbox mail goes to silent inbox; promotions and spam are ignored.",
@@ -778,12 +790,41 @@
         "copyCurl": "Copy command",
         "done": "Saved, close"
       },
+      "toast": {
+        "saved": "Saved",
+        "enabled": "Enabled \"{{name}}\"",
+        "disabled": "Disabled \"{{name}}\"",
+        "deleted": "Event source deleted",
+        "retrying": "Retry triggered"
+      },
+      "serviceCard": {
+        "hostTag": "System status notice",
+        "statusPaused": "Paused · action needed",
+        "statusAuthExpired": "Reauth required",
+        "statusRecovered": "Recovered",
+        "bodyPaused": "\"{{name}}\" is paused and your assistant could not reach you right now. Open Event Sources settings whenever convenient to inspect or retry.",
+        "bodyAuthExpired": "Authorization for \"{{name}}\" expired and listening is paused. Re-authorize in Event Sources settings whenever convenient.",
+        "bodyRecovered": "\"{{name}}\" has recovered and resumed listening.",
+        "lastSuccess": "Last healthy check: {{time}}",
+        "gapWindow": "Interruption window: {{from}} – {{to}}",
+        "mutedNote": "Muted notice · updates in place upon recovery",
+        "openSettings": "Open Event Sources settings →"
+      },
       "proposal": {
+        "faultRepairTitle": "Same-source repair update",
+        "faultOriginTag": "From fault diagnosis · code repair update",
+        "faultScopeUnchanged": "Access scope & secrets unchanged",
+        "diagnosisLabel": "What broke",
+        "changeLabel": "What changed",
+        "dryRunVerified": "Zero-credential isolated sample dry-run passed",
+        "viewTechDetails": "View technical parameters & digest",
+        "viewDiffAndTech": "View code diff preview & digest",
         "actionCreate": "Add event source",
         "actionUpdate": "Update event source",
         "actionDisable": "Disable event source",
         "actionDelete": "Delete event source",
         "statusPending": "Awaiting confirmation",
+        "statusFaultPending": "Awaiting update confirmation",
         "statusConfirmed": "Confirmed",
         "statusCancelled": "Cancelled",
         "statusExpired": "Expired",

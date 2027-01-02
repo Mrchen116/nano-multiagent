@@ -302,14 +302,14 @@ export function apply(ctx) {
       expect(systemText).toContain('arrival-time notification snapshots');
       expect(systemText).toContain('doorbell/pointer');
       expect(systemText).toContain('never auto-inject into heartbeat, proactive reviews, or unrelated schedules');
-      expect(systemText).toContain('host diagnostic wake');
+      expect(systemText).toContain('idle diagnostic wake');
       expect(systemText).toContain('[事件源设置页](settings_url)');
       const eventsTool = (firstReq.tools ?? []).find(t => t.name === 'events');
       expect(eventsTool?.description).toContain('arrival-time notification snapshots');
       expect(eventsTool?.description).toContain('settings_url');
       expect(eventsTool?.description).toContain('dedicated digest schedule');
       const proposeTool = (firstReq.tools ?? []).find(t => t.name === 'propose_event_source');
-      expect(proposeTool?.description).toContain('event-source-diagnostic');
+      expect(proposeTool?.description).toContain('Untainted fault turns: same-source local_plugin update only');
       expect(proposeTool?.parameters?.properties?.draft?.properties?.gmail?.description).toContain('gmail_message_id');
     } finally {
       await client?.shutdown();

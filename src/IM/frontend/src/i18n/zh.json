@@ -673,9 +673,11 @@
       },
       "status": {
         "disabled": "已停用",
+        "reconnecting": "网络重连中",
         "auth_expired": "需重新授权",
+        "paused_error": "已暂停 · 需处理",
         "error": "运行异常",
-        "starting": "启动中",
+        "starting": "等待首次检查",
         "running": "运行中"
       },
       "delivery": {
@@ -697,9 +699,13 @@
         "rejected": "已拦截无效请求 {{count}} 次",
         "cwd": "目录：{{cwd}}",
         "secretConfigured": "已配置环境变量凭据",
-        "lastActivity": "最近活跃：{{time}}"
+        "lastActivity": "最近活跃：{{time}}",
+        "coveredThrough": "已覆盖至 {{time}}",
+        "awaitingFirstCheck": "已开启，等待首次检查",
+        "coverageGap": "漏检区间 {{from}} – {{to}}"
       },
       "actions": {
+        "more": "更多操作",
         "enable": "启用",
         "disable": "停用",
         "copyUrl": "复制地址",
@@ -720,6 +726,7 @@
         "confirmDelete": "确认删除"
       },
       "banner": {
+        "reconnectingQuiet": "网络波动，正在静默自动重试",
         "authExpired": "授权已失效或尚未完成，事件监听已暂停。完成授权后将自动恢复。",
         "runtimeError": "事件源运行出现异常，请检查配置或尝试重新启动。",
         "diagnostics": "查看诊断详情",
@@ -732,13 +739,18 @@
         "empty": "暂无已接收事件。"
       },
       "modal": {
-        "createTitle": "添加外部事件源",
+        "createTitle": "添加关注来源",
         "editTitle": "编辑外部事件源",
+        "recommendTitle": "推荐：直接告诉助手想关注什么",
+        "recommendDesc": "用自然语言说明你想监听的内容，助手会自动写好并试跑，只需你在对话里点一次确认。",
+        "advancedManualShow": "高级：手动配置本机脚本",
+        "advancedManualHide": "收起高级本机脚本配置",
         "typeGroupLabel": "事件源类型",
         "typeLocked": "类型已锁定：{{type}}",
         "nameLabel": "事件源名称",
         "nameRequired": "请填写事件源名称",
         "gmailIntervalLabel": "检查间隔（秒）",
+        "pollIntervalLabel": "检查间隔（秒）",
         "gmailIntervalHelp": "节点按增量变化定期检查新邮件，仅在有新变化时拉取摘要。",
         "gmailKeywordsLabel": "及时唤醒关键词（逗号分隔）",
         "gmailKeywordsHelp": "命中则立即唤醒；其余常规收件箱邮件静默入箱；推广与垃圾邮件自动忽略。",
@@ -778,12 +790,41 @@
         "copyCurl": "复制命令",
         "done": "我已保存，关闭"
       },
+      "toast": {
+        "saved": "已保存",
+        "enabled": "已开启「{{name}}」",
+        "disabled": "已停用「{{name}}」",
+        "deleted": "已删除事件源",
+        "retrying": "已发起立即重试"
+      },
+      "serviceCard": {
+        "hostTag": "系统状态提醒",
+        "statusPaused": "已暂停 · 需处理",
+        "statusAuthExpired": "需重新授权",
+        "statusRecovered": "已恢复监听",
+        "bodyPaused": "「{{name}}」监听已暂停，当前助手暂无法主动联系你。你可以在方便时前往事件触发设置页检查状态或重试。",
+        "bodyAuthExpired": "「{{name}}」授权已过期，监听已暂停。当前助手暂无法主动联系你，请前往事件触发设置页重新授权。",
+        "bodyRecovered": "「{{name}}」已恢复正常监听。",
+        "lastSuccess": "上次正常检查：{{time}}",
+        "gapWindow": "中断区间：{{from}} – {{to}}",
+        "mutedNote": "静默记录 · 恢复后将原位更新",
+        "openSettings": "前往事件触发设置页 →"
+      },
       "proposal": {
+        "faultRepairTitle": "同源修复更新",
+        "faultOriginTag": "源自故障排查 · 代码修复更新",
+        "faultScopeUnchanged": "访问范围与密钥未变",
+        "diagnosisLabel": "哪里写错了",
+        "changeLabel": "本次改了什么",
+        "dryRunVerified": "零凭据隔离样本试跑通过",
+        "viewTechDetails": "查看技术参数与摘要",
+        "viewDiffAndTech": "查看代码改动预览与摘要",
         "actionCreate": "新增外部事件源",
         "actionUpdate": "更新外部事件源",
         "actionDisable": "停用外部事件源",
         "actionDelete": "删除外部事件源",
         "statusPending": "待主人确认",
+        "statusFaultPending": "待确认更新",
         "statusConfirmed": "已确认生效",
         "statusCancelled": "已取消",
         "statusExpired": "已过期",

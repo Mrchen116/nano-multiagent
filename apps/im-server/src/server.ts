@@ -54,6 +54,7 @@ import { ChannelService, registerChannelRoutes } from "./channels.js";
 import { EventDeliveryLoop } from "./event-delivery.js";
 import { EventSourceService, registerEventSourceRoutes } from "./event-sources.js";
 import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event-source-proposals.js";
+import { EventSourceServiceCards } from "./event-source-service-cards.js";
 import { CredentialRequestsService, registerCredentialRequestRoutes } from "./credential-requests.js";
 import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
@@ -745,6 +746,7 @@ export async function createServer(options: ServerOptions = {}) {
   const eventDeliveries = new EventDeliveryLoop(ctx);
   const eventSources = ctx.eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
+  const eventSourceServiceCards = new EventSourceServiceCards(ctx);
   const credentialRequests = new CredentialRequestsService(ctx);
   ctx.credentialRequests = credentialRequests;
   registerCredentialRequestRoutes(app, ctx, credentialRequests);
@@ -786,6 +788,13 @@ export async function createServer(options: ServerOptions = {}) {
       const result = eventSourceProposals.create(conn, eventRequests[type].parse(p));
       return {
         type: "event_source.proposal.create.result",
+        payload: { request_id: p.request_id, ...result },
+      };
+    }
+    if (type === "event_source.service_card.upsert") {
+      const result = eventSourceServiceCards.upsert(conn, eventRequests[type].parse(p));
+      return {
+        type: "event_source.service_card.upsert.result",
         payload: { request_id: p.request_id, ...result },
       };
     }

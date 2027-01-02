@@ -11,21 +11,25 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ManagedEventSourceItem } from '@nano/product-contracts';
 import { localPluginLineSchema } from '@nano/product-contracts';
-import type { EmittedSourceEvent, EventSourceRuntime, EventSourceStatusUpdate } from '@nano/personal-assistant';
+import type { EmittedSourceEvent, EventSourceCallbacks, EventSourceRuntime, EventSourceStatusUpdate } from '@nano/personal-assistant';
+import { LocalEventPollRuntime } from './event-plugin-poll.js';
 
 const MAX_LINE_BYTES = 64 * 1024;
-const BACKOFF_MS = [2_000, 5_000, 15_000, 60_000];
+const BACKOFF_MS = [15_000, 30_000, 60_000, 300_000, 900_000];
 const STABLE_UPTIME_MS = 30_000;
 const STOP_TIMEOUT_MS = 5_000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT_PER_WINDOW = 60;
+const RAPID_CRASH_WINDOW_MS = 10 * 60_000;
+const RAPID_CRASH_THRESHOLD = 3;
 
 export interface LocalEventPluginRuntimeOptions {
   source: ManagedEventSourceItem;
   secret?: Record<string, string>;
   stateDir: string;
+  agentHome?: string;
   baseEnv?: NodeJS.ProcessEnv;
-  onEmit: (event: EmittedSourceEvent) => Promise<void>;
+  onEmit: (event: EmittedSourceEvent) => Promise<'inbox' | 'woken' | 'deduped' | 'dropped_disabled' | void>;
   onStatus: (report: EventSourceStatusUpdate) => void;
   onError?: (error: unknown) => void;
   backoffMs?: number[];
@@ -35,6 +39,52 @@ export interface LocalEventPluginRuntimeOptions {
   platform?: NodeJS.Platform;
   /** Optional process-tree terminator override for deterministic unit testing. */
   terminateTree?: (pid: number, timeoutMs?: number) => Promise<void>;
+  clockNow?: () => number;
+}
+
+/** Factory selecting managed one-shot `poll` runtime when `poll_interval_seconds` or `artifact_digest` is configured, else legacy stream runtime. */
+export function createLocalPluginRuntime(options: {
+  source: ManagedEventSourceItem;
+  secret?: Record<string, string>;
+  stateDir: string;
+  agentHome?: string;
+  baseEnv?: NodeJS.ProcessEnv;
+  callbacks: EventSourceCallbacks;
+  onError?: (error: unknown) => void;
+  platform?: NodeJS.Platform;
+  terminateTree?: (pid: number, timeoutMs?: number) => Promise<void>;
+  clockNow?: () => number;
+}): EventSourceRuntime {
+  const cfg = options.source.config ?? {};
+  const isPoll = (typeof cfg.poll_interval_seconds === 'number' && cfg.poll_interval_seconds >= 15)
+    || (typeof cfg.artifact_digest === 'string' && cfg.artifact_digest.trim().length > 0);
+  if (isPoll) {
+    return new LocalEventPollRuntime({
+      source: options.source,
+      secret: options.secret,
+      stateDir: options.stateDir,
+      agentHome: options.agentHome,
+      baseEnv: options.baseEnv,
+      callbacks: options.callbacks,
+      onError: options.onError,
+      platform: options.platform,
+      terminateTree: options.terminateTree,
+      clockNow: options.clockNow,
+    });
+  }
+  return new LocalEventPluginRuntime({
+    source: options.source,
+    secret: options.secret,
+    stateDir: options.stateDir,
+    agentHome: options.agentHome,
+    baseEnv: options.baseEnv,
+    onEmit: options.callbacks.emit,
+    onStatus: options.callbacks.status,
+    onError: options.onError,
+    platform: options.platform,
+    terminateTree: options.terminateTree,
+    clockNow: options.clockNow,
+  });
 }
 
 function expandHome(value: string, platform: NodeJS.Platform = process.platform): string {
@@ -103,32 +153,33 @@ export async function prepareEventPluginSpawn(input: {
 export class LocalEventPluginRuntime implements EventSourceRuntime {
   private child: ChildProcess | undefined;
   private restartTimer: ReturnType<typeof setTimeout> | undefined;
-  private stabilityTimer: ReturnType<typeof setTimeout> | undefined;
-  private promotedRunning = false;
   private stopped = false;
+  private circuitPaused = false;
   private spawnGeneration = 0;
   private attempt = 0;
   private startedAt = 0;
   private stderrTail = '';
-  private recentTimestamps: number[] = [];
+  private recentFrameTimestamps: number[] = [];
+  private rapidCrashTimestamps: number[] = [];
   private exitPromise: Promise<void> | undefined;
   private queue: Promise<void> = Promise.resolve();
   private readonly backoffMs: number[];
   private readonly stopTimeoutMs: number;
-  private readonly stabilityPromoteMs: number;
   private readonly platform: NodeJS.Platform;
   private readonly terminateTree: (pid: number, timeoutMs?: number) => Promise<void>;
+  private readonly clockNow: () => number;
 
   constructor(private readonly options: LocalEventPluginRuntimeOptions) {
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? STOP_TIMEOUT_MS;
-    this.stabilityPromoteMs = options.stabilityPromoteMs ?? 3_000;
     this.platform = options.platform ?? process.platform;
     this.terminateTree = options.terminateTree ?? terminateRuntimeTree;
+    this.clockNow = options.clockNow ?? (() => Date.now());
   }
 
   async start(): Promise<void> {
     this.stopped = false;
+    this.circuitPaused = false;
     await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 });
     await this.spawnChild();
   }
@@ -136,9 +187,17 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
   async retry(): Promise<void> {
     await this.stopChildOnly();
     this.stopped = false;
+    this.circuitPaused = false;
     this.attempt = 0;
     await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 });
     await this.spawnChild();
+  }
+
+  async pauseCircuit(): Promise<void> {
+    this.circuitPaused = true;
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
+    await this.stopChildOnly();
   }
 
   async stop(): Promise<void> {
@@ -154,9 +213,6 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     this.spawnGeneration++;
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
-    clearTimeout(this.stabilityTimer);
-    this.stabilityTimer = undefined;
-    this.promotedRunning = false;
     const child = this.child;
     const pendingExit = this.exitPromise;
     if (!child || !pendingExit) return;
@@ -256,17 +312,8 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     }
 
     this.child = child;
-    this.promotedRunning = false;
-    // Emit 'starting' on spawn so a crash-looping plugin does not clear IM's alert dedup key every backoff cycle.
+    // Never auto-promote 'running' after 3s uptime; only real event emission confirms healthy check.
     this.options.onStatus({ state: 'starting', code: null, message: null });
-    clearTimeout(this.stabilityTimer);
-    this.stabilityTimer = setTimeout(() => {
-      if (!this.stopped && this.child === child && !this.promotedRunning) {
-        this.promotedRunning = true;
-        this.options.onStatus({ state: 'running', code: null, message: null, lastActivityAt: new Date().toISOString() });
-      }
-    }, this.stabilityPromoteMs);
-    this.stabilityTimer.unref();
 
     let resolveExit!: () => void;
     this.exitPromise = new Promise<void>(resolve => { resolveExit = resolve; });
@@ -317,15 +364,12 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     const finish = (code: string, detail: string) => {
       if (settled) return;
       settled = true;
-      clearTimeout(this.stabilityTimer);
-      this.stabilityTimer = undefined;
-      this.promotedRunning = false;
       if (this.child === child) {
         this.child = undefined;
         this.exitPromise = undefined;
       }
       resolveExit();
-      if (!this.stopped) {
+      if (!this.stopped && !this.circuitPaused) {
         this.handleUnexpectedExit(code, detail);
       }
     };
@@ -342,7 +386,19 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     });
   }
 
+  private checkFrameRateLimit(): boolean {
+    const now = this.clockNow();
+    this.recentFrameTimestamps = this.recentFrameTimestamps.filter(ts => now - ts < RATE_WINDOW_MS);
+    if (this.recentFrameTimestamps.length >= RATE_LIMIT_PER_WINDOW) {
+      this.options.onError?.(new Error(`local_plugin ${this.options.source.source_id}: stdout frame rate limit exceeded`));
+      return false;
+    }
+    this.recentFrameTimestamps.push(now);
+    return true;
+  }
+
   private handleLine(raw: string): void {
+    if (!this.checkFrameRateLimit()) return;
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(raw);
@@ -357,13 +413,26 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     }
     const frame = parsed.data;
     if (frame.type === 'heartbeat') {
-      this.promotedRunning = true;
-      clearTimeout(this.stabilityTimer);
+      // Heartbeat reports liveness timestamp only; never clears an active fault or promotes healthy.
       this.options.onStatus({
         state: 'running',
+        checkSucceeded: false,
         code: null,
         message: null,
-        lastActivityAt: frame.at ?? new Date().toISOString(),
+        lastActivityAt: frame.at ?? new Date(this.clockNow()).toISOString(),
+      });
+      return;
+    }
+    if (frame.type === 'checkpoint') {
+      const nowIso = new Date(this.clockNow()).toISOString();
+      this.options.onStatus({
+        state: 'running',
+        checkSucceeded: true,
+        coverageComplete: frame.coverage_complete,
+        coveredThrough: nowIso,
+        code: null,
+        message: null,
+        lastActivityAt: nowIso,
       });
       return;
     }
@@ -375,18 +444,6 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
       });
       return;
     }
-    if (!this.promotedRunning) {
-      this.promotedRunning = true;
-      clearTimeout(this.stabilityTimer);
-      this.options.onStatus({ state: 'running', code: null, message: null, lastActivityAt: new Date().toISOString() });
-    }
-    const now = Date.now();
-    this.recentTimestamps = this.recentTimestamps.filter(ts => now - ts < RATE_WINDOW_MS);
-    if (this.recentTimestamps.length >= RATE_LIMIT_PER_WINDOW) {
-      this.options.onError?.(new Error(`local_plugin ${this.options.source.source_id}: rate limit exceeded`));
-      return;
-    }
-    this.recentTimestamps.push(now);
     const event: EmittedSourceEvent = {
       external_event_id: frame.external_event_id,
       delivery: frame.delivery,
@@ -396,18 +453,44 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
       occurred_at: frame.occurred_at,
     };
     this.queue = this.queue
-      .then(() => this.options.onEmit(event))
+      .then(async () => {
+        const outcome = await this.options.onEmit(event);
+        if (outcome !== 'dropped_disabled') {
+          const nowIso = new Date(this.clockNow()).toISOString();
+          this.options.onStatus({
+            state: 'running',
+            checkSucceeded: true,
+            coveredThrough: nowIso,
+            code: null,
+            message: null,
+            lastActivityAt: nowIso,
+          });
+        }
+      })
       .catch(error => this.options.onError?.(error));
   }
 
   private handleUnexpectedExit(code: string, detail: string): void {
-    if (this.stopped) return;
-    if (Date.now() - this.startedAt >= STABLE_UPTIME_MS) {
+    if (this.stopped || this.circuitPaused) return;
+    const now = this.clockNow();
+    if (now - this.startedAt >= STABLE_UPTIME_MS) {
       this.attempt = 0;
+      this.rapidCrashTimestamps = [];
+    } else {
+      this.rapidCrashTimestamps = this.rapidCrashTimestamps.filter(ts => now - ts < RAPID_CRASH_WINDOW_MS);
+      this.rapidCrashTimestamps.push(now);
     }
+    const isRapidCrashLoop = this.rapidCrashTimestamps.length >= RAPID_CRASH_THRESHOLD;
     const delay = this.backoffMs[Math.min(this.attempt, this.backoffMs.length - 1)]!;
     this.attempt++;
-    this.options.onStatus({ state: 'error', code, message: detail.slice(0, 500) });
+    this.options.onStatus({
+      state: 'error',
+      code: isRapidCrashLoop ? 'rapid_crash_loop' : code,
+      message: detail.slice(0, 500),
+      deterministic: isRapidCrashLoop ? true : undefined,
+      nextProbeAt: isRapidCrashLoop ? null : new Date(now + delay).toISOString(),
+    });
+    if (isRapidCrashLoop || this.circuitPaused) return;
     clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
       this.restartTimer = undefined;

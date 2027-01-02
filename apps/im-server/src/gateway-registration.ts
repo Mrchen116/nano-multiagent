@@ -248,6 +248,7 @@ export class NodeRegistration {
     c.pa_deletion_v1 = p.capabilities?.pa_deletion_v1 === true;
     c.workInterruptTurn = p.capabilities?.work_interrupt_turn_v1 === true;
     c.workEdgeRelay = p.capabilities?.work_edge_relay === true;
+    c.event_source_poll_v1 = p.capabilities?.event_source_poll_v1 === true;
     this.gateway.nodes.set(c.node_id, c);
     if (old && old !== c) this.gateway.work.disconnect(old);
     db.prepare(

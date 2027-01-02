@@ -162,6 +162,13 @@ export class HostScheduler {
     return this.hostClock;
   }
 
+  /** Return true if any active schedule for `agentId` is already due or due within `withinMs`. */
+  hasDueWithin(agentId: string, nowMs = this.now(), withinMs = 60_000): boolean {
+    const rows = this.catalog(agentId);
+    const cutoff = nowMs + Math.max(0, withinMs);
+    return rows.some(row => row.status === 'active' && Date.parse(row.scheduledAt) <= cutoff);
+  }
+
   /** Start adaptive wall-clock polling (no-op in logical clock mode). */
   start(pollIntervalMs = 2_000): void {
     if (this.running || this.hostClock) return;

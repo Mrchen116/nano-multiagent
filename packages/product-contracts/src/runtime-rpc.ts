@@ -52,6 +52,7 @@ const source = z.object({
   pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
   credentialResume: credentialResumeSchema.optional(),
+  faultContext: z.object({ incidentBySource: z.record(id, id) }).optional(),
 });
 const snapshot = z.object({revision: id, allowed: ids, excluded: ids});
 const receipt = z.object({operationId: id, path: text, beforeHash: text.nullable(), afterHash: text.nullable(),
@@ -86,7 +87,7 @@ const methods = {
   'session.submit': rpc(input({...session, inputId: id, mode: z.enum(['followup','steer','inject']), content, source,
     attachmentSources: attachments.optional(), onlyIfIdle: bool.optional()}), z.union([
     evidence.extend({durable: z.literal(true)}),
-    z.object({accepted: z.literal(false), busy: z.literal(true)}),
+    z.object({accepted: z.literal(false), busy: z.literal(true), busy_reason: z.enum(['running', 'queued', 'schedule_imminent', 'llm_unavailable']).optional()}),
     z.object({accepted: z.literal(false), withdrawn: z.literal(true), durable: z.literal(true)}),
   ])),
   'session.interruptTurn': rpc(input({...session,...agent,ownerId:id,turnId:id,nodeEpoch:z.int().positive(),

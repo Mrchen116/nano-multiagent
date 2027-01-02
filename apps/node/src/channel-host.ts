@@ -21,7 +21,8 @@ import {
   type GlobalAgent,
 } from '@nano/personal-assistant';
 import { type AgentConfiguration, type GmailEventSourceConfig } from '@nano/product-contracts';
-import { LocalEventPluginRuntime } from './event-plugin-host.js';
+import { createLocalPluginRuntime } from './event-plugin-host.js';
+import { bindStageLocalPlugin, gcManagedArtifacts } from './event-plugin-artifacts.js';
 import { mergeCliEnvironment } from '@nano/cli-runtime';
 import { type NodeConfigurationFile } from './configuration.js';
 import { type RelaySession } from './relay-session.js';
@@ -145,6 +146,7 @@ export function createChannelHost(options: ChannelOptions) {
     ownerId: config.node.user_id,
     key: channelKey,
     relay,
+    eventInbox,
     hasAgent: (id) =>
       agents.some((agent) => agent.agentId === id && agent.mode === 'global') && !deletionLedger.read(id),
     isAgentEnabled: (id) => store.lifecycle.allowed(id),
@@ -152,6 +154,8 @@ export function createChannelHost(options: ChannelOptions) {
     purgeSource: async ({ agentId, sourceId }) => {
       eventInbox.purgeSource(agentId, sourceId);
       await rm(join(eventSourceStateRoot, sourceId), { recursive: true, force: true });
+      const agentHome = agents.find((agent) => agent.agentId === agentId)?.agentHome ?? join(home, 'agents', agentId);
+      await gcManagedArtifacts(agentHome, managedEventSources.activeArtifactDigests(agentId)).catch(() => {});
     },
     onEvent: async (source, event) =>
       options.globalProduct.ingestExternalEvent({
@@ -159,6 +163,10 @@ export function createChannelHost(options: ChannelOptions) {
         source_id: source.source_id,
         source_type: source.source_type,
         source_name: source.display_name,
+        scope_generation:
+          typeof source.config?.scope_generation === 'number' && Number.isInteger(source.config.scope_generation)
+            ? source.config.scope_generation
+            : 1,
         external_event_id: event.external_event_id,
         delivery_mode: event.delivery,
         title: event.title,
@@ -166,17 +174,21 @@ export function createChannelHost(options: ChannelOptions) {
         payload: event.payload,
         occurred_at: event.occurred_at ?? new Date().toISOString(),
       }),
+    onPollBatchImmediateWake: (agentId) => options.globalProduct.wakeExternalEventsForAgent(agentId),
     onSourceFailure: (diagnostic) => options.globalProduct.notifyEventSourceFailure(diagnostic.agent_id),
     create: (source, secret, callbacks) => {
       const stateDir = join(eventSourceStateRoot, source.source_id);
       if (source.source_type === 'local_plugin') {
-        return new LocalEventPluginRuntime({
+        const agentHome =
+          agents.find((agent) => agent.agentId === source.agent_id)?.agentHome
+          ?? join(home, 'agents', source.agent_id);
+        return createLocalPluginRuntime({
           source,
           secret,
           stateDir,
+          agentHome,
           baseEnv: mergeCliEnvironment(process.env, env),
-          onEmit: callbacks.emit,
-          onStatus: callbacks.status,
+          callbacks,
           onError: (error) => reportError(error),
         });
       }
@@ -232,5 +244,10 @@ export function createChannelHost(options: ChannelOptions) {
       })),
   );
 
-  return { external, managed, managedEventSources, wechatLogin };
+  const stageLocalPlugin = bindStageLocalPlugin(
+    (agentId) => agents.find((a) => a.agentId === agentId)?.agentHome ?? join(home, 'agents', agentId),
+    mergeCliEnvironment(process.env, env),
+  );
+
+  return { external, managed, managedEventSources, stageLocalPlugin, wechatLogin };
 }

@@ -1,0 +1,2395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Crewden 外部事件拓展（事件触发）— 最终设计原型</title>
+<style>
+/* =========================================================
+   1. Crewden Production Design Tokens (grounded in global.css & agent-details.css)
+   ========================================================= */
+:root {
+  --im-bg: #ffffff;
+  --im-surface: #ffffff;
+  --im-surface-2: #f6f6f6;
+  --im-paper: #faf9fd;
+  --im-ink: #30234b;
+  --im-text: #30263e;
+  --im-text-muted: #6d6676;
+  --im-border: #e9e6ec;
+  --im-border-strong: #dad6e0;
+  --im-accent: #6b43d8;
+  --im-accent-2: #5732bf;
+  --im-accent-soft: #eee7fc;
+  --im-accent-border: #d1bff3;
+  --im-butter: #fff0b5;
+  --im-butter-text: #443424;
+  --im-success: #20835d;
+  --im-success-soft: #e7f5ec;
+  --im-success-border: #b7e2cb;
+  --im-warning: #a16207;
+  --im-warning-soft: #fff8e6;
+  --im-warning-border: #f5d896;
+  --im-danger: #c44747;
+  --im-danger-soft: #fef2f2;
+  --im-danger-border: #f6c8c8;
+  --im-info: #28649e;
+  --im-info-soft: #edf5fc;
+  --im-info-border: #cde2f5;
+  --im-shadow: 0 8px 24px -12px rgb(48 32 73 / 0.14);
+  --im-shadow-strong: 0 18px 48px -16px rgb(48 32 73 / 0.22);
+  --im-font-sans: "Helvetica Neue", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --im-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Review Chrome Tokens (strictly outside product UI) */
+  --rv-bg: #17141f;
+  --rv-surface: #231f2e;
+  --rv-border: #38324a;
+  --rv-text: #f3f1f8;
+  --rv-muted: #b0a9c0;
+  --rv-orange: #f97316;
+  --rv-orange-soft: rgba(249, 115, 22, 0.16);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--im-font-sans);
+  color: var(--im-text);
+  background: #eceaf0;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea { font-family: inherit; }
+
+/* =========================================================
+   2. Review Chrome (Dark Topbar + Orange Demo Controls)
+   ========================================================= */
+.rv-bar {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  background: var(--rv-bg);
+  color: var(--rv-text);
+  border-bottom: 1px solid var(--rv-border);
+  padding: 10px 16px;
+}
+
+.rv-bar-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.rv-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.rv-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rv-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--rv-orange-soft);
+  color: #fdba74;
+  border: 1px solid rgba(249, 115, 22, 0.45);
+}
+
+.rv-scenes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--rv-surface);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--rv-border);
+}
+
+.rv-scene-btn {
+  border: 0;
+  background: transparent;
+  color: var(--rv-muted);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rv-scene-btn:hover { color: #fff; }
+.rv-scene-btn[aria-pressed="true"] {
+  background: #362f4a;
+  color: #fff;
+}
+
+.rv-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rv-demo-label {
+  font-size: 11px;
+  color: #fdba74;
+  font-weight: 600;
+}
+
+.rv-ctrl-btn {
+  border: 1px solid rgba(249, 115, 22, 0.5);
+  background: rgba(249, 115, 22, 0.1);
+  color: #ffedd5;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.rv-ctrl-btn:hover { background: rgba(249, 115, 22, 0.2); }
+.rv-ctrl-btn[aria-pressed="true"] {
+  background: var(--rv-orange);
+  border-color: var(--rv-orange);
+  color: #17141f;
+  font-weight: 650;
+}
+
+.rv-ctrl-btn.ghost {
+  border-color: var(--rv-border);
+  background: var(--rv-surface);
+  color: var(--rv-muted);
+}
+.rv-ctrl-btn.ghost:hover { color: #fff; border-color: #524a68; }
+
+/* Fault Phase Bar (strictly inside outer Review Chrome) */
+.rv-fault-bar {
+  background: #1c1826;
+  border-bottom: 1px solid var(--rv-border);
+  padding: 9px 16px;
+  display: none;
+}
+.rv-fault-bar.open { display: block; }
+.rv-fault-bar-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.rv-fault-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rv-fault-telemetry {
+  font-size: 11.5px;
+  color: #d8d3e6;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.rv-fault-telemetry b { color: #fdba74; }
+.fault-step-btn {
+  border: 1px solid #423a59;
+  background: #2d283b;
+  color: #d8d3e6;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.fault-step-btn[aria-pressed="true"] {
+  background: var(--rv-orange);
+  border-color: var(--rv-orange);
+  color: #17141f;
+  font-weight: 680;
+}
+
+/* Decision Brief Drawer (strictly outside product UI) */
+.rv-brief {
+  background: #201c2b;
+  color: var(--rv-text);
+  border-bottom: 1px solid var(--rv-border);
+  padding: 12px 16px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.rv-brief.hidden { display: none; }
+.rv-brief-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 12px 24px;
+}
+.rv-brief h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: #fdba74;
+  font-weight: 650;
+}
+.rv-brief ul {
+  margin: 0;
+  padding-left: 16px;
+  color: #d8d3e6;
+}
+.rv-brief li + li { margin-top: 3px; }
+.rv-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 8px;
+  color: var(--rv-muted);
+  font-size: 11px;
+}
+.rv-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.rv-swatch-new {
+  width: 14px; height: 10px;
+  border: 2px dashed var(--rv-orange);
+  border-radius: 2px;
+}
+.rv-swatch-bg {
+  width: 14px; height: 10px;
+  background: #fff;
+  border: 1px solid #999;
+  border-radius: 2px;
+}
+.rv-swatch-demo {
+  width: 14px; height: 10px;
+  background: var(--rv-orange);
+  border-radius: 2px;
+}
+
+/* =========================================================
+   3. Change Highlighting (Zero Layout Shift via outline!)
+   ========================================================= */
+.annotate-on [data-new] {
+  outline: 2px dashed var(--rv-orange);
+  outline-offset: 2px;
+  position: relative;
+}
+.annotate-on [data-new]::after {
+  content: attr(data-new);
+  position: absolute;
+  top: -10px;
+  right: 8px;
+  z-index: 25;
+  background: var(--rv-orange);
+  color: #17141f;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+.annotate-on [data-new-pos="left"]::after {
+  right: auto;
+  left: 14px;
+}
+
+/* =========================================================
+   4. Product Frame (Authentic Crewden Shell)
+   ========================================================= */
+.stage-wrap {
+  max-width: 1280px;
+  margin: 16px auto 28px;
+  padding: 0 14px;
+}
+
+.product-shell {
+  background: var(--im-bg);
+  border: 1px solid var(--im-border-strong);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: var(--im-shadow);
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  min-height: 680px;
+  position: relative;
+}
+
+/* Left Rail (Static Existing Crewden Context) */
+.im-rail {
+  background: var(--im-surface);
+  border-right: 1px solid var(--im-border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.im-rail-header {
+  padding: 16px 14px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--im-border);
+}
+.im-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--im-ink);
+}
+.im-brand-dot {
+  width: 24px; height: 24px;
+  border-radius: 8px;
+  background: var(--im-accent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 750;
+}
+.im-rail-section {
+  padding: 12px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--im-text-muted);
+}
+.im-rail-item {
+  margin: 2px 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--im-text);
+  border: 0;
+  background: transparent;
+  text-align: left;
+  width: calc(100% - 16px);
+  cursor: pointer;
+}
+.im-rail-item:hover { background: var(--im-surface-2); }
+.im-rail-item.active {
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+  font-weight: 620;
+}
+.im-rail-item.static-bg { cursor: default; opacity: 0.72; }
+.im-rail-item.static-bg:hover { background: transparent; }
+
+.im-avatar {
+  width: 32px; height: 32px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #efe7ff, #ffe8c9);
+  color: var(--im-ink);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 700;
+  flex: none;
+}
+.im-avatar.lg { width: 42px; height: 42px; border-radius: 14px; font-size: 16px; }
+.im-avatar.user { background: var(--im-butter); color: var(--im-butter-text); }
+.im-avatar.sys { background: #eef2f7; color: #475569; font-size: 12px; }
+
+.im-rail-meta { min-width: 0; flex: 1; }
+.im-rail-name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.im-rail-sub { font-size: 11px; color: var(--im-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.im-unread-dot {
+  width: 8px; height: 8px; border-radius: 999px; background: var(--im-danger); flex: none;
+}
+
+/* Main Column */
+.im-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--im-bg);
+}
+
+/* =========================================================
+   5. Agent Settings Header & Subnav (matches agent-details.css)
+   ========================================================= */
+.agent-panel-header {
+  padding: 20px 28px 0;
+  border-bottom: 1px solid var(--im-border);
+  background: var(--im-surface);
+}
+.agent-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.agent-heading { flex: 1; min-width: 0; }
+.agent-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-title-line h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--im-ink);
+  line-height: 1.3;
+}
+.agent-device {
+  font-size: 12px;
+  color: var(--im-text-muted);
+  margin-top: 2px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+.node-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+.node-dot.online { background: var(--im-success); }
+.node-dot.offline { background: var(--im-warning); }
+
+.agent-chat-btn {
+  border: 0;
+  background: var(--im-accent);
+  color: #fff;
+  min-height: 34px;
+  padding: 0 15px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 620;
+  cursor: pointer;
+}
+.agent-chat-btn:hover { background: var(--im-accent-2); }
+
+.agent-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 10px -8px;
+  flex-wrap: wrap;
+}
+.agent-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--im-text-muted);
+  font-size: 13.5px;
+  font-weight: 560;
+  padding: 6px 12px;
+  border-radius: 10px;
+  cursor: default;
+}
+.agent-tabs button[aria-pressed="true"] {
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+  font-weight: 660;
+}
+
+.agent-subnav {
+  display: flex;
+  gap: 20px;
+  border-top: 1px solid var(--im-border);
+}
+.agent-subnav button {
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--im-text-muted);
+  padding: 10px 1px 9px;
+  border-bottom: 2px solid transparent;
+  cursor: default;
+}
+.agent-subnav button[aria-pressed="true"] {
+  color: var(--im-accent);
+  border-bottom-color: var(--im-accent);
+}
+
+/* =========================================================
+   6. Event Sources Settings View (Final Design)
+   ========================================================= */
+.settings-body {
+  padding: 22px 28px 36px;
+  flex: 1;
+  overflow-y: auto;
+}
+.settings-inner {
+  max-width: 840px;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+}
+.panel-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 660;
+  color: var(--im-ink);
+}
+.panel-head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--im-text-muted);
+}
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 560;
+  border: 1px solid var(--im-border-strong);
+  background: #fff;
+  color: var(--im-text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) { background: var(--im-surface-2); }
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.btn-primary {
+  background: var(--im-accent);
+  border-color: var(--im-accent);
+  color: #fff;
+}
+.btn-primary:hover:not(:disabled) { background: var(--im-accent-2); }
+.btn-sm { min-height: 30px; padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+.btn-danger {
+  background: var(--im-danger);
+  border-color: var(--im-danger);
+  color: #fff;
+}
+
+.offline-banner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--im-warning-soft);
+  border: 1px solid var(--im-warning-border);
+  color: #78480a;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Watch List Container */
+.watch-list {
+  border: 1px solid var(--im-border);
+  border-radius: 16px;
+  background: var(--im-surface);
+}
+.watch-row {
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--im-border);
+  position: relative;
+}
+.watch-row:last-child { border-bottom: 0; }
+.watch-row.disabled-row { background: #fcfbfd; }
+.watch-row.disabled-row .watch-title { color: var(--im-text-muted); }
+
+.watch-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.watch-main { min-width: 0; flex: 1; }
+.watch-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.watch-title-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.watch-icon {
+  width: 26px; height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  flex: none;
+  background: var(--im-paper);
+  border: 1px solid var(--im-border);
+}
+.watch-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 640;
+  color: var(--im-text);
+}
+
+/* Final 4+1 Honest Status Pills */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 580;
+  white-space: nowrap;
+}
+.status-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; }
+.st-running { background: var(--im-success-soft); color: #1d6a4c; }
+.st-running .status-dot { background: var(--im-success); }
+.st-reconnecting { background: var(--im-info-soft); color: var(--im-info); border: 1px solid var(--im-info-border); }
+.st-reconnecting .status-dot { background: #3b82f6; }
+.st-attention { background: var(--im-warning-soft); color: #92400e; border: 1px solid var(--im-warning-border); }
+.st-attention .status-dot { background: #d97706; }
+.st-paused-error { background: var(--im-danger-soft); color: #9f2d2d; border: 1px solid var(--im-danger-border); }
+.st-paused-error .status-dot { background: var(--im-danger); }
+.st-disabled { background: var(--im-surface-2); color: var(--im-text-muted); }
+.st-disabled .status-dot { background: #a49eb0; }
+.st-pending { background: var(--im-accent-soft); color: var(--im-accent); border: 1px solid var(--im-accent-border); }
+.st-pending .status-dot { background: var(--im-accent); }
+
+.watch-summary {
+  margin: 6px 0 0 34px;
+  font-size: 12.5px;
+  color: var(--im-text-muted);
+  line-height: 1.5;
+}
+.watch-meta-row {
+  margin: 5px 0 0 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: #7c7588;
+}
+.watch-gap-note {
+  margin: 7px 0 0 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f8f7fb;
+  border: 1px solid var(--im-border);
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Low-noise right controls: Single Switch + Overflow Menu */
+.watch-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding-top: 2px;
+}
+
+.im-switch {
+  width: 36px;
+  height: 21px;
+  border-radius: 999px;
+  border: 0;
+  background: #cfc9da;
+  position: relative;
+  cursor: pointer;
+  transition: background 0.16s ease;
+  padding: 0;
+}
+.im-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(38, 21, 85, 0.22);
+  transition: transform 0.16s ease;
+}
+.im-switch[aria-checked="true"] { background: var(--im-accent); }
+.im-switch[aria-checked="true"]::after { transform: translateX(15px); }
+.im-switch:disabled { opacity: 0.48; cursor: not-allowed; }
+
+.more-wrap { position: relative; }
+.more-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  line-height: 1;
+}
+.more-btn:hover { background: var(--im-surface-2); color: var(--im-text); }
+.more-menu {
+  position: absolute;
+  right: 0;
+  top: 34px;
+  z-index: 40;
+  min-width: 164px;
+  background: #fff;
+  border: 1px solid var(--im-border-strong);
+  border-radius: 12px;
+  box-shadow: var(--im-shadow-strong);
+  padding: 5px;
+  display: none;
+}
+.more-menu.open { display: block; }
+.more-menu button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--im-text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.more-menu button:hover:not(:disabled) { background: var(--im-surface-2); }
+.more-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
+.more-menu .menu-sep { height: 1px; background: var(--im-border); margin: 4px 6px; }
+.more-menu button.danger { color: var(--im-danger); }
+.more-menu button.danger:hover:not(:disabled) { background: var(--im-danger-soft); }
+
+/* Contextual Status Callout inside affected item ONLY */
+.watch-callout {
+  margin: 11px 0 0 34px;
+  border-radius: 12px;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.watch-callout.info {
+  background: var(--im-info-soft);
+  border: 1px solid var(--im-info-border);
+  color: #1e4b75;
+}
+.watch-callout.warn {
+  background: var(--im-warning-soft);
+  border: 1px solid var(--im-warning-border);
+  color: #7c4a08;
+}
+.watch-callout.danger {
+  background: var(--im-danger-soft);
+  border: 1px solid var(--im-danger-border);
+  color: #882525;
+}
+.watch-callout.calm-ok {
+  background: #f6fbf8;
+  border: 1px solid var(--im-success-border);
+  color: #1f5c43;
+}
+.callout-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.callout-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.tech-details {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: inherit;
+  opacity: 0.9;
+}
+.tech-details summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 560;
+}
+.tech-details-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(48, 38, 62, 0.12);
+  font-family: var(--im-font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--im-text);
+  word-break: break-all;
+}
+
+/* Recent Activity Drawer (expanded on demand) */
+.recent-box {
+  margin: 10px 0 0 34px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--im-paper);
+  border: 1px solid var(--im-border);
+}
+.recent-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--im-text);
+  margin-bottom: 6px;
+}
+.recent-list { list-style: none; margin: 0; padding: 0; }
+.recent-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--im-border);
+  font-size: 12px;
+}
+.recent-item:first-child { border-top: 0; padding-top: 2px; }
+.recent-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 580;
+  margin-right: 6px;
+}
+.rb-wake { background: var(--im-accent-soft); color: var(--im-accent); }
+.rb-silent { background: #ece9f1; color: var(--im-text-muted); }
+
+/* =========================================================
+   7. Chat View & Host-Controlled Cards
+   ========================================================= */
+.chat-header {
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--im-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--im-surface);
+}
+.chat-header-left { display: flex; align-items: center; gap: 10px; }
+.chat-header-title { font-size: 15px; font-weight: 660; color: var(--im-ink); }
+.chat-header-sub { font-size: 12px; color: var(--im-text-muted); }
+
+.chat-stream {
+  flex: 1;
+  padding: 20px 24px 28px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--im-bg);
+}
+.msg-row { display: flex; gap: 10px; align-items: flex-start; max-width: 720px; }
+.msg-row.user { align-self: flex-end; flex-direction: row-reverse; }
+.msg-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.msg-meta { font-size: 11px; color: var(--im-text-muted); }
+.msg-row.user .msg-meta { text-align: right; }
+
+.bubble {
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--im-text);
+  background: var(--im-surface-2);
+  border: 1px solid var(--im-border);
+}
+.msg-row.user .bubble {
+  background: var(--im-butter);
+  border-color: #f3de8a;
+  color: var(--im-butter-text);
+}
+
+.chat-link {
+  color: var(--im-accent);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.chat-link:hover { text-decoration: underline; }
+
+/* Proposal & Repair Confirmation Card */
+.proposal-card {
+  margin-top: 8px;
+  width: 100%;
+  max-width: 484px;
+  background: #fff;
+  border: 1px solid var(--im-border-strong);
+  border-radius: 16px;
+  padding: 15px 16px;
+  box-shadow: 0 2px 10px rgba(48, 35, 75, 0.05);
+}
+.proposal-card.repair-card {
+  border-color: var(--im-accent-border);
+  box-shadow: 0 4px 16px rgba(107, 67, 216, 0.08);
+}
+.proposal-card.sys-service-card {
+  border-color: var(--im-warning-border);
+  background: #fffdf8;
+}
+
+.card-origin-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 640;
+  padding: 3px 8px;
+  border-radius: 6px;
+  margin-bottom: 9px;
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+}
+.card-origin-tag.sys-tag {
+  background: var(--im-warning-soft);
+  color: #92400e;
+  border: 1px solid var(--im-warning-border);
+}
+
+.proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.proposal-title {
+  font-size: 14px;
+  font-weight: 660;
+  color: var(--im-ink);
+}
+.proposal-dl {
+  margin: 11px 0 0;
+  display: grid;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.proposal-dl-row {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 8px;
+}
+.proposal-dl dt { color: var(--im-text-muted); }
+.proposal-dl dd { margin: 0; color: var(--im-text); line-height: 1.5; }
+
+.security-guarantee {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #f5f9f6;
+  border: 1px solid var(--im-success-border);
+  color: #1f5c43;
+  font-size: 11.5px;
+  font-weight: 560;
+  line-height: 1.45;
+}
+
+.proposal-tech {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--im-border);
+  font-size: 12px;
+  color: var(--im-text-muted);
+}
+.proposal-tech summary { cursor: pointer; font-weight: 550; }
+.proposal-tech-body {
+  margin-top: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--im-paper);
+  border: 1px solid var(--im-border);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.proposal-tech-body code {
+  font-family: var(--im-font-mono);
+  font-size: 11px;
+  color: var(--im-ink);
+}
+.diff-line {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #edf8f2;
+  color: #16593b;
+  font-family: var(--im-font-mono);
+  font-size: 11px;
+}
+
+.proposal-actions {
+  margin-top: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.proposal-done-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--im-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--im-success);
+}
+
+/* Composer (static background) */
+.chat-composer {
+  padding: 12px 20px;
+  border-top: 1px solid var(--im-border);
+  display: flex;
+  gap: 10px;
+  background: var(--im-surface);
+}
+.chat-composer input {
+  flex: 1;
+  border: 1px solid var(--im-border-strong);
+  border-radius: 12px;
+  padding: 9px 13px;
+  font-size: 13px;
+  background: var(--im-paper);
+  color: var(--im-text-muted);
+}
+
+/* =========================================================
+   8. Scene 3: Fault & Repair Split Panel
+   ========================================================= */
+.fault-grid {
+  display: grid;
+  grid-template-columns: 0.96fr 1.04fr;
+  gap: 16px;
+  align-items: start;
+}
+.fault-pane {
+  border: 1px solid var(--im-border);
+  border-radius: 16px;
+  background: #fff;
+  overflow: hidden;
+}
+.fault-pane-head {
+  padding: 12px 16px;
+  background: var(--im-paper);
+  border-bottom: 1px solid var(--im-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--im-ink);
+}
+.fault-pane-body { padding: 14px 16px; }
+.quiet-card {
+  padding: 20px 16px;
+  border-radius: 12px;
+  background: var(--im-paper);
+  border: 1px dashed var(--im-border-strong);
+  text-align: center;
+  color: var(--im-text-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.quiet-card strong { display: block; color: var(--im-text); font-size: 13.5px; margin-bottom: 4px; }
+
+/* =========================================================
+   9. Add Source Modal (Human-First + Advanced Folded)
+   ========================================================= */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(24, 18, 38, 0.42);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.modal-backdrop.open { display: flex; }
+.modal-shell {
+  width: 100%;
+  max-width: 520px;
+  position: relative;
+}
+.modal-card {
+  width: 100%;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 18px;
+  border: 1px solid var(--im-border);
+  box-shadow: var(--im-shadow-strong);
+  padding: 20px 22px;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.modal-head h3 { margin: 0; font-size: 16px; color: var(--im-ink); }
+.option-grid { display: grid; gap: 10px; }
+.option-card {
+  border: 1px solid var(--im-border-strong);
+  border-radius: 13px;
+  padding: 13px 14px;
+  text-align: left;
+  background: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.option-card:hover { border-color: var(--im-accent-border); background: #fcfaff; }
+.option-card.primary-choice {
+  border-color: var(--im-accent-border);
+  background: #f8f5ff;
+}
+.option-card strong { display: block; font-size: 13.5px; color: var(--im-ink); }
+.option-card span { display: block; font-size: 12px; color: var(--im-text-muted); margin-top: 3px; line-height: 1.45; }
+.rec-pill {
+  font-size: 11px;
+  font-weight: 620;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+  white-space: nowrap;
+}
+
+.adv-fold {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--im-border);
+  font-size: 12px;
+  color: var(--im-text-muted);
+}
+.adv-fold summary { cursor: pointer; font-weight: 560; }
+.adv-form { margin-top: 10px; display: grid; gap: 10px; }
+.field label { display: block; font-size: 12px; font-weight: 600; color: var(--im-text); margin-bottom: 4px; }
+.field input, .field select {
+  width: 100%;
+  border: 1px solid var(--im-border-strong);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+.modal-foot {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* =========================================================
+   10. Non-Shifting Floating Toast (Zero Layout Displacement!)
+   ========================================================= */
+.floating-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 300;
+  background: #271e3b;
+  color: #fff;
+  padding: 10px 15px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 540;
+  box-shadow: 0 10px 30px rgba(24, 18, 38, 0.28);
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  max-width: min(360px, calc(100vw - 32px));
+}
+.floating-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* =========================================================
+   11. Responsive (Narrow / Mobile Web 390px)
+   ========================================================= */
+@media (max-width: 860px) {
+  .rv-brief-inner { grid-template-columns: 1fr; }
+  .product-shell { grid-template-columns: 1fr; min-height: 580px; }
+  .im-rail { display: none; }
+  .fault-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .stage-wrap { margin: 8px auto 20px; padding: 0 8px; }
+  .agent-panel-header { padding: 14px 16px 0; }
+  .settings-body { padding: 14px; }
+  .chat-stream { padding: 14px 14px 20px; }
+  .watch-row { padding: 14px; }
+  .watch-summary, .watch-meta-row, .watch-callout, .recent-box, .watch-gap-note { margin-left: 0; }
+  .proposal-dl-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .rv-bar { padding: 8px 10px; }
+  .fault-pane-body { padding: 12px; }
+}
+</style>
+</head>
+<body class="annotate-on">
+
+<!-- ==================== REVIEW CHROME (OUTSIDE PRODUCT UI) ==================== -->
+<header class="rv-bar" role="region" aria-label="原型评审控制栏">
+  <div class="rv-bar-inner">
+    <div class="rv-left">
+      <span class="rv-title">
+        Crewden · 外部事件拓展原型
+        <span class="rv-tag">最终设计原型</span>
+      </span>
+      <div class="rv-scenes" role="group" aria-label="场景切换">
+        <button type="button" class="rv-scene-btn" data-scene="chat" aria-pressed="false">1. 对话创建与审批</button>
+        <button type="button" class="rv-scene-btn" data-scene="settings" aria-pressed="true">2. 事件触发设置页</button>
+        <button type="button" class="rv-scene-btn" data-scene="faults" aria-pressed="false">3. 故障与修复演练</button>
+      </div>
+    </div>
+
+    <div class="rv-controls">
+      <span class="rv-demo-label">仅演示：</span>
+      <button type="button" class="rv-ctrl-btn" id="btn-annotate" aria-pressed="true">标出本次新增</button>
+      <button type="button" class="rv-ctrl-btn" id="btn-offline" aria-pressed="false">节点：在线</button>
+      <button type="button" class="rv-ctrl-btn ghost" id="btn-brief" aria-pressed="true">决策说明</button>
+      <button type="button" class="rv-ctrl-btn ghost" id="btn-reset">重置演示</button>
+    </div>
+  </div>
+</header>
+
+<div class="rv-fault-bar" id="rv-fault-bar" role="region" aria-label="故障阶段演练控制（仅演示）"></div>
+
+<section class="rv-brief" id="rv-brief">
+  <div class="rv-brief-inner">
+    <div>
+      <h4>本原型用于核对的 4 项最终设计决定</h4>
+      <ul>
+        <li><strong>创建确认卡说人话（场景 1）</strong>：主视图只保留「关注内容 / 提醒方式 / 数据来源」3 项人话决策信息，执行模式、托管路径与安全边界收进「查看技术详情与安全边界」。</li>
+        <li><strong>设置页降噪 + 诚实进度（场景 2）</strong>：每行收敛为「单开关 + ··· 更多菜单」，仅受影响项原地给 1 颗主操作按钮；统一使用 4+1 诚实态（<code>运行中 / 网络重连中 / 需要重新授权 / 已暂停 · 需要处理 / 已停用</code>）与真实检查/未核实区间，绝不假绿。</li>
+        <li><strong>系统挡抖动 + 真坏只通知 1 次 + 同源修复确认卡（场景 3）</strong>：断网抖动 0 次唤醒模型；确定性脚本崩坏仅空闲通知助手 1 次，由助手在隔离样本验证后发出「同源修复更新确认卡」，主人一键「确认更新」即生效并诚实标明中断未核实区间；极端兜底由系统固定模板留静音未读卡。</li>
+        <li><strong>零位移反馈与诚实离线态</strong>：操作提示采用右下角脱离文档流浮层 Toast（位移 0px）；设备离线时标明“上次同步状态”并禁用写控件。</li>
+      </ul>
+    </div>
+    <div>
+      <h4>边界与模拟说明</h4>
+      <ul>
+        <li><strong>现有背景（静态）</strong>：左侧导航栏、Agent 顶部信息卡与一级标签（概览/工作/能力/自动化）还原 Crewden 现状，仅「禅 · 私聊」与「禅 · 事件触发」可切换。</li>
+        <li><strong>本地模拟</strong>：确认开启、同源修复一键确认更新、重新授权、重试与删除均为本地前端状态模拟，不连真实后端。</li>
+        <li><strong>不在本原型范围</strong>：iOS 原生 SwiftUI 界面（按规范跳过 HTML 原型，首次本机脚本确认仍放 Web/Desktop）；后端加密信封与 OAuth 回调页。</li>
+      </ul>
+      <div class="rv-legend">
+        <span class="rv-legend-item"><span class="rv-swatch-new"></span>本次新增或修改（开启标注可见）</span>
+        <span class="rv-legend-item"><span class="rv-swatch-bg"></span>现有 Crewden 界面背景</span>
+        <span class="rv-legend-item"><span class="rv-swatch-demo"></span>顶栏仅演示控制</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== PRODUCT CANVAS (CREWDEN SHELL) ==================== -->
+<main class="stage-wrap">
+  <div class="product-shell" id="product-shell">
+    <!-- Left Rail (Existing Crewden Context) -->
+    <aside class="im-rail" aria-label="导航栏（现有背景）">
+      <div class="im-rail-header">
+        <div class="im-brand-row">
+          <span class="im-brand-dot">C</span>
+          <span>Crewden</span>
+        </div>
+      </div>
+
+      <div class="im-rail-section">我的助手</div>
+      <button type="button" class="im-rail-item" id="rail-chat">
+        <span class="im-avatar">禅</span>
+        <span class="im-rail-meta">
+          <span class="im-rail-name">禅（研发助手）</span>
+          <span class="im-rail-sub" id="rail-chat-sub">私聊 · 确认关注新 Issue</span>
+        </span>
+        <span class="im-unread-dot" id="rail-unread" style="display:none"></span>
+      </button>
+      <button type="button" class="im-rail-item active" id="rail-settings">
+        <span class="im-avatar">禅</span>
+        <span class="im-rail-meta">
+          <span class="im-rail-name">禅 · 自动化设置</span>
+          <span class="im-rail-sub">MacBook Air · 事件触发</span>
+        </span>
+      </button>
+
+      <div class="im-rail-section">其他协作（静态背景）</div>
+      <div class="im-rail-item static-bg">
+        <span class="im-avatar">PA</span>
+        <span class="im-rail-meta">
+          <span class="im-rail-name">个人助理</span>
+          <span class="im-rail-sub">在线 · 2 项定时任务</span>
+        </span>
+      </div>
+      <div class="im-rail-item static-bg">
+        <span class="im-avatar">群</span>
+        <span class="im-rail-meta">
+          <span class="im-rail-name">Nano 核心开发群</span>
+          <span class="im-rail-sub">今天 10:42</span>
+        </span>
+      </div>
+    </aside>
+
+    <!-- Main View Column -->
+    <div class="im-main" id="im-main"></div>
+  </div>
+</main>
+
+<!-- Add Source Modal (Human-First) -->
+<div class="modal-backdrop" id="add-modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
+  <div class="modal-shell" data-new="新增：人话引导添加弹窗" data-new-pos="left">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="add-modal-title">添加关注来源</h3>
+        <button type="button" class="btn btn-sm" id="close-add-modal">关闭</button>
+      </div>
+
+      <div class="option-grid">
+        <button type="button" class="option-card primary-choice" id="pick-chat-assist">
+          <div>
+            <strong>用一句话让助手帮你搭建</strong>
+            <span>直接告诉「禅」你想关注什么（如 GitHub Issue、网页变动、飞书表更新），由助手编写轻量托管检查并请你确认开启。</span>
+          </div>
+          <span class="rec-pill">推荐</span>
+        </button>
+
+        <button type="button" class="option-card" id="pick-gmail">
+          <div>
+            <strong>Gmail 邮箱</strong>
+            <span>一键完成 Google 授权，自动忽略推广与垃圾邮件，仅对重要邮件及时提醒。</span>
+          </div>
+        </button>
+
+        <button type="button" class="option-card" id="pick-webhook">
+          <div>
+            <strong>外部推送（Webhook）</strong>
+            <span>生成专属推送地址与一次性令牌，适合 iPhone 快捷指令或第三方系统主动推送。</span>
+          </div>
+        </button>
+      </div>
+
+      <details class="adv-fold" id="adv-local-fold">
+        <summary>高级：手动配置本机托管脚本</summary>
+        <div class="adv-form">
+          <div class="field">
+            <label for="adv-name">关注名称</label>
+            <input id="adv-name" type="text" placeholder="例如：本地智能家居门锁监控" />
+          </div>
+          <div class="field">
+            <label for="adv-mode">运行方式</label>
+            <select id="adv-mode">
+              <option value="poll">宿主托管定时检查（poll，默认推荐 · 每 60 秒）</option>
+              <option value="stream">常驻流式监听（stream · 仅适用于 WebSocket/本地推送 SDK）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="adv-cmd">脚本命令（按内容摘要锁定在节点专属目录，不依赖代码仓）</label>
+            <input id="adv-cmd" type="text" placeholder="例如：node check-lock.mjs" />
+          </div>
+          <div class="modal-foot" style="margin-top:4px;">
+            <button type="button" class="btn btn-primary btn-sm" id="submit-adv">保存并启用</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<!-- Delete Confirmation Modal -->
+<div class="modal-backdrop" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="del-modal-title">
+  <div class="modal-shell" style="max-width:420px;">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="del-modal-title">删除关注项</h3>
+      </div>
+      <p id="del-modal-desc" style="margin:0; font-size:13px; color:var(--im-text-muted); line-height:1.6;"></p>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="cancel-delete">取消</button>
+        <button type="button" class="btn btn-danger" id="confirm-delete">确认删除</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Non-Shifting Toast -->
+<div class="floating-toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const INITIAL_STATE = () => ({
+  scene: 'settings', // 'chat' | 'settings' | 'faults'
+  annotate: true,
+  briefOpen: true,
+  nodeOnline: true,
+  openMenuId: null,
+  deletingId: null,
+  expandedRecent: {},
+  proposalStatus: 'pending', // 'pending' | 'busy' | 'confirmed' | 'cancelled'
+  faultPhase: 'repair_card', // 'reconnecting' | 'repair_card' | 'recovered' | 'fallback'
+  repairCardState: 'pending', // 'pending' | 'busy' | 'confirmed' | 'cancelled'
+  fallbackResolved: false,
+  sources: [
+    {
+      id: 'es_github',
+      icon: '🐙',
+      type: 'local_plugin',
+      mode: 'poll',
+      name: 'GitHub · nano-multiagent 新 Issue',
+      enabled: true,
+      status: 'running', // running | reconnecting | auth_expired | paused_error | disabled
+      summary: '每 1 分钟检查一次 · 有新 Issue 时立即提醒',
+      meta: '托管定时检查 · 上次检查正常 1 分钟前 · 已恢复，19:58–21:17 期间未核实',
+      tech: '模式: poll (60s, timeout 30s)\n锁定摘要: sha256:4a91…e30c（Agent home 受管目录，脱离代码仓）\n权限: 仅通过已登录 gh CLI 只读查询，无额外密钥',
+      recent: [
+        { mode: 'wake', title: 'Issue #1428: Windows WebView2 文件拖拽偶发重传', summary: '由 @lin 创建 · 标签 bug, desktop', time: '今天 10:18' },
+        { mode: 'wake', title: 'Issue #1425: 事件源断网恢复后重复唤醒', summary: '由 @j 创建 · 标签 P0, gateway', time: '昨天 23:41' }
+      ]
+    },
+    {
+      id: 'es_gmail',
+      icon: '✉️',
+      type: 'gmail',
+      mode: 'builtin',
+      name: '个人 Gmail 邮箱',
+      enabled: true,
+      status: 'auth_expired',
+      summary: '每 1 分钟检查一次 · 航班/异常登录立即提醒，其余静默收录',
+      meta: '账号 czj@gmail.com · 上次检查正常：昨天 18:10（之后暂未检查）',
+      calloutTitle: 'Google 授权已过期，已自动暂停检查。重新授权后立即恢复。',
+      tech: '内置官方源: gmail_history_v1\n诊断码: auth_expired (Google OAuth refresh token revoked)',
+      recent: [
+        { mode: 'wake', title: '国航 CA925 登机口变更通知', summary: '登机口调整为 E18，请提前 30 分钟抵达', time: '昨天 16:05' },
+        { mode: 'silent', title: 'AWS 12 月账单已生成', summary: '已静默收录，可随时在聊天中询问或由晚间汇总播报', time: '昨天 09:20' }
+      ]
+    },
+    {
+      id: 'es_feishu_table',
+      icon: '📋',
+      type: 'local_plugin',
+      mode: 'poll',
+      name: '飞书多维表 · 线上缺陷更新',
+      enabled: true,
+      status: 'reconnecting',
+      summary: '每 5 分钟检查一次 · P0 缺陷立即提醒，其余静默收录',
+      meta: '托管定时检查 · 19:58 起暂未检查，恢复后自动补查',
+      calloutTitle: '当前网络波动，正在后台静默指数退避重连（无需操作，不会唤醒助手或反复打扰）。',
+      tech: '模式: poll (300s)\n锁定摘要: sha256:9c20…71ab\n重试策略: 宿主指数退避中（下一次探测 2 分钟后）',
+      recent: [
+        { mode: 'silent', title: '新增 2 条 P2 体验优化记录', summary: '已静默收录，未打扰主会话', time: '今天 19:52' }
+      ]
+    },
+    {
+      id: 'es_webhook',
+      icon: '🔗',
+      type: 'webhook',
+      mode: 'webhook',
+      name: 'iPhone 快捷指令 · 到家触发',
+      enabled: false,
+      status: 'disabled',
+      summary: '收到外部推送时静默收录，等我询问或定时汇总',
+      meta: '已手动停用 · 停用期间不接收、恢复后不补发旧记录',
+      tech: 'Endpoint: https://im.nanoim.win/hooks/es_webhook_9a2f\nToken: nano_wh_••••7c1d',
+      recent: []
+    }
+  ]
+});
+
+let state = INITIAL_STATE();
+let toastTimer = null;
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+function statusPillHtml(source) {
+  if (!source.enabled || source.status === 'disabled') {
+    return '<span class="status-pill st-disabled"><span class="status-dot"></span>已停用</span>';
+  }
+  switch (source.status) {
+    case 'running':
+      return '<span class="status-pill st-running"><span class="status-dot"></span>运行中</span>';
+    case 'reconnecting':
+      return '<span class="status-pill st-reconnecting"><span class="status-dot"></span>网络重连中</span>';
+    case 'auth_expired':
+      return '<span class="status-pill st-attention"><span class="status-dot"></span>需要重新授权</span>';
+    case 'paused_error':
+      return '<span class="status-pill st-paused-error"><span class="status-dot"></span>已暂停 · 需要处理</span>';
+    default:
+      return '<span class="status-pill st-disabled"><span class="status-dot"></span>未知状态</span>';
+  }
+}
+
+function renderSettingsView() {
+  const offlineBanner = !state.nodeOnline ? `
+    <div class="offline-banner" role="status" data-new="诚实离线态：区分期望与实际" data-new-pos="left">
+      <span><strong>MacBook Air 当前离线</strong> — 以下为上次同步的关注项状态，当前实时运行状态未知；设备恢复在线后可启停、编辑或重试。</span>
+    </div>` : '';
+
+  const rows = state.sources.map((src, idx) => {
+    const isMenuOpen = state.openMenuId === src.id;
+    const recentOpen = !!state.expandedRecent[src.id];
+    const isDisabledRow = !src.enabled || src.status === 'disabled';
+    const disabledAttr = !state.nodeOnline ? 'disabled' : '';
+
+    let callout = '';
+    if (src.enabled && src.status === 'auth_expired') {
+      callout = `
+        <div class="watch-callout warn" data-new="仅异常项原地给主操作">
+          <div class="callout-row">
+            <span>${src.calloutTitle}</span>
+            <div class="callout-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-action="reauth" data-id="${src.id}" ${disabledAttr}>重新授权</button>
+            </div>
+          </div>
+          <details class="tech-details">
+            <summary>查看诊断信息</summary>
+            <div class="tech-details-box">${src.tech.replace(/\n/g, '<br>')}</div>
+          </details>
+        </div>`;
+    } else if (src.enabled && src.status === 'reconnecting') {
+      callout = `
+        <div class="watch-callout info" data-new="网络抖动静默退避 · 仅需人工介入才给主按钮">
+          <div class="callout-row">
+            <span>${src.calloutTitle}</span>
+          </div>
+        </div>`;
+    } else if (src.enabled && src.status === 'paused_error') {
+      callout = `
+        <div class="watch-callout danger">
+          <div class="callout-row">
+            <span>检测到确定性故障，已自动停跑熔断。请前往私聊确认修复版本或手动重试。</span>
+            <div class="callout-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-action="retry" data-id="${src.id}" ${disabledAttr}>重试恢复</button>
+              <button type="button" class="btn btn-sm" data-action="goto-chat">去私聊查看</button>
+            </div>
+          </div>
+          <details class="tech-details">
+            <summary>查看技术详情</summary>
+            <div class="tech-details-box">${src.tech.replace(/\n/g, '<br>')}</div>
+          </details>
+        </div>`;
+    }
+
+    const recentHtml = recentOpen ? `
+      <div class="recent-box">
+        <div class="recent-box-head">
+          <span>最近动态</span>
+          <button type="button" class="btn btn-sm" style="min-height:24px;padding:2px 8px;" data-action="toggle-recent" data-id="${src.id}">收起</button>
+        </div>
+        ${src.recent.length ? `<ul class="recent-list">${src.recent.map(r => `
+          <li class="recent-item">
+            <div>
+              <span class="recent-badge ${r.mode === 'wake' ? 'rb-wake' : 'rb-silent'}">${r.mode === 'wake' ? '立即提醒' : '静默收录'}</span>
+              <strong>${r.title}</strong>
+              <div style="color:var(--im-text-muted);margin-top:2px;">${r.summary}</div>
+            </div>
+            <span style="color:#918a9d;white-space:nowrap;font-size:11px;">${r.time}</span>
+          </li>`).join('')}</ul>` : '<div style="font-size:12px;color:var(--im-text-muted);padding:4px 0;">暂无记录。</div>'}
+        <details class="tech-details" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--im-border);">
+          <summary>查看技术实现与托管摘要</summary>
+          <div class="tech-details-box">${src.tech.replace(/\n/g, '<br>')}</div>
+        </details>
+      </div>` : '';
+
+    return `
+      <article class="watch-row ${isDisabledRow ? 'disabled-row' : ''}" ${idx === 0 ? 'data-new="诚实进度 · 隐藏命令行" data-new-pos="left"' : ''}>
+        <div class="watch-top">
+          <div class="watch-main">
+            <div class="watch-title-row">
+              <span class="watch-title-lead">
+                <span class="watch-icon" aria-hidden="true">${src.icon}</span>
+                <h4 class="watch-title">${src.name}</h4>
+              </span>
+              ${statusPillHtml(src)}
+            </div>
+            <p class="watch-summary">${src.summary}</p>
+            <div class="watch-meta-row">
+              <span>${src.meta}</span>
+              ${!recentOpen ? `<button type="button" class="chat-link" style="border:0;background:none;padding:0;font-size:12px;" data-action="toggle-recent" data-id="${src.id}">查看最近动态${src.recent.length ? ` (${src.recent.length})` : ''}</button>` : ''}
+            </div>
+          </div>
+
+          <div class="watch-controls" ${idx === 0 ? 'data-new="单开关 + 更多菜单降噪"' : ''}>
+            <button type="button" role="switch" class="im-switch" aria-checked="${src.enabled}" aria-label="启停 ${src.name}" data-action="toggle" data-id="${src.id}" ${disabledAttr}></button>
+            <div class="more-wrap">
+              <button type="button" class="more-btn" aria-label="更多操作" aria-expanded="${isMenuOpen}" data-action="menu" data-id="${src.id}">⋯</button>
+              <div class="more-menu ${isMenuOpen ? 'open' : ''}">
+                <button type="button" data-action="toggle-recent" data-id="${src.id}">${recentOpen ? '收起最近动态' : '查看最近动态与详情'}</button>
+                ${src.type === 'webhook' ? `<button type="button" data-action="copy-hook" data-id="${src.id}">复制推送地址</button>` : ''}
+                ${src.type === 'webhook' ? `<button type="button" data-action="rotate" data-id="${src.id}" ${disabledAttr}>轮换令牌</button>` : ''}
+                <button type="button" data-action="retry" data-id="${src.id}" ${disabledAttr}>立即检查一次</button>
+                <div class="menu-sep"></div>
+                <button type="button" class="danger" data-action="ask-delete" data-id="${src.id}" ${disabledAttr}>删除关注项</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        ${callout}
+        ${recentHtml}
+      </article>`;
+  }).join('');
+
+  return `
+    <div class="agent-panel-header">
+      <div class="agent-identity">
+        <span class="im-avatar lg">禅</span>
+        <div class="agent-heading">
+          <div class="agent-title-line">
+            <h2>禅（研发助手）</h2>
+          </div>
+          <div class="agent-device">
+            <span>MacBook Air</span>
+            <span>·</span>
+            <span><span class="node-dot ${state.nodeOnline ? 'online' : 'offline'}"></span> ${state.nodeOnline ? '在线' : '离线'}</span>
+          </div>
+        </div>
+        <button type="button" class="agent-chat-btn" data-action="goto-chat">发消息</button>
+      </div>
+      <nav class="agent-tabs" aria-label="助手分区（现有背景）">
+        <button type="button">概览</button>
+        <button type="button">工作</button>
+        <button type="button">能力</button>
+        <button type="button" aria-pressed="true">自动化</button>
+      </nav>
+      <nav class="agent-subnav" aria-label="自动化子项">
+        <button type="button">定时与检查</button>
+        <button type="button" aria-pressed="true">事件触发</button>
+      </nav>
+    </div>
+
+    <div class="settings-body">
+      <div class="settings-inner">
+        <div class="panel-head">
+          <div>
+            <h3>外部关注与自动触发</h3>
+            <p>让助手在后台帮你盯着邮件、代码仓库或应用动态；偶发网络波动后台自动恢复，真出问题才通知处理。</p>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn" data-action="goto-chat" ${!state.nodeOnline ? 'disabled' : ''}>让助手帮我设置</button>
+            <button type="button" class="btn btn-primary" id="open-add-modal" ${!state.nodeOnline ? 'disabled' : ''}>添加关注</button>
+          </div>
+        </div>
+
+        ${offlineBanner}
+
+        ${state.sources.length ? `<div class="watch-list">${rows}</div>` : `
+          <div class="quiet-card" style="padding:36px 20px;">
+            <strong>还没有添加关注项</strong>
+            直接告诉助手你想盯的事情（如重要邮件、GitHub 新 Issue），或点击右上角「添加关注」。
+          </div>`}
+      </div>
+    </div>`;
+}
+
+function renderChatView() {
+  const st = state.proposalStatus;
+  const badgeHtml =
+    st === 'confirmed' ? '<span class="status-pill st-running"><span class="status-dot"></span>已开启</span>' :
+    st === 'cancelled' ? '<span class="status-pill st-disabled"><span class="status-dot"></span>已取消</span>' :
+    '<span class="status-pill st-pending"><span class="status-dot"></span>待你确认</span>';
+
+  const footerHtml =
+    st === 'pending' || st === 'busy' ? `
+      <div class="proposal-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-action="proposal-confirm" ${st === 'busy' || !state.nodeOnline ? 'disabled' : ''}>
+          ${st === 'busy' ? '正在启动检查…' : '确认开启'}
+        </button>
+        <button type="button" class="btn btn-sm" data-action="proposal-cancel" ${st === 'busy' ? 'disabled' : ''}>暂不开启</button>
+        ${!state.nodeOnline ? '<span style="font-size:11.5px;color:var(--im-warning);">电脑离线，恢复在线后可确认</span>' : ''}
+      </div>` :
+    st === 'confirmed' ? `
+      <div class="proposal-done-bar">
+        <span>已开启，正在等待 MacBook Air 首次检查</span>
+        <button type="button" class="chat-link" style="border:0;background:none;padding:0;font-size:12.5px;" data-action="goto-settings">前往「事件触发」管理 →</button>
+      </div>` :
+    '<div style="margin-top:10px;font-size:12px;color:var(--im-text-muted);">已取消本次添加，未启动任何后台检查。</div>';
+
+  return `
+    <div class="chat-header">
+      <div class="chat-header-left">
+        <span class="im-avatar">禅</span>
+        <div>
+          <div class="chat-header-title">禅（研发助手）</div>
+          <div class="chat-header-sub">1:1 私聊 · MacBook Air ${state.nodeOnline ? '在线' : '离线'}</div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-sm" data-action="goto-settings">查看事件触发设置</button>
+    </div>
+
+    <div class="chat-stream">
+      <div class="msg-row user">
+        <span class="im-avatar user">我</span>
+        <div class="msg-col">
+          <div class="msg-meta">今天 10:12</div>
+          <div class="bubble">帮我盯着 nano-multiagent 仓库的新 Issue，每分钟看一次，有新 Issue 第一时间告诉我。</div>
+        </div>
+      </div>
+
+      <div class="msg-row">
+        <span class="im-avatar">禅</span>
+        <div class="msg-col">
+          <div class="msg-meta">禅 · 今天 10:12</div>
+          <div class="bubble">
+            我已经写好轻量的单次检查脚本并在隔离样本中验证通过（从确认后开始监测新增，不补发历史 Issue）。确认后就会由你的电脑按内容摘要锁定托管：
+            <div class="proposal-card" data-new="重构：人话摘要 + 折叠技术详情">
+              <div class="proposal-head">
+                <span class="proposal-title">添加关注：GitHub · nano-multiagent 新 Issue</span>
+                ${badgeHtml}
+              </div>
+              <dl class="proposal-dl">
+                <div class="proposal-dl-row">
+                  <dt>关注内容</dt>
+                  <dd>监测 <strong>nano-multiagent</strong> 仓库新增 Issue（每 1 分钟检查一次，从确认后开始）</dd>
+                </div>
+                <div class="proposal-dl-row">
+                  <dt>提醒方式</dt>
+                  <dd>发现新 Issue 时立即提醒我；无变化时不打扰、不消耗模型额度</dd>
+                </div>
+                <div class="proposal-dl-row">
+                  <dt>数据来源</dt>
+                  <dd>本机托管检查（复用已登录的 GitHub CLI，不额外保存密码或令牌）</dd>
+                </div>
+              </dl>
+
+              <details class="proposal-tech">
+                <summary>查看技术详情与安全边界</summary>
+                <div class="proposal-tech-body">
+                  <div><strong>执行模式</strong>：<code>poll</code>（宿主定时调度 60s，单次超时 30s，断网自动静默退避）</div>
+                  <div><strong>托管位置</strong>：<code>~/.nanoassistant/agents/zen/event-plugins/sha256_4a91e30c/poll.mjs</code>（脱离代码仓，启动校验内容摘要）</div>
+                  <div style="margin-top:4px;color:var(--im-text-muted);">安全边界：本机脚本以受控子进程运行（非 OS 强沙箱），仅在您亲手确认后按锁定摘要启用；外部事件内容永不获得主人授权。</div>
+                </div>
+              </details>
+
+              ${footerHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${st === 'confirmed' ? `
+      <div class="msg-row">
+        <span class="im-avatar">禅</span>
+        <div class="msg-col">
+          <div class="msg-meta">禅 · 刚刚</div>
+          <div class="bubble">已开启关注。平时偶发断网或代理波动会由电脑后台自动重试，不会刷屏打扰；只有发现新 Issue 或确认需要处理时我再找你。</div>
+        </div>
+      </div>` : ''}
+    </div>
+
+    <div class="chat-composer" aria-label="输入框（静态背景）">
+      <input type="text" disabled value="告诉「禅」你想关注什么，例如：盯一下这个 PR 合入后通知我…" />
+      <button type="button" class="btn btn-primary" disabled>发送</button>
+    </div>`;
+}
+
+function renderFaultBar() {
+  const bar = document.getElementById('rv-fault-bar');
+  if (state.scene !== 'faults') {
+    bar.classList.remove('open');
+    bar.innerHTML = '';
+    return;
+  }
+  const phases = [
+    { id: 'reconnecting', label: '① 断网 / 代理抖动 1.5 小时', wakes: '0 次', msgs: '0 次（不拖慢 20:00 汇总）' },
+    { id: 'repair_card', label: '② 确认脚本写错（通知 1 次 → 发修复确认卡）', wakes: '空闲仅 1 次', msgs: '1 张同源修复更新确认卡' },
+    { id: 'recovered', label: '③ 主人一键「确认更新」恢复', wakes: '0 次僵尸追跑', msgs: '原位更新生效 · 标明未核实区间' },
+    { id: 'fallback', label: '④ 极端兜底（授权过期 / 模型不可用）', wakes: '0 次（系统兜底）', msgs: '1 张静音未读系统服务卡' }
+  ];
+  const active = phases.find(p => p.id === state.faultPhase) || phases[0];
+  bar.classList.add('open');
+  bar.innerHTML = `
+    <div class="rv-fault-bar-inner">
+      <div class="rv-fault-steps">
+        <span class="rv-demo-label">仅演示 · 切换故障阶段：</span>
+        ${phases.map(p => `<button type="button" class="fault-step-btn" data-action="fault-phase" data-phase="${p.id}" aria-pressed="${state.faultPhase === p.id}">${p.label}</button>`).join('')}
+      </div>
+      <div class="rv-fault-telemetry">
+        <span>模型唤醒：<b>${active.wakes}</b></span>
+        <span>主人打扰：<b>${active.msgs}</b></span>
+      </div>
+    </div>`;
+}
+
+function renderFaultsView() {
+  const phase = state.faultPhase;
+  const disabledAttr = !state.nodeOnline ? 'disabled' : '';
+
+  let leftHtml = '';
+  let rightHtml = '';
+
+  if (phase === 'reconnecting') {
+    leftHtml = `
+      <div class="watch-title-row">
+        <span class="watch-title-lead">
+          <span class="watch-icon">🐙</span>
+          <h4 class="watch-title">GitHub · nano-multiagent 新 Issue</h4>
+        </span>
+        <span class="status-pill st-reconnecting"><span class="status-dot"></span>网络重连中</span>
+      </div>
+      <p class="watch-summary" style="margin-left:34px;">每 1 分钟检查一次 · 有新 Issue 时立即提醒</p>
+      <div class="watch-meta-row" style="margin-left:34px;">
+        <span>上次检查正常 19:58 · 19:58 起暂未检查，恢复后自动补查</span>
+      </div>
+      <div class="watch-callout info" style="margin-left:34px;" data-new="系统挡抖动 · 0 次唤醒模型" data-new-pos="left">
+        <div class="callout-row">
+          <span>当前网络或代理暂时不可达，节点正在后台静默指数退避重连，不会打扰你，也不会占用 20:00 定时汇总。</span>
+        </div>
+        <details class="tech-details">
+          <summary>查看技术诊断详情</summary>
+          <div class="tech-details-box">故障归类: transient_network（动态错误码已按单源归并）<br>下次探测: 5 分钟后（指数退避，上限 15 分钟）<br>模型队列: 0 条待派发诊断</div>
+        </details>
+      </div>`;
+
+    rightHtml = `
+      <div class="quiet-card" data-new="断网 1.5 小时零打扰 · 20:00 汇总准点" data-new-pos="left">
+        <strong>私聊保持安静（0 条告警消息）</strong>
+        断网或代理波动 1.5 小时期间，节点后台静默退避并等待恢复；不唤醒助手、不塞入模型队列，20:00 定时汇总按时送达。
+      </div>`;
+  } else if (phase === 'repair_card') {
+    const rSt = state.repairCardState;
+    const isCancelled = rSt === 'cancelled';
+
+    leftHtml = `
+      <div class="watch-title-row">
+        <span class="watch-title-lead">
+          <span class="watch-icon">🐙</span>
+          <h4 class="watch-title">GitHub · nano-multiagent 新 Issue</h4>
+        </span>
+        <span class="status-pill st-paused-error"><span class="status-dot"></span>已暂停 · 需要处理</span>
+      </div>
+      <p class="watch-summary" style="margin-left:34px;">每 1 分钟检查一次 · 有新 Issue 时立即提醒</p>
+      <div class="watch-meta-row" style="margin-left:34px;">
+        <span>上次检查正常 19:58 · 19:58 起已暂停检查</span>
+      </div>
+      <div class="watch-callout danger" style="margin-left:34px;">
+        <div class="callout-row">
+          <span>检测到脚本确定性解析崩溃，节点已停跑熔断并仅在空闲时通知「禅」1 次。助手已准备好修复版，请前往私聊确认更新。</span>
+        </div>
+        <details class="tech-details">
+          <summary>查看技术诊断详情</summary>
+          <div class="tech-details-box">故障归类: deterministic_script_error（TypeError: Cannot read properties of null）<br>防风暴策略: 故障修复前绝不重复通知第 2 次；派发前已复核仍处于故障态</div>
+        </details>
+      </div>`;
+
+    const cardBadge = isCancelled
+      ? '<span class="status-pill st-disabled"><span class="status-dot"></span>已暂缓</span>'
+      : '<span class="status-pill st-pending"><span class="status-dot"></span>待你确认</span>';
+
+    const cardActions = isCancelled ? `
+      <div style="margin-top:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--im-text-muted);">
+        <span>已暂缓切换，该关注项保持暂停状态。</span>
+        <button type="button" class="chat-link" style="border:0;background:none;padding:0;font-size:12px;" data-action="repair-reopen">重新显示确认按钮</button>
+      </div>` : `
+      <div class="proposal-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-action="repair-confirm" ${rSt === 'busy' || !state.nodeOnline ? 'disabled' : ''}>
+          ${rSt === 'busy' ? '正在切换并首次检查…' : '确认更新'}
+        </button>
+        <button type="button" class="btn btn-sm" data-action="repair-cancel" ${rSt === 'busy' ? 'disabled' : ''}>暂不更新</button>
+        ${!state.nodeOnline ? '<span style="font-size:11.5px;color:var(--im-warning);">电脑离线，恢复在线后可确认</span>' : ''}
+      </div>`;
+
+    rightHtml = `
+      <div class="msg-row" style="max-width:100%;">
+        <span class="im-avatar">禅</span>
+        <div class="msg-col">
+          <div class="msg-meta">禅 · 20:14（空闲收到 1 次故障通知后）</div>
+          <div class="bubble">
+            我发现「GitHub · nano-multiagent 新 Issue」从 19:58 起因脚本空值解析崩溃暂停了。我已在隔离样本里修好并跑通，你确认后我就切到修复版继续盯：
+            <div class="proposal-card repair-card" data-new="新增：同源修复更新确认卡（可点确认）" data-new-pos="left">
+              <div class="card-origin-tag">源自故障排查 · 代码修复更新</div>
+              <div class="proposal-head">
+                <span class="proposal-title">更新关注：GitHub · nano-multiagent 新 Issue</span>
+                ${cardBadge}
+              </div>
+              <dl class="proposal-dl">
+                <div class="proposal-dl-row">
+                  <dt>哪里写错了</dt>
+                  <dd>上游 GitHub CLI 返回空标签字段时脚本未做判空，触发解析崩溃（19:58 起暂停）</dd>
+                </div>
+                <div class="proposal-dl-row">
+                  <dt>本次改了什么</dt>
+                  <dd>适配 GitHub CLI 新返回字段，修复空值解析崩溃并在隔离样本中验证通过</dd>
+                </div>
+              </dl>
+
+              <div class="security-guarantee">
+                仅更新当前监听脚本 · 访问范围与密钥未变 · 需您确认后才切换
+              </div>
+
+              <details class="proposal-tech">
+                <summary>查看技术详情与代码摘要</summary>
+                <div class="proposal-tech-body">
+                  <div><strong>目标源</strong>：<code>es_github</code>（同源更新，不新增监听、不扩大权限）</div>
+                  <div><strong>新版本摘要</strong>：<code>sha256:8f3c91…a91b</code>（隔离无网样本试跑通过）</div>
+                  <span class="diff-line">+ const labels = Array.isArray(item.labels) ? item.labels : [];</span>
+                </div>
+              </details>
+
+              ${cardActions}
+            </div>
+          </div>
+        </div>
+      </div>`;
+  } else if (phase === 'recovered') {
+    leftHtml = `
+      <div class="watch-title-row">
+        <span class="watch-title-lead">
+          <span class="watch-icon">🐙</span>
+          <h4 class="watch-title">GitHub · nano-multiagent 新 Issue</h4>
+        </span>
+        <span class="status-pill st-running"><span class="status-dot"></span>运行中</span>
+      </div>
+      <p class="watch-summary" style="margin-left:34px;">每 1 分钟检查一次 · 有新 Issue 时立即提醒</p>
+      <div class="watch-meta-row" style="margin-left:34px;">
+        <span>托管定时检查 · 上次检查正常 刚刚（420ms）</span>
+      </div>
+      <div class="watch-gap-note" data-new="诚实恢复：保留未核实区间，绝不假绿" data-new-pos="left">
+        已恢复检查（中断期间 19:58–20:15 未核实）
+      </div>`;
+
+    rightHtml = `
+      <div class="msg-row" style="max-width:100%;">
+        <span class="im-avatar">禅</span>
+        <div class="msg-col">
+          <div class="msg-meta">禅 · 20:15</div>
+          <div class="bubble">
+            <div class="proposal-card repair-card" style="margin-top:0;" data-new="一键确认后原位变为已更新生效" data-new-pos="left">
+              <div class="card-origin-tag">源自故障排查 · 代码修复更新</div>
+              <div class="proposal-head">
+                <span class="proposal-title">更新关注：GitHub · nano-multiagent 新 Issue</span>
+                <span class="status-pill st-running"><span class="status-dot"></span>已更新生效</span>
+              </div>
+              <dl class="proposal-dl">
+                <div class="proposal-dl-row">
+                  <dt>本次改了什么</dt>
+                  <dd>适配 GitHub CLI 新返回字段，修复空值解析崩溃并在隔离样本中验证通过</dd>
+                </div>
+              </dl>
+              <div class="proposal-done-bar">
+                <span>已切换至修复版并完成首次检查</span>
+                <button type="button" class="chat-link" style="border:0;background:none;padding:0;font-size:12px;" data-action="goto-settings">前往事件触发设置页 →</button>
+              </div>
+            </div>
+            <div style="margin-top:9px;font-size:12.5px;color:var(--im-text-muted);">
+              已恢复检查（中断期间 19:58–20:15 未核实）；旧故障记录已自动清零，不会再追跑过期排查。
+            </div>
+          </div>
+        </div>
+      </div>`;
+  } else {
+    // Phase 4: Extreme fallback (auth expired or LLM unavailable)
+    const resolved = state.fallbackResolved;
+    leftHtml = `
+      <div class="watch-title-row">
+        <span class="watch-title-lead">
+          <span class="watch-icon">✉️</span>
+          <h4 class="watch-title">个人 Gmail 邮箱</h4>
+        </span>
+        ${resolved
+          ? '<span class="status-pill st-running"><span class="status-dot"></span>运行中</span>'
+          : '<span class="status-pill st-attention"><span class="status-dot"></span>需要重新授权</span>'}
+      </div>
+      <p class="watch-summary" style="margin-left:34px;">每 1 分钟检查一次 · 航班/异常登录立即提醒，其余静默收录</p>
+      <div class="watch-meta-row" style="margin-left:34px;">
+        <span>${resolved ? '账号 czj@gmail.com · 上次检查正常 刚刚' : '账号 czj@gmail.com · 上次检查正常：昨天 18:10（之后暂未检查）'}</span>
+      </div>
+      ${resolved ? `
+        <div class="watch-gap-note">已重新授权并恢复检查（停跑期间 昨天 18:10 起已开始增量续查）</div>
+      ` : `
+        <div class="watch-callout warn" style="margin-left:34px;" data-new="极端兜底：原位直达 1 颗主按钮" data-new-pos="left">
+          <div class="callout-row">
+            <span>Google 授权已过期，已自动停跑熔断。完成重新授权后立即恢复。</span>
+            <button type="button" class="btn btn-primary btn-sm" data-action="fallback-reauth" ${disabledAttr}>重新授权</button>
+          </div>
+          <details class="tech-details">
+            <summary>查看诊断信息</summary>
+            <div class="tech-details-box">故障归类: auth_expired（或大模型不可用时同步触发系统兜底）<br>防风暴策略: 已停跑无效轮询，绝不重复刷屏</div>
+          </details>
+        </div>`}`;
+
+    rightHtml = `
+      <div class="msg-row" style="max-width:100%;">
+        <span class="im-avatar sys">系统</span>
+        <div class="msg-col">
+          <div class="msg-meta">系统服务提示 · ${resolved ? '已原位更新（未新增未读）' : '静音留未读 · 不唤醒模型'}</div>
+          <div class="proposal-card sys-service-card" style="margin-top:8px;" data-new="系统固定模板兜底卡 · 恢复原位更新" data-new-pos="left">
+            <div class="card-origin-tag sys-tag">系统固定模板服务卡 · 极端兜底</div>
+            <div class="proposal-head">
+              <span class="proposal-title">关注项需要处理：个人 Gmail 邮箱</span>
+              ${resolved
+                ? '<span class="status-pill st-running"><span class="status-dot"></span>已恢复运行</span>'
+                : '<span class="status-pill st-attention"><span class="status-dot"></span>需要重新授权</span>'}
+            </div>
+            <dl class="proposal-dl">
+              <div class="proposal-dl-row">
+                <dt>当前情况</dt>
+                <dd>${resolved
+                  ? '已完成 Google 重新授权，监听已恢复运行（原卡片就地更新，不新增刷屏消息）。'
+                  : 'Google 授权已过期，监听已自昨天 18:10 自动暂停。当前助手暂不可用，系统已先为你留存这条状态提示。'}</dd>
+              </div>
+              <div class="proposal-dl-row">
+                <dt>后续同步</dt>
+                <dd>恢复后会自动更新这条卡片，不会重复刷屏；后续在私聊里追问时助手也能直接看到进展。</dd>
+              </div>
+            </dl>
+            ${resolved ? `
+              <div class="proposal-done-bar">
+                <span>已原位更新为已恢复</span>
+                <button type="button" class="chat-link" style="border:0;background:none;padding:0;font-size:12px;" data-action="goto-settings">查看事件触发设置 →</button>
+              </div>` : `
+              <div class="proposal-actions">
+                <button type="button" class="btn btn-primary btn-sm" data-action="fallback-reauth" ${disabledAttr}>重新授权</button>
+                <button type="button" class="btn btn-sm" data-action="goto-settings">查看进度</button>
+              </div>`}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="agent-panel-header">
+      <div class="agent-identity">
+        <span class="im-avatar lg">禅</span>
+        <div class="agent-heading">
+          <div class="agent-title-line"><h2>禅（研发助手）</h2></div>
+          <div class="agent-device"><span>故障与修复双面对照</span><span>·</span><span>左：事件触发设置页 / 右：主人 1:1 私聊</span></div>
+        </div>
+        <button type="button" class="btn btn-sm" data-action="goto-settings">返回设置页</button>
+      </div>
+    </div>
+
+    <div class="settings-body">
+      <div class="fault-grid">
+        <div class="fault-pane">
+          <div class="fault-pane-head">
+            <span>事件触发设置页 · 单一项实时状态</span>
+            <span style="font-size:11.5px;color:var(--im-text-muted);">4+1 诚实态</span>
+          </div>
+          <div class="fault-pane-body">${leftHtml}</div>
+        </div>
+
+        <div class="fault-pane">
+          <div class="fault-pane-head">
+            <span>主人与「禅」的 1:1 私聊</span>
+            <span style="font-size:11.5px;color:var(--im-text-muted);">打扰克制与一键闭环</span>
+          </div>
+          <div class="fault-pane-body">${rightHtml}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function render() {
+  document.body.classList.toggle('annotate-on', state.annotate);
+  document.getElementById('btn-annotate').setAttribute('aria-pressed', String(state.annotate));
+  document.getElementById('btn-brief').setAttribute('aria-pressed', String(state.briefOpen));
+  document.getElementById('rv-brief').classList.toggle('hidden', !state.briefOpen);
+
+  const offBtn = document.getElementById('btn-offline');
+  offBtn.setAttribute('aria-pressed', String(!state.nodeOnline));
+  offBtn.textContent = state.nodeOnline ? '节点：在线' : '节点：已离线';
+
+  document.querySelectorAll('.rv-scene-btn').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.scene === state.scene));
+  });
+
+  document.getElementById('rail-chat').classList.toggle('active', state.scene === 'chat');
+  document.getElementById('rail-settings').classList.toggle('active', state.scene !== 'chat');
+  document.getElementById('rail-unread').style.display =
+    (state.scene === 'faults' && (state.faultPhase === 'repair_card' || (state.faultPhase === 'fallback' && !state.fallbackResolved)))
+      ? 'block' : 'none';
+
+  renderFaultBar();
+
+  const main = document.getElementById('im-main');
+  if (state.scene === 'settings') main.innerHTML = renderSettingsView();
+  else if (state.scene === 'chat') main.innerHTML = renderChatView();
+  else main.innerHTML = renderFaultsView();
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  document.getElementById('toast').classList.remove('show');
+}
+
+/* ==================== Event Wiring ==================== */
+document.querySelectorAll('.rv-scene-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    hideToast();
+    state.scene = btn.dataset.scene;
+    state.openMenuId = null;
+    render();
+  });
+});
+
+document.getElementById('rv-fault-bar').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action="fault-phase"]');
+  if (btn) {
+    hideToast();
+    state.faultPhase = btn.dataset.phase;
+    if (state.faultPhase === 'repair_card') state.repairCardState = 'pending';
+    if (state.faultPhase === 'fallback') state.fallbackResolved = false;
+    render();
+  }
+});
+
+document.getElementById('btn-annotate').addEventListener('click', () => {
+  state.annotate = !state.annotate;
+  render();
+});
+
+document.getElementById('btn-brief').addEventListener('click', () => {
+  state.briefOpen = !state.briefOpen;
+  render();
+});
+
+document.getElementById('btn-offline').addEventListener('click', () => {
+  state.nodeOnline = !state.nodeOnline;
+  state.openMenuId = null;
+  render();
+  showToast(state.nodeOnline ? '已模拟设备恢复在线' : '已模拟 MacBook Air 离线（只读态）');
+});
+
+document.getElementById('btn-reset').addEventListener('click', () => {
+  const keepScene = state.scene;
+  state = INITIAL_STATE();
+  state.scene = keepScene;
+  document.getElementById('add-modal').classList.remove('open');
+  document.getElementById('delete-modal').classList.remove('open');
+  render();
+  showToast('已重置当前演示数据');
+});
+
+document.getElementById('rail-chat').addEventListener('click', () => { state.scene = 'chat'; state.openMenuId = null; render(); });
+document.getElementById('rail-settings').addEventListener('click', () => { state.scene = 'settings'; state.openMenuId = null; render(); });
+
+document.getElementById('im-main').addEventListener('click', (e) => {
+  const addBtn = e.target.closest('#open-add-modal');
+  if (addBtn) {
+    document.getElementById('add-modal').classList.add('open');
+    return;
+  }
+
+  const target = e.target.closest('[data-action]');
+  if (!target) {
+    if (state.openMenuId) { state.openMenuId = null; render(); }
+    return;
+  }
+  const action = target.dataset.action;
+  const id = target.dataset.id;
+
+  if (action === 'menu') {
+    e.stopPropagation();
+    state.openMenuId = state.openMenuId === id ? null : id;
+    render();
+    return;
+  }
+
+  state.openMenuId = null;
+
+  if (action === 'toggle') {
+    const src = state.sources.find(s => s.id === id);
+    if (src) {
+      src.enabled = !src.enabled;
+      src.status = src.enabled ? 'running' : 'disabled';
+      src.meta = src.enabled ? '刚刚已重新启用 · 等待首次检查结果' : '已手动停用 · 停用期间不检查、恢复后不补发旧记录';
+      render();
+      showToast(src.enabled ? `已启用「${src.name}」` : `已停用「${src.name}」`);
+    }
+  } else if (action === 'toggle-recent') {
+    state.expandedRecent[id] = !state.expandedRecent[id];
+    render();
+  } else if (action === 'reauth') {
+    const src = state.sources.find(s => s.id === id);
+    if (src) {
+      src.status = 'running';
+      src.meta = '账号 czj@gmail.com · 上次检查正常 刚刚（已完成重新授权）';
+      render();
+      showToast('已模拟完成 Google 重新授权，监听已恢复');
+    }
+  } else if (action === 'retry') {
+    const src = state.sources.find(s => s.id === id);
+    if (src) {
+      src.status = 'running';
+      src.meta = '托管定时检查 · 上次检查正常 刚刚（已恢复，19:58 起中断段已补查）';
+      render();
+      showToast(`「${src.name}」连接正常，已恢复运行`);
+    }
+  } else if (action === 'copy-hook') {
+    showToast('已复制专属推送地址（不挤动页面布局）');
+    render();
+  } else if (action === 'rotate') {
+    showToast('已生成新的 Webhook 令牌（原令牌立即失效）');
+    render();
+  } else if (action === 'ask-delete') {
+    const src = state.sources.find(s => s.id === id);
+    if (src) {
+      state.deletingId = id;
+      document.getElementById('del-modal-desc').textContent =
+        `确定删除「${src.name}」吗？删除后将立即停止后台检查并清理受管脚本与游标状态，既有聊天记录会完整保留。`;
+      document.getElementById('delete-modal').classList.add('open');
+    }
+  } else if (action === 'goto-chat') {
+    state.scene = 'chat';
+    render();
+  } else if (action === 'goto-settings') {
+    state.scene = 'settings';
+    render();
+  } else if (action === 'proposal-confirm') {
+    state.proposalStatus = 'busy';
+    render();
+    setTimeout(() => {
+      state.proposalStatus = 'confirmed';
+      render();
+      showToast('已开启关注「GitHub · nano-multiagent 新 Issue」');
+    }, 380);
+  } else if (action === 'proposal-cancel') {
+    state.proposalStatus = 'cancelled';
+    render();
+    showToast('已取消本次添加');
+  } else if (action === 'repair-confirm') {
+    state.repairCardState = 'busy';
+    render();
+    setTimeout(() => {
+      state.repairCardState = 'confirmed';
+      state.faultPhase = 'recovered';
+      render();
+      showToast('已确认更新并恢复检查（原位更新卡片）');
+    }, 380);
+  } else if (action === 'repair-cancel') {
+    state.repairCardState = 'cancelled';
+    render();
+    showToast('已暂缓更新，监听保持暂停');
+  } else if (action === 'repair-reopen') {
+    state.repairCardState = 'pending';
+    render();
+  } else if (action === 'fallback-reauth') {
+    state.fallbackResolved = true;
+    render();
+    showToast('已完成重新授权，系统服务卡已原位更新为已恢复');
+  }
+});
+
+/* Add Modal Events */
+document.getElementById('close-add-modal').addEventListener('click', () => {
+  document.getElementById('add-modal').classList.remove('open');
+});
+document.getElementById('add-modal').addEventListener('click', (e) => {
+  if (e.target.id === 'add-modal') e.target.classList.remove('open');
+});
+document.getElementById('pick-chat-assist').addEventListener('click', () => {
+  document.getElementById('add-modal').classList.remove('open');
+  state.scene = 'chat';
+  state.proposalStatus = 'pending';
+  render();
+  showToast('已进入与「禅」的私聊，用一句话描述即可搭建');
+});
+document.getElementById('pick-gmail').addEventListener('click', () => {
+  document.getElementById('add-modal').classList.remove('open');
+  showToast('已模拟跳转 Google OAuth 授权流程');
+});
+document.getElementById('pick-webhook').addEventListener('click', () => {
+  document.getElementById('add-modal').classList.remove('open');
+  state.sources.unshift({
+    id: 'es_wh_' + Date.now(),
+    icon: '🔗',
+    type: 'webhook',
+    mode: 'webhook',
+    name: '新建外部推送',
+    enabled: true,
+    status: 'running',
+    summary: '收到外部推送时静默收录，等我询问或定时汇总',
+    meta: '正在接收推送 · 尚未收到事件',
+    tech: 'Endpoint: https://im.nanoim.win/hooks/es_new_demo\nToken: nano_wh_••••9f0a',
+    recent: []
+  });
+  render();
+  showToast('已创建外部推送来源并生成一次性令牌');
+});
+document.getElementById('submit-adv').addEventListener('click', () => {
+  const name = document.getElementById('adv-name').value.trim() || '自定义本机托管检查';
+  const mode = document.getElementById('adv-mode').value;
+  const cmd = document.getElementById('adv-cmd').value.trim() || 'node check.mjs';
+  document.getElementById('add-modal').classList.remove('open');
+  state.sources.unshift({
+    id: 'es_custom_' + Date.now(),
+    icon: '⚙️',
+    type: 'local_plugin',
+    mode,
+    name,
+    enabled: true,
+    status: 'running',
+    summary: mode === 'poll' ? '每 1 分钟检查一次 · 宿主托管退避' : '常驻流式监听 · 宿主托管隔离',
+    meta: '已保存，等待 MacBook Air 首次检查',
+    tech: `模式: ${mode}\n命令: ${cmd}\n目录: ~/.nanoassistant/agents/zen/event-plugins/sha256_custom/`,
+    recent: []
+  });
+  document.getElementById('adv-name').value = '';
+  document.getElementById('adv-cmd').value = '';
+  render();
+  showToast(`已添加托管关注「${name}」`);
+});
+
+/* Delete Modal Events */
+document.getElementById('cancel-delete').addEventListener('click', () => {
+  state.deletingId = null;
+  document.getElementById('delete-modal').classList.remove('open');
+});
+document.getElementById('confirm-delete').addEventListener('click', () => {
+  const src = state.sources.find(s => s.id === state.deletingId);
+  state.sources = state.sources.filter(s => s.id !== state.deletingId);
+  state.deletingId = null;
+  document.getElementById('delete-modal').classList.remove('open');
+  render();
+  if (src) showToast(`已删除「${src.name}」并清理托管状态`);
+});
+
+render();
+</script>
+</body>
+</html>

@@ -2484,6 +2484,12 @@ export default class NanoRuntime {
       : binding;
     this.bindings.set(binding.sessionId, effectiveBinding);
     const agent = await this.owned.resolve(binding.sessionId, true);
+    // Drop legacy queued event-source-diagnostic wakes on restore while preserving all human/business inputs.
+    for (const pending of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+      if (pending.source.kind === 'nano-system' && String(pending.source.channel) === 'event-source-diagnostic') {
+        agent.inbox.remove(pending.id);
+      }
+    }
     if (config?.mode === 'global') await this.interruptedWork.recover(agent, {agentId:binding.agentId,revision:this.lifecycle.current(binding.agentId).revision});
     await this.flush(agent);
     if(config?.mode==='global')await this.ctx.nanoWorkers.flushReports(agent.id);
@@ -2526,7 +2532,26 @@ export default class NanoRuntime {
           return { accepted: false, busy: true };
         }
       }
-      if (input.onlyIfIdle && (agent.status !== 'idle' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length)) return { accepted: false, busy: true };
+      if (input.onlyIfIdle) {
+        if (agent.status !== 'idle') return { accepted: false, busy: true, busy_reason: 'running' as const };
+        if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return { accepted: false, busy: true, busy_reason: 'queued' as const };
+        if (input.source.kind === 'system' && input.source.channel === 'event-source-diagnostic') {
+          if (!config?.provider || !config?.model) {
+            return { accepted: false, busy: true, busy_reason: 'llm_unavailable' as const };
+          }
+          try {
+            const catalog = this.cron.isHostBridged
+              ? await this.peer.request('host.schedule.command', { agentId, sessionId: input.sessionId, action: 'catalog', args: {} }) as ScheduleOutput<'catalog'>
+              : await this.cron.catalog(agentId);
+            const cutoff = this.clockNow() + 60_000;
+            if (Array.isArray(catalog) && catalog.some(task => task.status === 'active' && Date.parse(task.scheduledAt) <= cutoff)) {
+              return { accepted: false, busy: true, busy_reason: 'schedule_imminent' as const };
+            }
+          } catch {
+            /* ignore schedule inspection error when checking 60s yield */
+          }
+        }
+      }
       if (isProactiveWake && config) {
         const knowledgeSvc = await this.knowledgeRuntime;
         if (input.source.channel === 'proactive_nightly') {

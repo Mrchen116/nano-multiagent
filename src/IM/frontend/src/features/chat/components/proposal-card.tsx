@@ -11,7 +11,7 @@ interface ProposalAction {
 }
 
 /** Shared presentation for IM-controlled decisions. Domain cards own the actual request. */
-export function ProposalCard({ title, badge, children, impact, busy, error, actions, disabled, footer, testId }: {
+export function ProposalCard({ title, badge, children, impact, busy, error, actions, disabled, footer, testId, proposalOrigin, borderClassName }: {
   title: string;
   badge: { text: string; className: string };
   children: ReactNode;
@@ -22,10 +22,16 @@ export function ProposalCard({ title, badge, children, impact, busy, error, acti
   disabled?: boolean;
   footer?: ReactNode;
   testId?: string;
+  proposalOrigin?: string;
+  borderClassName?: string;
 }) {
   const { t } = useTranslation();
   return (
-    <div data-testid={testId} className="mt-2.5 max-w-[480px] rounded-2xl border border-[var(--im-border)] bg-white p-3 text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] shadow-xs sm:p-4">
+    <div
+      data-testid={testId}
+      data-proposal-origin={proposalOrigin}
+      className={`mt-2.5 max-w-[480px] rounded-2xl border ${borderClassName ?? "border-[var(--im-border)]"} bg-white p-3 text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] shadow-xs sm:p-4`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[15px] font-semibold text-slate-900">{title}</div>
         <span role="status" className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.className}`}>{badge.text}</span>

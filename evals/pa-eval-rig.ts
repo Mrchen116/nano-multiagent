@@ -22,10 +22,10 @@ import {
   builtinSkillsRoot,
   EventInboxStore,
   InboxStore,
+  ManagedEventSources,
   NodeStore,
   type EventSourceDiagnosticView,
   type GlobalAgent,
-  type ManagedEventSources,
   type PersonalAssistantRuntime,
   type ProactiveCoordinator,
   type TaskContext,
@@ -711,6 +711,8 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
   let store!: NodeStore;
   let inbox!: InboxStore;
   let eventInbox!: EventInboxStore;
+  let managedEventSources!: ManagedEventSources;
+  let managedEventSourcesSeeded: Promise<void> = Promise.resolve();
   let paRuntime!: PersonalAssistantRuntime<ProactiveCoordinator>;
   let globalAgent!: GlobalAgent;
   let proactive!: ProactiveCoordinator;
@@ -718,6 +720,17 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
 
   const logPrefix = params.logPrefix ?? 'pa-eval';
   const diagnosticSources = params.diagnosticSources ?? [];
+  await mkdir(params.sandboxDir, { recursive: true });
+  const evalChannelKey = {
+    registration: {
+      credential_key_id: 'eval-key',
+      credential_algorithm: 'x25519-aes256gcm',
+      credential_public_key: '',
+    },
+    openEventSource: () => { throw new Error('Eval rig does not decrypt event source secrets'); },
+    openSecret: () => { throw new Error('Eval rig does not decrypt event source secrets'); },
+    sealSecret: () => { throw new Error('Eval rig does not seal event source secrets'); },
+  };
   const resolvedProvider = params.modelConfig.provider || 'halo-eval';
   const apiKeyEnv = params.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
   const controller = new NanoHaloEvaluationController({
@@ -747,6 +760,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
       const nodePath = join(input.directory, 'node.sqlite');
       const inboxPath = join(input.directory, 'inbox.sqlite');
       const eventsDbPath = join(input.directory, 'events.sqlite');
+      const eventSourcesDbPath = join(input.directory, 'event-sources.sqlite');
       im = new EvaluationChat({
         path: imPath,
         ...(input.imSnapshotPath && existsSync(input.imSnapshotPath) ? { snapshot: input.imSnapshotPath } : {}),
@@ -778,6 +792,67 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
       const executeRelay = async (type: string, payload: Record<string, unknown>): Promise<RelayReply> =>
         (await im.executeRelayCall(type, payload, { timestampMs: logicalNowMs })) as unknown as RelayReply;
 
+      const diagnosticById = new Map(diagnosticSources.map(s => [s.source_id, s]));
+      managedEventSources = new ManagedEventSources(eventSourcesDbPath, {
+        nodeId: params.identity.nodeId,
+        ownerId: params.identity.ownerId,
+        key: evalChannelKey,
+        hasAgent: agentId => agentId === params.identity.agentId,
+        isAgentEnabled: agentId => agentId === params.identity.agentId,
+        relay: { ready: true, request: executeRelay },
+        eventInbox,
+        clockNow: () => logicalNowMs,
+        create: (source, _secret, callbacks) => {
+          const seeded = diagnosticById.get(source.source_id);
+          return {
+            start: async () => {
+              if (!seeded) {
+                callbacks.status({ state: 'running', checkSucceeded: true });
+                return;
+              }
+              callbacks.status({
+                state: seeded.runtime_state,
+                code: seeded.error_code,
+                message: seeded.error_message,
+                lastActivityAt: seeded.last_activity_at ?? new Date(logicalNowMs).toISOString(),
+                checkSucceeded: seeded.runtime_state === 'running',
+                deterministic: seeded.runtime_state === 'error',
+                accountEmail: seeded.account_email ?? null,
+              });
+            },
+            stop: async () => {},
+          };
+        },
+        onEvent: async () => 'inbox',
+        onError: error => console.error(`[${logPrefix}-event-sources-error]`, error),
+      });
+      if (diagnosticSources.length > 0) {
+        managedEventSourcesSeeded = managedEventSources.reconcile({
+          request_id: 'eval-seed',
+          node_id: params.identity.nodeId,
+          owner_id: params.identity.ownerId,
+          manifest_revision: 1,
+          sources: diagnosticSources.map(source => ({
+            source_id: source.source_id,
+            node_id: params.identity.nodeId,
+            agent_id: params.identity.agentId,
+            source_type: source.source_type,
+            display_name: source.display_name,
+            enabled: source.enabled,
+            source_revision: 1,
+            secret_revision: 0,
+            config: {
+              ...(source.command ? { command: source.command } : {}),
+              ...(source.args ? { args: source.args } : {}),
+              ...(source.cwd ? { cwd: source.cwd } : {}),
+              ...(source.account_email ? { account_email: source.account_email } : {}),
+            },
+            secret_envelope: null,
+          })),
+          removals: [],
+        }).catch(error => console.error(`[${logPrefix}-event-sources-seed-error]`, error));
+      }
+
       paRuntime = assemblePersonalAssistantRuntime({
         nodeId: params.identity.nodeId,
         ownerId: params.identity.ownerId,
@@ -794,14 +869,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
         clockNow: () => logicalNowMs,
         eventSources: {
           eventInbox,
-          managedEventSources: {
-            listAgentSources: (agentId: string) =>
-              agentId === params.identity.agentId
-                ? diagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
-                : [],
-            pendingFailureAlerts: () => [],
-            ackFailureAlerts: () => {},
-          } as unknown as ManagedEventSources,
+          managedEventSources,
         },
         proactive: {
           available: agentId => agentId === params.identity.agentId,
@@ -809,6 +877,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
         },
       });
       paRuntime.useClock(() => logicalNowMs);
+      managedEventSources.useClock(() => logicalNowMs);
       im.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: params.identity.agentId }));
       globalAgent = paRuntime.globalAgent;
       proactive = paRuntime.proactive;
@@ -899,6 +968,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
         modelCheck: async () => ({ published: true }),
         close: async () => {
           await paRuntime.stop();
+          await managedEventSources.stop();
           eventInbox.close();
           inbox.close();
           store.close();
@@ -924,6 +994,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     appServer: params.appServer,
     includeMcpTools: params.includeMcpTools ?? Boolean(params.appServer),
   });
+  await managedEventSourcesSeeded;
 
   const advanceLogicalClock = async (
     targetMs: number,

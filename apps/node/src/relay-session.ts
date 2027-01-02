@@ -123,6 +123,7 @@ export function createRelaySession(options: SessionOptions) {
             pa_deletion_v1: true,
             work_interrupt_turn_v1: true,
             work_edge_relay: true,
+            event_source_poll_v1: true,
           },
         },
       };

@@ -16,6 +16,17 @@ function interrupted(events: readonly SessionEvent[]): Cut | undefined {
   if (reason.kind !== 'interrupted' && !(reason.kind === 'aborted' && interruptedByHost(reason, turn, events))) return;
   const start = events.findLast(event => event.type === 'turn/start' && event.data.turn === turn);
   if (!start) return;
+  const turnMessages = events.filter(event => event.seq > start.seq && event.seq < last.seq && event.type === 'user/message');
+  if (
+    turnMessages.length > 0
+    && turnMessages.every(event =>
+      event.type === 'user/message'
+      && event.data.source?.kind === 'nano-system'
+      && String((event.data.source as { channel?: unknown }).channel) === 'event-source-diagnostic',
+    )
+  ) {
+    return;
+  }
   // DSH may dequeue a settlement notice and shut down before it becomes
   // conversation history. A generic continuation would replay the previous task.
   if (reason.kind === 'aborted' && !events.some(event => event.seq > start.seq && event.seq < last.seq &&

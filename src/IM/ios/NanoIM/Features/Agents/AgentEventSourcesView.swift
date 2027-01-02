@@ -1,11 +1,25 @@
 import SwiftUI
 
+struct EventSourceCoverageGap: Codable, Sendable {
+    var from: String
+    var to: String
+    var reason: String
+}
+
 struct AgentEventSourceObserved: Codable, Sendable {
     var runtime_state: String
+    var health_phase: String?
     var observed_revision: Int?
+    var observed_seq: Int?
     var error_code: String?
     var error_message: String?
     var last_activity_at: String?
+    var last_success_at: String?
+    var covered_through: String?
+    var coverage_gap: EventSourceCoverageGap?
+    var incident_id: String?
+    var next_probe_at: String?
+    var agent_notified_at: String?
     var rejected_count: Int?
     var last_rejected_at: String?
     var updated_at: String?
@@ -38,14 +52,35 @@ struct AgentEventSourceItem: Codable, Sendable, Identifiable {
         }
     }
 
-    var stateTitle: String {
-        if !enabled || observed.runtime_state == "disabled" { return L("已停用", "Disabled") }
+    var resolvedHealthPhase: String {
+        if !enabled || observed.runtime_state == "disabled" { return "disabled" }
+        if source_type == "gmail" && secret_configured == false { return "auth_expired" }
+        if let phase = observed.health_phase, !phase.isEmpty { return phase }
         switch observed.runtime_state {
-        case "running": return L("运行中", "Running")
-        case "starting": return L("启动中", "Starting")
+        case "auth_expired": return "auth_expired"
+        case "error": return "paused_error"
+        case "starting": return "starting"
+        default: return "healthy"
+        }
+    }
+
+    var stateTitle: String {
+        switch resolvedHealthPhase {
+        case "disabled": return L("已停用", "Disabled")
+        case "reconnecting": return L("网络重连中", "Reconnecting")
         case "auth_expired": return L("需重新授权", "Reauth required")
-        case "error": return L("运行异常", "Error")
-        default: return observed.runtime_state
+        case "paused_error": return L("已暂停 · 需处理", "Paused · action needed")
+        case "starting": return L("启动中", "Starting")
+        default: return L("运行中", "Running")
+        }
+    }
+
+    var stateTone: CrewdenIconTone {
+        switch resolvedHealthPhase {
+        case "disabled": return .neutral
+        case "healthy": return .success
+        case "paused_error": return .danger
+        default: return .warm
         }
     }
 }
@@ -164,7 +199,7 @@ struct AgentEventSourcesView: View {
                     VStack(spacing: 10) {
                         CrewdenIconBadge(symbol: "bolt.horizontal.circle", tone: .warm, size: 42)
                         Text(L("暂无外部事件源", "No event sources")).font(.headline)
-                        Text(L("请在网页端或桌面端完成首次 Gmail OAuth 授权、Webhook 令牌创建或本地监听配置。", "Use Web or Desktop to set up Gmail OAuth, Webhook tokens, or local plugin listeners."))
+                        Text(L("直接告诉助手想关注什么，或在网页端/桌面端完成首次 Gmail 授权与 Webhook 创建。", "Tell your assistant what to watch in chat, or complete first-time Gmail OAuth / Webhook setup on Web or Desktop."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
@@ -176,7 +211,7 @@ struct AgentEventSourcesView: View {
                     }
                 }
             }
-            Text(L("iOS 端支持查看状态、最近事件、启停、重试与删除。首次 Gmail 授权、Webhook 一次性令牌展示及本地监听配置请在网页端或桌面端完成。", "On iOS you can inspect status, recent events, toggle, retry, and delete sources. Complete first-time Gmail OAuth, Webhook token setup, and local plugin editing on Web or Desktop."))
+            Text(L("iOS 端支持查看真实状态与覆盖进度、最近事件、启停、重试与删除。首次 Gmail 授权、Webhook 一次性令牌展示及本地监听配置请在网页端或桌面端完成。", "On iOS you can inspect health status, coverage progress, recent events, toggle, retry, and delete sources. Complete first-time Gmail OAuth, Webhook tokens, and local plugin editing on Web or Desktop."))
                 .font(.caption)
                 .foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 4)
@@ -209,18 +244,76 @@ struct AgentEventSourcesView: View {
 
     @ViewBuilder
     private func sourceRow(_ source: AgentEventSourceItem) -> some View {
-        let stateTone: CrewdenIconTone = {
-            if !source.enabled || source.observed.runtime_state == "disabled" { return .neutral }
-            switch source.observed.runtime_state {
-            case "running": return .success
-            case "error": return .danger
-            default: return .warm
-            }
-        }()
+        let phase = source.resolvedHealthPhase
+        let coveredAt = source.observed.covered_through ?? source.observed.last_success_at ?? source.observed.last_activity_at
 
-        CrewdenRow(L("运行状态", "Runtime state"), symbol: "bolt.horizontal.circle", tone: stateTone) {
-            CrewdenStatusPill(text: source.stateTitle, tone: stateTone)
+        HStack(spacing: 10) {
+            CrewdenStatusPill(text: source.stateTitle, tone: source.stateTone)
+            Spacer()
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { source.enabled },
+                    set: { _ in Task { await toggle(source) } }
+                )
+            )
+            .labelsHidden()
+            .tint(NanoTheme.toggleOn)
+            .disabled(busy || !nodeOnline)
+
+            Menu {
+                if source.enabled && source.source_type != "webhook" {
+                    Button {
+                        Task { await retry(source) }
+                    } label: {
+                        Label(L("立即重试", "Retry now"), systemImage: "arrow.clockwise")
+                    }
+                }
+                Button(role: .destructive) {
+                    deleting = source
+                } label: {
+                    Label(L("删除事件源", "Delete"), systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.body)
+                    .foregroundStyle(NanoTheme.muted)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .disabled(busy || !nodeOnline)
+            .accessibilityLabel(L("更多操作", "More actions"))
         }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+
+        if let coveredAt {
+            CrewdenDivider()
+            HStack {
+                Text(L("已覆盖至", "Covered through")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                NanoDateTime(value: coveredAt).font(.caption)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+        } else if phase == "starting" {
+            CrewdenDivider()
+            Text(L("等待首次检查成功…", "Waiting for first successful check…"))
+                .font(.caption).foregroundStyle(NanoTheme.muted)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+        }
+
+        if let gap = source.observed.coverage_gap {
+            CrewdenDivider()
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                Text(L("期间存在断档：", "Coverage gap: "))
+                    .font(.caption).foregroundStyle(.orange)
+                NanoDateTime(value: gap.from).font(.caption2).foregroundStyle(.orange)
+                Text("–").font(.caption2).foregroundStyle(.orange)
+                NanoDateTime(value: gap.to).font(.caption2).foregroundStyle(.orange)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+        }
+
         if let endpoint = source.webhook_endpoint {
             CrewdenDivider()
             CrewdenKeyValueRow(label: L("推送地址", "Webhook URL"), value: endpoint, monospaced: true, selectable: true)
@@ -229,30 +322,40 @@ struct AgentEventSourcesView: View {
             CrewdenDivider()
             CrewdenKeyValueRow(label: L("绑定邮箱", "Account"), value: email)
         }
-        if let lastActivity = source.observed.last_activity_at {
+
+        if phase == "reconnecting" {
             CrewdenDivider()
-            HStack {
-                Text(L("最近活跃", "Last activity")).font(.subheadline).foregroundStyle(NanoTheme.muted)
-                Spacer()
-                NanoDateTime(value: lastActivity).font(.caption)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 9)
-        }
-        if source.observed.runtime_state == "auth_expired" {
-            CrewdenDivider()
-            Text(L("授权已过期，监听已暂停。请前往网页端或桌面端重新完成 Google 授权。", "Authorization expired. Re-authorize Gmail on Web or Desktop to resume."))
+            Text(L("网络波动，后台静默重连中，恢复后自动继续。", "Transient network issue. Reconnecting quietly in the background."))
                 .font(.caption).foregroundStyle(.orange).padding(14)
-        } else if source.observed.runtime_state == "error" {
+        } else if phase == "auth_expired" {
             CrewdenDivider()
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L("事件源运行异常，可尝试重试或前往网页端/桌面端检查诊断。", "Event source encountered an error. Retry or inspect diagnostics on Web or Desktop."))
+            Text(L("授权已过期，监听已暂停。请前往网页端或桌面端重新完成授权。", "Authorization expired. Re-authorize on Web or Desktop to resume."))
+                .font(.caption).foregroundStyle(.orange).padding(14)
+        } else if phase == "paused_error" {
+            CrewdenDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L("连续出错已暂停重试，可立即重试或在网页端/桌面端查看详情。", "Paused after repeated errors. Retry now or inspect diagnostics on Web or Desktop."))
                     .font(.caption).foregroundStyle(.red)
                 if let msg = source.observed.error_message, !msg.isEmpty {
-                    Text(msg).font(.caption2).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
+                    DisclosureGroup(L("查看诊断详情", "View diagnostics")) {
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(NanoTheme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    }
+                    .font(.caption2.weight(.medium))
                 }
+                Button(L("立即重试", "Retry now")) {
+                    Task { await retry(source) }
+                }
+                .buttonStyle(.crewdenSecondary)
+                .disabled(busy || !nodeOnline)
             }
             .padding(14)
         }
+
         CrewdenDivider()
         DisclosureGroup(L("查看最近事件", "Recent events")) {
             AgentEventSourceRecentView(client: client, agentID: agentID, sourceID: source.source_id)
@@ -260,27 +363,6 @@ struct AgentEventSourcesView: View {
         }
         .font(.subheadline.weight(.medium))
         .padding(.horizontal, 14).padding(.vertical, 10)
-
-        CrewdenDivider()
-        HStack(spacing: 8) {
-            Button(source.enabled ? L("停用", "Disable") : L("启用", "Enable")) {
-                Task { await toggle(source) }
-            }
-            .buttonStyle(.crewdenOutline)
-            if source.observed.runtime_state == "error" {
-                Button(L("立即重试", "Retry")) {
-                    Task { await retry(source) }
-                }
-                .buttonStyle(.crewdenSecondary)
-            }
-            Spacer()
-            Button(L("删除", "Delete"), role: .destructive) {
-                deleting = source
-            }
-            .buttonStyle(.crewdenDestructive)
-        }
-        .disabled(busy || !nodeOnline)
-        .padding(14)
     }
 
     private func load(clearError: Bool = true) async {

@@ -2,7 +2,7 @@ import type { PersonalDelegation } from './personal-agent.js';
 import type { InteractionSnapshot, MessageInteractive } from './interactive-types.js';
 import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
-import type { ChatEventSourceProposal } from './event-sources.js';
+import type { ChatEventSourceProposal, ChatEventSourceServiceCard } from './event-sources.js';
 import type { ChatCredentialRequest } from './credential-requests.js';
 import { isRasterImageMime, isVideoAttachment, RASTER_IMAGE_MIME_TYPES } from './attachment-media.js';
 import { formatStickerForAgent, type MessageSticker } from './default-emojis.js';
@@ -658,7 +658,7 @@ export interface ChatMessage {
     participants?: {id: string; display_name: string; actor?: ChatActor}[];
   };
   attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; pa_operation?: import("./pa-operation.js").PaOperationCard; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; pa_operation?: import("./pa-operation.js").PaOperationCard; event_source_proposals?: ChatEventSourceProposal[]; event_source_service_card?: ChatEventSourceServiceCard | null; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
   agent_wait?: import('./work-progress.js').AgentWait;
@@ -696,6 +696,7 @@ export type ChatEvent =
   | {type: 'tool_call.upserted' | 'tool_call.completed'; data: {tool_call: ChatToolCall}}
   | {type: 'permission.request' | 'permission.resolved'; data: ChatPermission & {permission_request: ChatPermission}}
   | {type: 'event_source.proposal.resolved'; data: {proposal: ChatEventSourceProposal; message_id: string; conversation_id: string}}
+  | {type: 'event_source.service_card.updated'; data: {service_card: ChatEventSourceServiceCard; message_id: string; conversation_id: string}}
   | {type: 'reply_process.upserted'; data: {item: ChatProcessItem}}
   | {type: 'run.heartbeat'; data: {source?: string}};
 

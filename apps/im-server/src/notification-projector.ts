@@ -545,12 +545,20 @@ function projectSingleHint(
   }
 
   const dedupeKey = `message:${mid || String(frame.event_id ?? '')}`;
+  const isEventSourceServiceCard =
+    data.event_source_service_card != null
+    || (typeof storedMsg?.system_notice_json === 'string' && storedMsg.system_notice_json.includes('event_source_service_card'));
   const hasSystemNotice =
     senderType === 'system' ||
     data.system_notice != null ||
     (storedMsg?.system_notice_json != null && storedMsg.system_notice_json !== 'null');
   if (hasSystemNotice || !cid || !participant) {
-    return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+    return {
+      eligible: false,
+      dedupe_key: dedupeKey,
+      ...baseFields,
+      ...(isEventSourceServiceCard ? { is_muted: true } : {}),
+    };
   }
 
   const rawAttachments = Array.isArray(data.attachments)

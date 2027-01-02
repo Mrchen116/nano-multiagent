@@ -133,6 +133,7 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
             work_record_deleted: nil,
             permission_requests: nil,
             event_source_proposals: nil,
+            event_source_service_card: nil,
             credential_requests: nil,
             token_usage: nil,
             elapsed_ms: nil,

@@ -1019,10 +1019,18 @@ CREATE TABLE IF NOT EXISTS agent_event_source_status (
   observed_revision INTEGER NOT NULL DEFAULT 0,
   runtime_incarnation TEXT NOT NULL DEFAULT '',
   status_sequence INTEGER NOT NULL DEFAULT 0,
+  observed_seq INTEGER NOT NULL DEFAULT 0,
   runtime_state TEXT NOT NULL DEFAULT 'starting',
+  health_phase TEXT,
   error_code TEXT,
   error_message TEXT,
   last_activity_at TEXT,
+  last_success_at TEXT,
+  covered_through TEXT,
+  coverage_gap_json TEXT,
+  incident_id TEXT,
+  next_probe_at TEXT,
+  agent_notified_at TEXT,
   rejected_count INTEGER NOT NULL DEFAULT 0,
   last_rejected_at TEXT,
   last_alert_key TEXT,
@@ -1070,7 +1078,7 @@ CREATE TABLE IF NOT EXISTS event_source_proposals (
   node_id TEXT NOT NULL,
   node_epoch INTEGER NOT NULL,
   request_key TEXT NOT NULL,
-  source_message_id TEXT NOT NULL,
+  source_message_id TEXT,
   conversation_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
   action TEXT NOT NULL,
@@ -1083,11 +1091,42 @@ CREATE TABLE IF NOT EXISTS event_source_proposals (
   expires_at TEXT NOT NULL,
   resolved_at TEXT,
   created_source_id TEXT,
+  origin TEXT NOT NULL DEFAULT 'owner_request',
+  fault_incident_id TEXT,
+  diagnosis_summary TEXT,
+  change_summary TEXT,
+  diff_preview TEXT,
+  artifact_digest TEXT,
   created_at TEXT NOT NULL,
   UNIQUE(agent_id, request_key)
 );
 CREATE INDEX IF NOT EXISTS event_source_proposals_message ON event_source_proposals(message_id);
 CREATE INDEX IF NOT EXISTS event_source_proposals_pending ON event_source_proposals(status, expires_at);
+CREATE INDEX IF NOT EXISTS event_source_proposals_fault_incident ON event_source_proposals(agent_id, target_source_id, fault_incident_id);
+
+CREATE TABLE IF NOT EXISTS event_source_service_cards (
+  card_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  card_key TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  health_phase TEXT NOT NULL,
+  reason_code TEXT NOT NULL,
+  last_success_at TEXT,
+  gap_from TEXT,
+  gap_to TEXT,
+  settings_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(agent_id, card_key)
+);
+CREATE INDEX IF NOT EXISTS event_source_service_cards_message ON event_source_service_cards(message_id);
 
 CREATE TABLE IF NOT EXISTS credential_slot_sequences (
   agent_id TEXT NOT NULL,
