@@ -19,7 +19,7 @@ export interface RuntimeSwitch {
   toRuntime: MainAgentRuntime;
   toRevision?: string;
   personal: { bindingId: string; epoch: number } | null;
-  bindings: { oldSessionId: string; newSessionId: string; ownerId: string; conversationId: string }[];
+  bindings: { oldSessionId: string; newSessionId: string; ownerId: string; conversationId: string; retiredResetSessionIds?: string[] }[];
 }
 export interface ConfigurationPreparation { switch?: RuntimeSwitch; transition?: ArchitectureTransition; ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 /** Safe non-secret diagnostic payload emitted when a configuration apply hits operation_conflict. */
