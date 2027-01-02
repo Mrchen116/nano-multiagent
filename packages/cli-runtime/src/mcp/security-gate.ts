@@ -340,11 +340,13 @@ export class HostToolSecurityGate {
 
     // 5. propose_event_source
     if (toolName === 'propose_event_source') {
-      if (effectiveTurn.isExternalEvent) {
+      if (effectiveTurn.isExternalEvent || route !== 'interactive') {
         return {
           allow: false,
           code: 'fail_closed',
-          reason: 'propose_event_source is blocked during external_event turns.',
+          reason: effectiveTurn.isExternalEvent
+            ? 'propose_event_source is blocked during external_event turns.'
+            : 'propose_event_source requires an interactive owner turn.',
         };
       }
       return { allow: true, requiresHumanApproval: false };

@@ -201,6 +201,8 @@ export function assemblePersonalAssistantRuntime(
       binding: agent => globalAgent.heartbeatBinding(agent),
       available: options.proactive.available,
       syncObservations: (agent, binding) => globalAgent.syncProactiveObservations(agent, binding),
+      collectProductClues: (agent, mode) => globalAgent.collectProductClues(agent, mode),
+      ackProductClues: (agent, receipts, wokenEpisodes) => globalAgent.ackProductClues(agent, receipts, wokenEpisodes),
       onError: options.proactive.onError ?? options.onError,
       ...(options.proactive.reviewQuietMs !== undefined ? { reviewQuietMs: options.proactive.reviewQuietMs } : {}),
       ...(options.proactive.nightlyQuietMs !== undefined ? { nightlyQuietMs: options.proactive.nightlyQuietMs } : {}),
@@ -242,6 +244,8 @@ export function assemblePersonalAssistantRuntime(
       const expiredEventCues = await tasks.expireDueEventCues(nowMs);
       if (runBackground) {
         await globalAgent.tickBackground();
+      } else {
+        await globalAgent.tickProductSignals();
       }
       if (tickOptions?.beforeProactive) {
         await tickOptions.beforeProactive();

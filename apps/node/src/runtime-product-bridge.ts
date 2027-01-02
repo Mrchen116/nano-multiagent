@@ -86,18 +86,34 @@ export function createHostSchedule(options: ScheduleOptions): HostSchedule {
           store.bindingFor(agent.agentId, binding.conversationId)?.sessionId !== binding.sessionId)
       )
         return { accepted: false };
-      await options.hosts.runtime.product.request('session.submit', {
+      const clues =
+        agent.mode === 'global' && agent.personal
+          ? await options.globalProduct.collectProductClues(agent, 'piggyback_schedule').catch((error) => {
+              reportError(error);
+              return undefined;
+            })
+          : undefined;
+      const content: Array<{ type: 'text'; text: string }> = [
+        {
+          type: 'text',
+          text: `[Scheduled reminder: ${payload.title} (${payload.scheduledAtLocal})]\n${payload.prompt}`,
+        },
+      ];
+      if (clues) content.push({ type: 'text', text: clues.text });
+      const submitted = await options.hosts.runtime.product.request('session.submit', {
         sessionId: binding.sessionId,
         inputId: payload.messageId,
         mode: 'followup',
-        content: [
-          {
-            type: 'text',
-            text: `[Scheduled reminder: ${payload.title} (${payload.scheduledAtLocal})]\n${payload.prompt}`,
-          },
-        ],
+        content,
         source: { kind: 'system', actorId: agent.agentId, channel: 'schedule', messageId: payload.messageId },
       });
+      if (
+        clues?.receipts.length
+        && (submitted as { accepted?: boolean; durable?: boolean })?.accepted !== false
+        && (submitted as { durable?: boolean })?.durable !== false
+      ) {
+        await options.globalProduct.ackProductClues(agent, clues.receipts, clues.wokenEpisodes).catch((error) => reportError(error));
+      }
       return { accepted: true, targetSessionId: binding.sessionId };
     },
   });

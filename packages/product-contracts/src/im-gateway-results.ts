@@ -57,6 +57,51 @@ const createStatus=z.discriminatedUnion('status',[
   z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text.optional()})}),
 ]);
 const awaitingDecision=z.object({state:z.literal('pending_approval'),operation_ref:id,status:text});
+export const productSignalImpactedTaskSchema = z.object({
+  ref: id,
+  graph_id: id,
+  node_id: id,
+  title: text,
+  status: z.enum(['doing', 'waiting']),
+  assignee_agent_id: id,
+  expires_at: text.nullish(),
+  next_check_at: text.nullish(),
+  has_schedule: flag.optional(),
+});
+export const productSignalViewSchema = z.discriminatedUnion('signal_type', [
+  z.object({
+    object_key: id,
+    signal_type: z.literal('node.offline'),
+    signal_version: integer,
+    wake_policy: z.enum(['piggyback', 'urgent']),
+    episode_id: id,
+    offline_since: text,
+    eligible_at: text,
+    computer_node_id: id,
+    computer_name: text,
+    coalesced_changes: integer,
+    latest_event_at: text,
+    impacted_tasks: z.array(productSignalImpactedTaskSchema),
+  }),
+  z.object({
+    object_key: id,
+    signal_type: z.literal('team.join_requests'),
+    signal_version: integer,
+    wake_policy: z.literal('piggyback'),
+    pending_count: integer,
+    coalesced_changes: integer,
+    latest_event_at: text,
+  }),
+]);
+export type ProductSignalImpactedTask = z.infer<typeof productSignalImpactedTaskSchema>;
+export type ProductSignalView = z.infer<typeof productSignalViewSchema>;
+export const productSignalsReadResultSchema = z.object({
+  signals: z.array(productSignalViewSchema),
+  resolved_object_keys: z.array(id),
+  revoked_object_keys: z.array(id),
+  next_eligible_at: text.nullable(),
+});
+export type ProductSignalsReadResult = z.infer<typeof productSignalsReadResultSchema>;
 const paResults = {
   'pa.operation':record,
   'pa.state':personalHttp.state.response,
@@ -64,6 +109,8 @@ const paResults = {
   'pa.runtime.status':z.object({recorded:z.literal(true)}),
   'pa.observations.read':z.object({items:z.array(observation),policy_revision:integer,approved_deliveries:z.array(z.object({decision_ref:id,proposal_ref:id,verdict_ref:id.nullable()})).optional()}),
   'pa.observations.ack':z.object({acknowledged:z.array(integer),stage:z.enum(['received','processed'])}),
+  'pa.product_signals.read':productSignalsReadResultSchema,
+  'pa.product_signals.ack':z.object({acknowledged:z.array(z.object({object_key:id,signal_version:integer}))}),
   'pa.authorization':z.object({policy:personalPolicy,owner_messages:z.array(evidence),guard_messages:z.array(evidence),
     conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),
   'pa.source.admit':z.discriminatedUnion('allowed',[

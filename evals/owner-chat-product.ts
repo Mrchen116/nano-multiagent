@@ -37,6 +37,8 @@ export function createOwnerChatProduct(
       const ok = (result: unknown = {}) => ({ type: `${type}.result`, payload: { ok: true, result } });
       if (type === 'agent.session.ensure' || type === 'node.delivery_receipt') return ok();
       if (type === 'pa.observations.read') return ok({ items: [], has_more: false });
+      if (type === 'pa.product_signals.read') return ok({ signals: [], resolved_object_keys: [], revoked_object_keys: [], next_eligible_at: null });
+      if (type === 'pa.product_signals.ack') return ok({ acknowledged: [] });
       if (type === 'pa.incidents.pending') return ok(chat.pendingIncidents());
       if (type === 'pa.sources' && args.action === 'list') return ok(chat.sources());
       if (type === 'pa.source.admit') {

@@ -620,6 +620,26 @@ CREATE TABLE IF NOT EXISTS pa_source_events (
  dedupe_key TEXT,
  UNIQUE(binding_id,source_event_id)
 );
+CREATE TABLE IF NOT EXISTS pa_product_signals (
+ binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
+ object_key TEXT NOT NULL,
+ signal_type TEXT NOT NULL,
+ status TEXT NOT NULL,
+ wake_policy TEXT NOT NULL,
+ signal_version INTEGER NOT NULL DEFAULT 1,
+ notified_version INTEGER NOT NULL DEFAULT 0,
+ acked_version INTEGER NOT NULL DEFAULT 0,
+ acked_episode_id TEXT,
+ episode_start_version INTEGER NOT NULL DEFAULT 0,
+ episode_id TEXT,
+ episode_started_at TEXT,
+ eligible_at TEXT,
+ coalesced_changes INTEGER NOT NULL DEFAULT 1,
+ latest_event_at TEXT NOT NULL,
+ payload_json TEXT NOT NULL DEFAULT '{}',
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(binding_id, object_key)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS pa_source_events_dedupe ON pa_source_events(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pa_source_events_binding_message ON pa_source_events(binding_id, message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pa_observations_scope_skipped ON pa_source_events(binding_id,message_id) WHERE state='scope_skipped';

@@ -2,6 +2,13 @@ export * from './handoff.js';
 export * from './handoff-context.js';
 export { NodeStore } from './store.js';
 export {
+  ProductSignalStore,
+  renderProductEventClues,
+  type ProductClueDeliveryMode,
+  type ProductSignalReceipt,
+  type RenderProductCluesInput,
+} from './product-signals.js';
+export {
   ThreadDelegationStore,
   THREAD_FALLBACK_TIMEOUT_MS,
   matchDelegatedStopPhrase,

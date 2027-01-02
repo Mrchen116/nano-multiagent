@@ -125,4 +125,5 @@ export interface ProactiveSyncObservationsInput {
 export interface ProactiveSyncObservationsResult {
   synced_count: number;
   unread_conversations: { conversation_id: string; title: string; count: number }[];
+  product_clues?: string;
 }

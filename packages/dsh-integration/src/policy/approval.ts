@@ -97,7 +97,7 @@ export function classifyDispatchTurn(agent: Agent): {
       && (source.channel === 'external_event' || source.channel === 'event-source-diagnostic'),
   );
   const unattended = externalEvent || inputs.some(source => isRestartContinuation(source) || source.kind === 'schedule' || source.kind === 'nano-system'
-    && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
+    && ['heartbeat', 'proactive_review', 'proactive_nightly', 'product-signal'].includes(source.channel));
   const represented = !unattended && inputs.some(source => isRepresentedSource(source));
   const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
     source.kind === 'nano-system' && ['inbox', 'task-notice'].includes(source.channel));
@@ -202,7 +202,7 @@ export class NanoApproval extends Service {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
-    if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['schedule', 'heartbeat', 'proactive_review', 'proactive_nightly', 'external_event', 'event-source-diagnostic'].includes(String(input.source.channel)))) return 'unattended';
+    if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['schedule', 'heartbeat', 'proactive_review', 'proactive_nightly', 'external_event', 'event-source-diagnostic', 'product-signal'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
     if (inputs.some(input =>
       isHumanSource(input.source)
@@ -342,9 +342,13 @@ export class NanoApproval extends Service {
       // Source preferences use the original owner message and revision checked by the product host.
       if (config.personal && exec.name === 'personal_sources') return allow('owner_source_control');
       if (config.mode === 'global' && exec.name === 'propose_event_source') {
-        if (this.isExternalEventTurn(agent)) {
-          await this.record(exec, 'external_event', 'deny', 'event_source_mutation_forbidden_in_external_event_turn', policy);
-          return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
+        const isExt = this.isExternalEventTurn(agent);
+        if (isExt || this.route(agent, config) === 'unattended') {
+          const reason = isExt
+            ? 'event_source_mutation_forbidden_in_external_event_turn'
+            : 'event_source_mutation_forbidden_in_unattended_turn';
+          await this.record(exec, isExt ? 'external_event' : 'management_unattended_fail_closed', 'deny', reason, policy);
+          return { kind: 'deny', reason };
         }
         return allow('owner_event_source_proposal');
       }

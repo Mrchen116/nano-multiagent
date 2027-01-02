@@ -310,6 +310,12 @@ External events (from Gmail, webhooks, or custom local listeners) are arrival-ti
           if (hasDiagnosticWake) {
             throw new Error('event_source_mutation_forbidden_in_event_source_diagnostic_turn');
           }
+          const hasProductSignalWake = evts.some(event =>
+            event.seq > start && event.type === 'user/message' &&
+            event.data.source?.kind === 'nano-system' && String(event.data.source.channel) === 'product-signal');
+          if (hasProductSignalWake) {
+            throw new Error('event_source_mutation_forbidden_in_product_signal_turn');
+          }
         }
       }
       if (tool.name === 'read_worker') {

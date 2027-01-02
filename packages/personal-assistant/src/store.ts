@@ -11,6 +11,7 @@ import type { DeliveryState, RelayInput, RuntimeEvent, SessionBinding } from '@n
 import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
 import { ThreadDelegationStore } from './thread-delegations.js';
+import { ProductSignalStore } from './product-signals.js';
 
 export type WorkCancelClaim = {
   kind: 'active_turn';
@@ -77,6 +78,7 @@ export class NodeStore {
   readonly toolReferences: ToolReferences;
   readonly lifecycle: AgentLifecycleAuthority;
   readonly threadDelegations: ThreadDelegationStore;
+  readonly productSignals: ProductSignalStore;
   constructor(path: string, readonly ownerId: string) {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA busy_timeout=5000;');
@@ -172,6 +174,7 @@ export class NodeStore {
     this.toolReferences = new ToolReferences(this.db);
     this.lifecycle = new AgentLifecycleAuthority(this.db);
     this.threadDelegations = new ThreadDelegationStore(this.db);
+    this.productSignals = new ProductSignalStore(this.db);
     this.installRecoveryHeads();
     if(!(this.db.prepare('PRAGMA table_info(group_background)').all() as {name:string}[]).some(c=>c.name==='cancelled'))this.db.exec('ALTER TABLE group_background ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0');
     if (!(this.db.prepare('PRAGMA table_info(group_background)').all() as {name:string}[]).some(c => c.name === 'due_at'))
@@ -341,6 +344,7 @@ export class NodeStore {
         `DELETE FROM ${table} WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?)`).run(agentId);
       this.db.prepare('DELETE FROM tool_references WHERE agent_id=?').run(agentId);
       this.threadDelegations.purgeAgent(agentId);
+      this.productSignals.purgeAgent(agentId);
       // Older /new and /stop receipts contain plain text. Ownership is in the key.
       this.db.prepare("DELETE FROM command_results WHERE (id GLOB ? AND instr(substr(id,?),':')=0) OR id GLOB ?")
         .run(`${agentId}:*`,agentId.length+2,`${agentId}:external:${agentId}:*`);

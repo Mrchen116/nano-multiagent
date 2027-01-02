@@ -13,6 +13,7 @@ export function publishApplications(ctx: ImContext) {
   const admins = ctx.identity.all("SELECT id FROM users WHERE membership_status='active' AND is_company_admin=1");
   ctx.gateway.broadcast(admins.map(user => user.id), {op:'event', event_type:'team.join_requests_changed',
     data:{pending_count:ctx.identity.pendingRequestCount()}});
+  ctx.personal?.productSignals.syncTeamJoinRequests();
 }
 
 const memberFields = `SELECT u.id,u.username,u.display_name,u.membership_status,u.is_company_admin,u.avatar_version,
@@ -42,6 +43,7 @@ export async function changeMember(ctx: ImContext, actorId: string, userId: stri
   const user = ctx.identity.transition(actorId, userId, action);
   publishContacts();
   if (action === 'suspend') {
+    ctx.personal?.productSignals.revokeAdminForUser(userId);
     ctx.usage?.revoke(user.owner_id);
     try {
       await ctx.gateway.closeUser(userId);

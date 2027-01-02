@@ -286,6 +286,7 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
     ).run(sender, personalBinding.conversation_id);
     db.prepare('DELETE FROM pa_runtime_status WHERE binding_id=?').run(personalBinding.binding_id);
     db.prepare('DELETE FROM pa_source_events WHERE binding_id=?').run(personalBinding.binding_id);
+    db.prepare('DELETE FROM pa_product_signals WHERE binding_id=?').run(personalBinding.binding_id);
     db.prepare('DELETE FROM pa_source_reads WHERE binding_id=?').run(personalBinding.binding_id);
     db.prepare('DELETE FROM pa_contact_blocks WHERE binding_id=?').run(personalBinding.binding_id);
     db.prepare('DELETE FROM pa_contact_violations WHERE binding_id=?').run(personalBinding.binding_id);
