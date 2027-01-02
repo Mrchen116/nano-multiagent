@@ -32,7 +32,7 @@ const WINDOWS_DEVICE_NAMESPACE_RE = /^[\\/]{2}\.[\\/]/;
 const WINDOWS_NT_PREFIX_RE = /^[\\/]{2}\?[\\/]/;
 const WINDOWS_VERBATIM_DRIVE_RE = /^\\\\\?\\[A-Za-z]:\\.+/;
 const WINDOWS_VERBATIM_UNC_RE = /^\\\\\?\\UNC\\[^\\/]+\\([^\\/]+)\\.+/i;
-const WINDOWS_UNC_SHARE_RE = /^[\\/]{2}[^\\/]+[\\/]([^\\/]+)(?:[\\/]|$)/;
+const WINDOWS_UNC_SHARE_RE = /^[\\/]{2}[^\\/]+[\\/]+([^\\/]+)(?:[\\/]|$)/;
 const WINDOWS_BLOCKED_SHARES_RE = /^(?:pipe|mailslot)$/i;
 const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
