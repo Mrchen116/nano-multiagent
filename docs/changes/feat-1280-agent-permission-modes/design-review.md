@@ -56,3 +56,19 @@
 - `R2-C1`: **accepted** — 在 `design.md` 决策 4 明确区分 PA（`personal: true, participantInboxOnly: true` + `sender.is_owner === true && !pa_agent_id`）与非 PA Global（`personal: false` + `sender.type === 'user' && !pa_agent_id` 且 `sender.id` 匹配 `boundOwnerOf` / `binding.ownerId` / `binding.ownerRef`）。
 - `R2-W1`: **accepted** — 在 `design.md` 决策 3 与时序图新增 `agent-config.ts` 的轻量 `applyApprovalOnly(next)` 路径：豁免 `whenIdle` 时仅原地更新 `config.approval` 与 `config.revision`，绝不销毁 `scope.skills` 或重跑 `mountDelegation`/`setFeatures`，空闲立即刷新 `permissionPresets`，运行中留待下一轮 `turn/start` 刷新。
 - `R2-R1`: **accepted** — 修正 `design.md` 现状分析与决策 5 中的路径为 `message-bubble.tsx` 与 `system-notice.ts`。
+
+## Round 3
+
+- **Reviewed HEAD**: `8b9ebe72ca17bdf4c1f5d135b465045f958e23d2`
+- **Reviewer**: Independent `Gate 2 Design Reviewer feat-1280` (`closure`)
+
+### Verdict
+
+**`Approved`** (`0 CRITICAL` / `0 WARNING` / `0 INFO`)
+
+### Closure Summary
+
+- `R2-C1`: **closed** — 决策 4 正确区分 PA（`personal: true, participantInboxOnly: true` + `sender.is_owner === true && !pa_agent_id`）与非 PA Global（`personal: false` + `sender.type === 'user' && !pa_agent_id` 匹配绑定主人），纯非主人与旁观轮次保持 `return_to_agent`。
+- `R2-W1`: **closed** — 决策 3 与时序图补齐 `agent-config.ts` 轻量 `applyApprovalOnly(next)` 路径，豁免 `whenIdle` 时仅更新 `config.approval` 与 `config.revision`，绝不销毁 `scope.skills` 或重跑 `mountDelegation`/`setFeatures`，空闲立刷 `permissionPresets`，运行中留待下轮 `turn/start` 刷新。
+- `R2-R1`: **closed** — 前端路径已修正为 `message-bubble.tsx` 与 `system-notice.ts`。
+- 全部 Round 1 / Round 2 项均已关闭，机械校验（`change_unit_ids.py check`、`parse_platform_parity_matrix`、`docs_check.py`）通过，具备进入 `M1a` → `M1b` / `M2` 实施条件。
