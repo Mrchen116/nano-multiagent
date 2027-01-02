@@ -508,6 +508,13 @@ final class AgentCapabilityQueueStore: ObservableObject {
                         latestRt.busyRevealTask = nil
                         latestRt.draining = false
                         runtimes[agentID] = latestRt
+                        let filtered = items(for: agentID).filter {
+                            !($0.id == item.id && $0.phase == .applying)
+                        }
+                        setItems(filtered, for: agentID)
+                        if let currentBase = latestRt.serverBase {
+                            latestRt.onStateChanged?(currentBase)
+                        }
                     }
                     return
                 }

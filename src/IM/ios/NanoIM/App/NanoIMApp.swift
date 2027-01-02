@@ -311,6 +311,8 @@ final class AppModel {
         chat = nil
         chatPartition = nil
         AgentCapabilityQueueStore.shared.resetAll()
+        ActiveAgentConfigScreen.activeAgentID = nil
+        ActiveAgentConfigScreen.activeViewToken = nil
         ActiveAgentConfigScreen.cachedDisplayNames.removeAll()
         ActiveAgentConfigScreen.cachedDesktopContext.removeAll()
     }

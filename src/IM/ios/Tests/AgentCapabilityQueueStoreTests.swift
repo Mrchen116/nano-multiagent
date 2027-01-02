@@ -530,7 +530,7 @@ struct AgentCapabilityQueueStoreTests {
             store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
             try await Task.sleep(for: .milliseconds(50))
 
-            #expect(store.items(for: "zen-ios").allSatisfy { $0.phase != .verifying })
+            #expect(store.items(for: "zen-ios").isEmpty)
             #expect(verifyCalls == 0)
             #expect(fetchCalls == 0)
         }
