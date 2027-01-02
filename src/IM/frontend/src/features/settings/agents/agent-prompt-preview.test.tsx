@@ -180,6 +180,7 @@ describe("cadence input shows actual backend value", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "Preview Agent" });
 
+    await userEvent.click(screen.getByRole("button", { name: "Overview" }));
     await userEvent.click(screen.getByRole("button", { name: "Automation" }));
     const everyInput = document.querySelector<HTMLInputElement>("#heartbeat-every");
     const unitSelect = document.querySelector<HTMLSelectElement>("#heartbeat-every-unit");
@@ -205,6 +206,7 @@ describe("cadence input shows actual backend value", () => {
     renderDetailPage();
     await screen.findByRole("heading", { name: "Preview Agent" });
 
+    await userEvent.click(screen.getByRole("button", { name: "Overview" }));
     await userEvent.click(screen.getByRole("button", { name: "Automation" }));
     const everyInput = document.querySelector<HTMLInputElement>("#heartbeat-every");
     const unitSelect = document.querySelector<HTMLSelectElement>("#heartbeat-every-unit");

@@ -50,6 +50,8 @@ export interface AgentRowProps {
   nodesPending?: boolean;
   statusBadge?: ReactNode;
   team?: boolean;
+  /** Whether to show the owning device label for disambiguation (multi-device or duplicate names). Defaults to true. */
+  showDevice?: boolean;
   isActive: boolean;
   isMobile: boolean;
   onSelect: (agentId: string) => void;
@@ -61,9 +63,9 @@ export interface AgentRowProps {
  * identical; the right edge carries the owning-device label instead of a
  * standalone status dot — presence lives on the avatar badge only.
  */
-export function AgentRow({ agent, nodes, nodesPending = false, team = false, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
+export function AgentRow({ agent, nodes, nodesPending = false, team = false, showDevice = true, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
   const status = statusOf(agent, nodes);
-  const deviceLabel = team || nodesPending ? null : nodeLabelOf(agent, nodes);
+  const deviceLabel = team || nodesPending || !showDevice ? null : nodeLabelOf(agent, nodes);
 
   return (
     <button

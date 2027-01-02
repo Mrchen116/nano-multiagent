@@ -91,7 +91,7 @@ describe("App shell", () => {
     noteDraftSaved("open-chat", through);
     render(<AppProviders><MemoryRouter initialEntries={["/chat/open-chat"]}><App /></MemoryRouter></AppProviders>);
 
-    fireEvent.click(screen.getByRole("link", { name: /agents|智能体/i }));
+    fireEvent.click(screen.getByRole("link", { name: /agents|助手/i }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/open-chat/interaction-background/discard"),
       expect.objectContaining({ method: "POST", body: JSON.stringify({ through }) })));
     expect(record.current).toBe(false);

@@ -1,7 +1,7 @@
 import { ExecutionModeField } from "./execution-mode-field";
 import { MessageCircle } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
+import { AgentIdentity, AgentNavigation, AgentSettingsButton, AgentSettingsSidebarNav, FocusedAgentSettingsHeader, OverviewSignature, normalizeReturnView, overviewPath, returnViewLabel, type AgentDetailSection } from "./agent-detail-navigation";
 import { isBlockingAgentDeletionOperation } from "@nano/product-contracts/agent-deletion";
 import { formatAgentConfigError, type AgentConfigErrorRecoveryAction } from "./agent-config-errors";
 import { AgentDeletionCard, AgentDeletionDialog, AgentDeletionStatus, deletionUnavailableReason, useAgentDeletion } from "./agent-deletion";
@@ -1220,7 +1220,21 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     : requested === "abilities" || requested === "automation" || requested === "overview" || requested === "sessions" || requested === "skills" || requested === "channels" ? requested
     : "config";
   const editing = activeSection === "config" || activeSection === "abilities" || activeSection === "automation";
-  const setActiveSection = (section: AgentDetailSection) => setSearchParams({ view: section }, { replace: true });
+  const inSettings = activeSection === "config" || activeSection === "channels";
+  const returnView = normalizeReturnView(
+    (location.state as { returnView?: unknown } | null)?.returnView,
+    draft?.work_mode === "global",
+  );
+  const setActiveSection = (section: AgentDetailSection, preserveReturn = false) =>
+    setSearchParams(
+      { view: section },
+      preserveReturn ? { replace: true, state: { returnView } } : { replace: true },
+    );
+  const enterSettings = (group?: string) => {
+    if (group) jumpTarget.current = group;
+    const nextReturn = normalizeReturnView(activeSection, draft?.work_mode === "global");
+    setSearchParams({ view: "config" }, { state: { returnView: nextReturn } });
+  };
   const bodyRef=useRef<HTMLDivElement>(null);
   const jumpTarget=useRef<string | undefined>(undefined);
   useEffect(()=>{
@@ -1230,7 +1244,10 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     // Navigation has already resolved any edits. Never carry normalized form values to another page,
     // but preserve optimistic capability toggle state while an async capability change is settling.
     if (baseConfig.current && !localCapBusy) setDraft(baseConfig.current);
-    if(!jumpTarget.current)return;
+    if (!jumpTarget.current) {
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      return;
+    }
     const wanted = jumpTarget.current;
     jumpTarget.current=undefined;
     if (wanted === "delete") {
@@ -2198,56 +2215,89 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     lifecycle_stopping: detailLifecycleFlags.lifecycle_stopping,
     runtime_unavailable: detailQuery.data?.config.runtime_unavailable,
   });
+  const lifecycleAction = (
+    <AgentLifecycleAction
+      lifecycle={lifecycle}
+      supportsRestart={personal || savedConfig.work_mode === "global"}
+      canManage={canManageOwner && !deleting}
+      online={displayedNodeStatus === "online"}
+      name={savedName}
+      deletion={canManageOwner ? {
+        canDelete: true,
+        deleting,
+        disabledReason: deletionUnavailableReason(
+          deletion.query.data,
+          displayedNodeStatus === "online",
+          zh,
+          deletion.query.isError,
+        ),
+        onDelete: () => setDeleteDialogOpen(true),
+      } : undefined}
+    />
+  );
   const detailPanel = (
     <form
       data-testid="agent-detail"
       className="im-agent-panel im-agent-settings agent-home"
       onSubmit={handleSubmit}
     >
-      <header className="im-agent-panel-header">
-        <AgentIdentity
-          avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={avatarDotForStatus(detailDisplayStatus)} />}
-          name={savedName}
-          badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
-          agentStatus={detailDisplayStatus}
-          device={displayedNodeName} status={displayedNodeStatus} showStatus onBack={()=>navigate("/settings/agents")}>
-          <AgentSettingsButton active={activeSection==="config" || activeSection==="channels"} onClick={()=>setActiveSection("config")} />
+      <header className={`im-agent-panel-header${inSettings ? " is-focused-settings" : ""}`}>
+        {inSettings ? (
+          <FocusedAgentSettingsHeader
+            avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={isMobile ? 32 : 40} status={avatarDotForStatus(detailDisplayStatus)} />}
+            name={savedName}
+            badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
+            agentStatus={detailDisplayStatus}
+            device={displayedNodeName}
+            status={displayedNodeStatus}
+            returnLabel={returnViewLabel(returnView, zh)}
+            onReturn={() => setActiveSection(returnView)}
+            onBackToList={() => navigate("/settings/agents")}
+            messageAction={
               <button
                 type="button"
-                className="im-settings-action agent-chat"
+                className="agent-focused-chat"
+                aria-label={openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
+                title={openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
                 disabled={checkingChannelOwner || saving || openDirectChatMutation.isPending}
                 onClick={openChat}
               >
-                <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
+                <MessageCircle size={16} aria-hidden="true" />
+                <span className="agent-focused-chat-label">
+                  {openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
+                </span>
               </button>
+            }
+            lifecycleAction={lifecycleAction}
+          />
+        ) : (
+          <AgentIdentity
+            avatar={<Avatar id={agentAvatarId(draft.agent_id)} size={46} status={avatarDotForStatus(detailDisplayStatus)} />}
+            name={savedName}
+            badge={<AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} compact />}
+            agentStatus={detailDisplayStatus}
+            device={displayedNodeName} status={displayedNodeStatus} showStatus onBack={()=>navigate("/settings/agents")}>
+            <AgentSettingsButton active={false} onClick={() => enterSettings()} />
+                <button
+                  type="button"
+                  className="im-settings-action agent-chat"
+                  disabled={checkingChannelOwner || saving || openDirectChatMutation.isPending}
+                  onClick={openChat}
+                >
+                  <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
+                </button>
 
-        </AgentIdentity>
+          </AgentIdentity>
+        )}
         {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
         {showLifecycleNotice && !deleting && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
         {hasDeletionOperation && canManageOwner && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
-        <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
-          active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}}
-          trailing={
-            <AgentLifecycleAction
-              lifecycle={lifecycle}
-              supportsRestart={personal || savedConfig.work_mode === "global"}
-              canManage={canManageOwner && !deleting}
-              online={displayedNodeStatus === "online"}
-              name={savedName}
-              deletion={canManageOwner ? {
-                canDelete: true,
-                deleting,
-                disabledReason: deletionUnavailableReason(
-                  deletion.query.data,
-                  displayedNodeStatus === "online",
-                  zh,
-                  deletion.query.isError,
-                ),
-                onDelete: () => setDeleteDialogOpen(true),
-              } : undefined}
-            />
-          } />
+        {!inSettings && (
+          <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
+            active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}}
+            trailing={lifecycleAction} />
+        )}
       </header>
 
       {!settings.streamReady ? <>
@@ -2266,7 +2316,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
           {t("agents.settings.retry")}
         </button>
       </div>}
-      <div ref={bodyRef} key={activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : editing ? "im-settings-config" : ""}`}>
+      <div ref={bodyRef} key={inSettings ? "settings" : activeSection} className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : (editing || inSettings) ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
           <AgentWorkPanel agentId={agentId} agentName={draft.display_name} agentStatus={detailDisplayStatus} canManage />
         ) : activeSection === "skills" ? (
@@ -2285,24 +2335,40 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
             personal={personal}
             guardrail={detailQuery.data?.capabilities?.guardrail ?? detailQuery.data?.display.data?.guardrail ?? null}
             nodeId={displayedNodeId}
-            onConfigure={group => {jumpTarget.current=group; setActiveSection("config");}}
+            onConfigure={group => enterSettings(group)}
           >
             {detailQuery.data!.config.features?.cron_scheduling && (
               <CronCard agentId={agentId} operationReadOnly={settings.connectionReadOnly} />
             )}
           </AgentOverviewPanel>
-        ) : activeSection === "channels" ? (
-          <AgentChannelsPanel checkingOwner={checkingChannelOwner} nodeId={displayedNodeId} agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "events" && draft.work_mode === "global" ? (
           <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
           <AgentSessionsPanel agentId={agentId} onOpen={path=>navigate(path)} />
         ) : (
-          <div className={activeSection==="config" ? "agent-settings-layout" : "agent-collection"}>
-            {activeSection==="config" && <SettingsIndex personal={personal}/>}
+          <div className={inSettings ? "agent-settings-layout" : "agent-collection"}>
+            {inSettings && (
+              <AgentSettingsSidebarNav
+                personal={personal}
+                activeSection={activeSection}
+                onSelectConfigGroup={group => {
+                  jumpTarget.current = group;
+                  setActiveSection("config", true);
+                }}
+                onSelectChannels={() => setActiveSection("channels", true)}
+              />
+            )}
             <div className="agent-settings-fields">
-            {capabilityEditor.toast}
-            {activeSection==="config" ? <>
+            {activeSection !== "channels" && capabilityEditor.toast}
+            {activeSection === "channels" ? (
+              <AgentChannelsPanel
+                checkingOwner={checkingChannelOwner}
+                nodeId={displayedNodeId}
+                agentId={agentId}
+                nodeStatus={displayedNodeStatusRaw}
+                readOnly={settings.connectionReadOnly}
+              />
+            ) : activeSection==="config" ? <>
         <section className="im-agent-card" tabIndex={-1} data-group="identity">
           <div>
             <h3 className="im-agent-card-title">{zh?"基本资料":t("agents.form.identity.title")}</h3>

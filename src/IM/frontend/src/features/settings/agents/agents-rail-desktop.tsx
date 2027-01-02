@@ -66,7 +66,7 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
       >
         <header>
           <span className="agent-rail-title">
-            {zh ? "智能体" : t("agents.title")}
+            {t("agents.title")}
           </span>
           {isCreatePage ? (
             <span

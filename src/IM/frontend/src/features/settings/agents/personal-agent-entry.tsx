@@ -69,8 +69,8 @@ export function configuredPersonalAgent(state?: PersonalAgentState) {
 }
 
 /** One owner entry shared by the list and detail/create navigation rails. */
-export function PersonalAgentEntry({state, failed, search, agent, isMobile, isActive = false, onRetry, onSelect}: {
-  state?: PersonalAgentState; failed: boolean; search: string; agent?: AgentRowProps['agent']; isMobile: boolean; isActive?: boolean; onRetry: () => void; onSelect: (id: string) => void;
+export function PersonalAgentEntry({state, failed, search, agent, isMobile, isActive = false, showDevice = true, onRetry, onSelect}: {
+  state?: PersonalAgentState; failed: boolean; search: string; agent?: AgentRowProps['agent']; isMobile: boolean; isActive?: boolean; showDevice?: boolean; onRetry: () => void; onSelect: (id: string) => void;
 }) {
   const {t, i18n} = useTranslation();
   const zh = i18n.language.startsWith('zh');
@@ -123,6 +123,7 @@ export function PersonalAgentEntry({state, failed, search, agent, isMobile, isAc
         nodes={[]}
         isActive={isActive}
         isMobile={isMobile}
+        showDevice={showDevice}
         onSelect={onSelect}
       />
     </section>}
@@ -136,9 +137,9 @@ export function matchesAgent(agent: DirectoryAgent, query: string) {
 }
 
 /** Group only visible contacts. A personal binding already rendered above is excluded. */
-export function AgentGroups({agents, activeId, isMobile, onSelect}: {
+export function AgentGroups({agents, activeId, isMobile, showDevice = true, onSelect}: {
   agents: DirectoryAgent[]; activeId?: string;
-  isMobile: boolean; onSelect: (id: string) => void;
+  isMobile: boolean; showDevice?: boolean; onSelect: (id: string) => void;
 }) {
   const {t} = useTranslation();
   const user = useAuthStore(s => s.user);
@@ -158,7 +159,7 @@ export function AgentGroups({agents, activeId, isMobile, onSelect}: {
       <h2>{label}</h2>
       <div className="agent-group-rows">
         {rows.map(agent => <AgentRow key={agent.agent_id} team={team} agent={agent} nodes={[]}
-          isActive={agent.agent_id === activeId} isMobile={isMobile} onSelect={onSelect} />)}
+          isActive={agent.agent_id === activeId} isMobile={isMobile} showDevice={showDevice} onSelect={onSelect} />)}
       </div>
     </section>
   ) : null);

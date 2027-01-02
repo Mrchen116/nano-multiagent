@@ -125,7 +125,7 @@ export function AgentProfilePage() {
   }
   if (historical.error instanceof AgentExecutionDeletedError || (!activeAgent && !workRequested && deletionState === "deleted")) {
     return <section className="im-agent-panel im-agent-settings im-create-state">
-      <p role="status">{workRequested ? l("执行记录已删除", "Execution record deleted") : l("Agent 已删除", "Agent deleted")}</p>
+      <p role="status">{workRequested ? l("执行记录已删除", "Execution record deleted") : l("助手已删除", "Agent deleted")}</p>
       <Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link>
     </section>;
   }
@@ -155,7 +155,7 @@ export function AgentProfilePage() {
           badge={<AgentLifecycleStatus lifecycle={lifecycle} online={activeAgent.status === "online"} compact />}
           agentStatus={profileDisplayStatus}
           device={activeAgent.node_name} status={activeAgent.status} onBack={()=>navigate("/settings/agents")}>
-          {activeIsOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"})} />}
+          {activeIsOwner && <AgentSettingsButton active={false} onClick={()=>setParams({view:"config"}, {state: {returnView: work ? "work" : "overview"}})} />}
             <button
               type="button"
               className="im-settings-action agent-chat"

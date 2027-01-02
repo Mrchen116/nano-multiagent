@@ -114,13 +114,13 @@ type Lifecycle = ReturnType<typeof useAgentLifecycle>;
 export function AgentLifecycleChatNotice({agentId, name, deleted = false}: {agentId:string; name:string; deleted?:boolean}) {
   const lifecycle = useAgentLifecycle(deleted ? "" : agentId);
   const l = useLabels();
-  if (deleted) return <div className="chat-observer-notice" role="status"><strong>{name} · {l('Agent 已删除', 'Agent deleted')}</strong><span>{l('历史消息保留为只读，不再处理新消息。', 'History is kept read-only and no new messages are processed.')}</span></div>;
+  if (deleted) return <div className="chat-observer-notice" role="status"><strong>{name} · {l('助手已删除', 'Agent deleted')}</strong><span>{l('历史消息保留为只读，不再处理新消息。', 'History is kept read-only and no new messages are processed.')}</span></div>;
   const state = lifecycle.query.data;
   if (state?.desired !== 'disabled') return null;
   if (confirmedDisabled(state)) {
-    return <div className="chat-observer-notice" role="status"><strong>{name} · {l('已停用','Disabled')}</strong><span>{l('新消息会保留，但该 Agent 不会处理。','New messages are kept, but this Agent will not process them.')}</span></div>;
+    return <div className="chat-observer-notice" role="status"><strong>{name} · {l('已停用','Disabled')}</strong><span>{l('新消息会保留，但该助手不会处理。','New messages are kept, but this Agent will not process them.')}</span></div>;
   }
-  return <div className="chat-observer-notice" role="status"><strong>{name} · {l('正在停用','Disabling')}</strong><span>{l('新消息会保留，但该 Agent 暂不处理。','New messages are kept, and this Agent is not processing them while stopping.')}</span></div>;
+  return <div className="chat-observer-notice" role="status"><strong>{name} · {l('正在停用','Disabling')}</strong><span>{l('新消息会保留，但该助手暂不处理。','New messages are kept, and this Agent is not processing them while stopping.')}</span></div>;
 }
 function useLabels() {
   const { i18n } = useTranslation();
@@ -197,7 +197,7 @@ export function AgentLifecycleAction({
   const disabling = l('正在停用…','Disabling…');
   const accessibleBase = manage ? l('管理', 'Manage') : lifecycle.mutation.isPending
     ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
-    : action === 'disable' ? l('停用 Agent','Disable Agent') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用 Agent','Enable Agent')
+    : action === 'disable' ? l('停用助手','Disable Agent') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用助手','Enable Agent')
       : state ? disabling : l('读取状态…','Loading state…');
   const visibleLabel = manage ? accessibleBase : lifecycle.mutation.isPending
     ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
@@ -292,7 +292,7 @@ export function AgentLifecycleAction({
           </>}
         </> : <>
           <h3 id={titleId} className="im-agent-lifecycle-popover-title">
-            {panel === 'restart' ? l('重启助手？', 'Restart assistant?') : name ? l(`停用 ${name}？`, `Disable ${name}?`) : l('停用该 Agent？', 'Disable this Agent?')}
+            {panel === 'restart' ? l('重启助手？', 'Restart assistant?') : name ? l(`停用 ${name}？`, `Disable ${name}?`) : l('停用该助手？', 'Disable this Agent?')}
           </h3>
           <p id={descId} className="im-agent-lifecycle-popover-body">
             {panel === 'restart' ? l(
@@ -352,7 +352,7 @@ export function AgentLifecycleStatus({lifecycle, online, compact = false}: {life
     {detail && <span>{detail}</span>}
     {lifecycle.restartMessage && <span>{lifecycle.restartMessage}</span>}
     {error && <span role="alert">{lifecycle.query.isError
-      ? l('无法读取 Agent 状态，请刷新后重试。','Could not read the Agent status. Refresh and try again.')
+      ? l('无法读取助手状态，请刷新后重试。','Could not read the Agent status. Refresh and try again.')
       : l('操作未完成，请重试。','The action did not finish. Try again.')}</span>}
     {lifecycle.query.isError && <button type="button" className="im-settings-action" onClick={() => void lifecycle.query.refetch()}>{l('刷新状态','Refresh state')}</button>}
   </div>;

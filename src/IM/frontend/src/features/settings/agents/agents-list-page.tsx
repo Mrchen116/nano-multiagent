@@ -48,27 +48,31 @@ export function AgentsListPage() {
       : null;
 
 
+  const toolbarActions = (
+    <>
+      {canImportFromSolo && (
+        <button
+          type="button"
+          className="im-settings-action"
+          data-testid="agents-open-solo-bridge-btn"
+          onClick={() => setSoloBridgeOpen(true)}
+        >
+          {zh ? "从其他团队导入助手" : "Import from another crew"}
+        </button>
+      )}
+      <Link className="im-settings-action im-settings-action-primary" to={newAgentPath}>{t("agents.newButton")}</Link>
+    </>
+  );
+
   return (
     <section className="im-agent-panel im-agent-settings im-agent-directory" data-testid="agents-list">
-      <header className="im-settings-list-header">
-        <h1>{t("agents.title")}</h1>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {canImportFromSolo && (
-            <button
-              type="button"
-              className="im-settings-action"
-              data-testid="agents-open-solo-bridge-btn"
-              onClick={() => setSoloBridgeOpen(true)}
-            >
-              {zh ? "从其他团队导入助手" : "Import from another crew"}
-            </button>
-          )}
-          <Link className="im-settings-action" to={newAgentPath}>{t("agents.newButton")}</Link>
-        </div>
-      </header>
-      <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="agents" onClose={() => setSoloBridgeOpen(false)} />
-      <AgentDirectory agents={agents} ready={agentsQuery.isSuccess} activeId={activeAgentId}
-        isMobile={isMobile} onSelect={id => navigate(overviewPath(id))} />
+      <div className="im-agent-directory-inner">
+        <header className="im-settings-list-header">
+          <h1>{t("agents.title")}</h1>
+        </header>
+        <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="agents" onClose={() => setSoloBridgeOpen(false)} />
+        <AgentDirectory agents={agents} ready={agentsQuery.isSuccess} activeId={activeAgentId}
+          isMobile={isMobile} toolbarActions={toolbarActions} onSelect={id => navigate(overviewPath(id))} />
         {agentsQuery.isLoading ? <p className="im-settings-empty">{t("common.loading")}</p>
           : agentsQuery.isError && agentsQuery.data === undefined ? <div className="im-settings-empty" role="alert">
             <p>{t("agents.loadError")}</p>
@@ -86,6 +90,7 @@ export function AgentsListPage() {
             </div>
             : null}
           </>}
+      </div>
     </section>
   );
 }

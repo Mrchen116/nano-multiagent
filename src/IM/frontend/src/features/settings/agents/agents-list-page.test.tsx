@@ -70,13 +70,35 @@ describe("agents list page", () => {
     expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/agent-core-1?view=overview");
   });
 
-  it("labels each agent row with the owning device name from the nodes table", async () => {
+  it("hides repeated device names on a single device and shows them when multiple devices exist", async () => {
     mockAgentsAndNodes();
 
-    renderRouter({ routes: appRoutes, initialEntries: ["/settings/agents"] });
+    const first = renderRouter({ routes: appRoutes, initialEntries: ["/settings/agents"] });
 
-    const row = await screen.findByRole("button", { name: /Core Planner/i });
-    expect(row).toHaveTextContent("MacBook");
+    const singleRow = await screen.findByRole("button", { name: /Core Planner/i });
+    expect(singleRow).not.toHaveTextContent("MacBook");
+    first.unmount();
+
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/im/v1/contacts?")) {
+        return jsonResponse({
+          items: [
+            { user_id: "a1", kind: "agent", agent_id: "agent-1", owner_id: "user-1", display_name: "Core Planner", owner_display_name: "Owner", node_name: "MacBook", status: "online", work_mode: "global" },
+            { user_id: "a2", kind: "agent", agent_id: "agent-2", owner_id: "user-1", display_name: "Night Runner", owner_display_name: "Owner", node_name: "Mac Mini", status: "online", work_mode: "global" },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
+      return new Response(null, { status: 404 });
+    });
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/settings/agents"] });
+    const multiRow1 = await screen.findByRole("button", { name: /Core Planner/i });
+    const multiRow2 = await screen.findByRole("button", { name: /Night Runner/i });
+    expect(multiRow1).toHaveTextContent("MacBook");
+    expect(multiRow2).toHaveTextContent("Mac Mini");
   });
 
   it("identifies an agent search with no matches and restores rows when cleared", async () => {
