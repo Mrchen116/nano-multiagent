@@ -44,23 +44,23 @@ Platform-Parity-Exempt: 仅修改 `apps/node` 的持久化配置启动/读取容
 
 ## 修复
 
-- [`apps/node/src/configuration.ts`](../../../../apps/node/src/configuration.ts)：
+- [`apps/node/src/configuration.ts`](../../../../../apps/node/src/configuration.ts)：
   - 新增 `RuntimeProjectionOptions`（`allowUnsupportedReasoningEffort` / `omitUnsupportedReasoningEffort`）与 `NodeConfiguration.unsupportedPersistedReasoningEffort(agent)`；
   - 默认 `runtime(agent)`（无选项）以及 `resolve()`、`persist()`、`creationRoleHome()`、`assertModelUpdate()` 保持原有严格校验不变；
   - 仅在已持久化助手显式保存的 `agent.reasoning_effort` 不再被当前模型接受（超出 `selectable.levels` 或模型已变为 `fixed`）时：
     - `allowUnsupportedReasoningEffort: true` 允许投影返回（**保留原保存档位，不静默替换**，也不放宽 provider 级非法 `reasoning.default`）；
     - `omitUnsupportedReasoningEffort: true` 仅在设置页临时只读探测候选上省略该失效字段，保证用户可正常打开设置页查看当前可用档位并修正；
   - 在 `persistNodeSettings`、`setWorkflowGuideline` 与 `setAgentKnowledge` 中使用 `{ allowUnsupportedReasoningEffort: true }`，避免单个失效助手阻断无关节点设置或文件级元数据写入。
-- [`apps/node/src/agent-configuration-service.ts`](../../../../apps/node/src/agent-configuration-service.ts)：
+- [`apps/node/src/agent-configuration-service.ts`](../../../../../apps/node/src/agent-configuration-service.ts)：
   - `prepareConfiguredAgents` 逐助手检查 `unsupportedPersistedReasoningEffort`，对失效持久化档位输出明确 stderr 告警日志，并以 `{ allowUnsupportedReasoningEffort: true }` 完成启动投影（不静默改写磁盘 YAML）；`verify` / `prepare` / `apply` 写路径保持严格校验。
-- [`apps/node/src/cli.ts`](../../../../apps/node/src/cli.ts)、[`apps/node/src/local-admin.ts`](../../../../apps/node/src/local-admin.ts)、[`apps/node/src/runtime-hosts.ts`](../../../../apps/node/src/runtime-hosts.ts)、[`apps/node/src/evaluation-archive.ts`](../../../../apps/node/src/evaluation-archive.ts)：
+- [`apps/node/src/cli.ts`](../../../../../apps/node/src/cli.ts)、[`apps/node/src/local-admin.ts`](../../../../../apps/node/src/local-admin.ts)、[`apps/node/src/runtime-hosts.ts`](../../../../../apps/node/src/runtime-hosts.ts)、[`apps/node/src/evaluation-archive.ts`](../../../../../apps/node/src/evaluation-archive.ts)：
   - 启动前检查、重启校验、`pendingConfigurations` 恢复与离线归档读取统一传 `{ allowUnsupportedReasoningEffort: true }`。
-- [`apps/node/src/capability-requests.ts`](../../../../apps/node/src/capability-requests.ts)：
+- [`apps/node/src/capability-requests.ts`](../../../../../apps/node/src/capability-requests.ts)：
   - `catalog` 与 `preview` 投影使用 `{ omitUnsupportedReasoningEffort: true }`，确保失效助手的设置页能力查询与提示词预览可正常打开，以便用户在界面改选合法档位。
-- [`packages/dsh-integration/src/model-policy.ts`](../../../../packages/dsh-integration/src/model-policy.ts)：
+- [`packages/dsh-integration/src/model-policy.ts`](../../../../../packages/dsh-integration/src/model-policy.ts)：
   - 新增 `mappedEffort()` 供 `syncAgentRoute()` 使用：当 provider profile 带有 `effortOverrides`（如 native `fixed` 的空表 `{}` 或手动收窄 `reasoning.levels`）且不包含已持久化的失效 `route.reasoningEffort` 时，保留原值而不抛错、也不静默换档，确保 `session.ensure`、`pendingConfigurations` 重放、`recoverRoot` 与 `providersChanged` 均不崩溃或阻断后续健康助手；
   - 在 `agent/request` 拦截点统一校验与当前 `route` 匹配的实际请求的 `route.reasoningEffort` 是否仍在 `allowedEfforts(route, info)` 中（与 `configuration.apply` 同口径），确保带失效持久化档位（含可调档位失效、native/custom `fixed`、收窄模型）启动的助手在修正前发起回复时**在出站前明确报错**，既不静默替换档位，也不影响同分区其他正常助手。
-- 新增测试 [`apps/node/tests/legacy-reasoning-effort-boot.test.ts`](../../../../apps/node/tests/legacy-reasoning-effort-boot.test.ts)：覆盖旧 DSH 0.2.2 `google/gemini-flash-latest`（`minimal` 失效）与 `fixed` 模型残留 `reasoning_effort` 的节点启动、不改写 YAML、无关节点设置保存、设置页能力/预览、严格写校验与非法 provider 默认值拦截；并在真实 DSH 分区用例中覆盖 `pendingConfigurations` 重放、健康助手、`google/gemini-flash-latest` 失效档位、native `fixed`（`gemini-2.5-pro`）、native 收窄（`gemini-2.5-flash`）与 custom `fixed` 共 5 名助手同分区初始化、单回合明确失败且零出站，以及改选合法档位（`medium`）和清空 `reasoning_effort: null` 两条就地热恢复路径。
+- 新增测试 [`apps/node/tests/legacy-reasoning-effort-boot.test.ts`](../../../../../apps/node/tests/legacy-reasoning-effort-boot.test.ts)：覆盖旧 DSH 0.2.2 `google/gemini-flash-latest`（`minimal` 失效）与 `fixed` 模型残留 `reasoning_effort` 的节点启动、不改写 YAML、无关节点设置保存、设置页能力/预览、严格写校验与非法 provider 默认值拦截；并在真实 DSH 分区用例中覆盖 `pendingConfigurations` 重放、健康助手、`google/gemini-flash-latest` 失效档位、native `fixed`（`gemini-2.5-pro`）、native 收窄（`gemini-2.5-flash`）与 custom `fixed` 共 5 名助手同分区初始化、单回合明确失败且零出站，以及改选合法档位（`medium`）和清空 `reasoning_effort: null` 两条就地热恢复路径。
 
 ## 验证
 
