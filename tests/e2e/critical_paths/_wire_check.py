@@ -16,7 +16,8 @@ def check(url: str) -> None:
         "password": "wire-test-only",
         "display_name": "Wire",
     }
-    httpx.post(f"{url}/im/v1/auth/setup", json=account).raise_for_status()
+    with httpx.Client(trust_env=False) as http:
+        http.post(f"{url}/im/v1/auth/setup", json=account).raise_for_status()
     with closing(IMClient(url)) as client:
         client.register_or_login(account["username"], account["password"])
         # A cursor beyond the fresh database forces a deterministic reply to resume.

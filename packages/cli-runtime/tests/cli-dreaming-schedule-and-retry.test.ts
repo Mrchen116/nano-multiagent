@@ -75,6 +75,21 @@ rl.on('line', line => {
 });
 `;
   writeFileSync(scriptPath, script, 'utf8');
+  if (process.platform === 'win32') {
+    const fileName = `fake-codex-${behavior}.mjs`;
+    const cmdPath = join(dir, `fake-codex-${behavior}.cmd`);
+    const shim = [
+      '@IF EXIST "%~dp0\\node.exe" (',
+      `"%~dp0\\node.exe" "%~dp0\\${fileName}" %*`,
+      ') ELSE (',
+      '@SETLOCAL',
+      '@SET PATHEXT=%PATHEXT:;.JS;=;%',
+      `node "%~dp0\\${fileName}" %*`,
+      ')',
+    ].join('\r\n');
+    writeFileSync(cmdPath, shim, 'utf8');
+    return cmdPath;
+  }
   chmodSync(scriptPath, 0o755);
   return scriptPath;
 }
@@ -275,7 +290,7 @@ describe('External CLI Dreaming schedule, deferral and retry cap (feat-1176)', (
     } finally {
       await runtime.shutdown();
     }
-  });
+  }, process.platform === 'win32' ? 60_000 : 15_000);
 
   it('enforces single-night 3-retry cap without 2-hourly spam, recovers lastActivityAt across restart, and omits DSH contradictions in sandbox prompt', async () => {
     // G1-F3: sandbox consolidationPrompt must not instruct git commit or DSH-only tools
@@ -381,5 +396,5 @@ describe('External CLI Dreaming schedule, deferral and retry cap (feat-1176)', (
     } finally {
       await rt2.shutdown();
     }
-  });
+  }, process.platform === 'win32' ? 60_000 : 15_000);
 });

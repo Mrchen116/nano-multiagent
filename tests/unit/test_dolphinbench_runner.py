@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
+pytest.importorskip("fcntl")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

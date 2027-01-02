@@ -93,7 +93,7 @@ def test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge() -> None:
                     console.log(JSON.stringify([...profiles, ...OPTIONAL_BUNDLES]));
                     """,
                 ],
-                cwd=ROOT / "node_modules/@deepseek-ai/dsh",
+                cwd=(ROOT / "node_modules/@deepseek-ai/dsh").resolve(),
             )
         )
     ) - {"@deepseek-ai/dsh-base"}

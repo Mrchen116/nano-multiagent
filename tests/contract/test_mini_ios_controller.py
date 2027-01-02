@@ -2,6 +2,8 @@ from unittest.mock import Mock
 
 import pytest
 
+pytest.importorskip("fcntl")
+
 from scripts.mini_ios import controller as c
 
 

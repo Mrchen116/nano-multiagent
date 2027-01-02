@@ -54,7 +54,14 @@ def _run_scope(
     return {key: payload[key] for key in ALL_TRUE}
 
 
+_RELATIVE_MODULE_CACHE: dict[tuple[Path, str], Path | None] = {}
+_DIRECT_IMPORTS_CACHE: dict[Path, tuple[Path, ...]] = {}
+
+
 def _resolve_relative_module(source_file: Path, spec: str) -> Path | None:
+    cache_key = (source_file.parent, spec)
+    if cache_key in _RELATIVE_MODULE_CACHE:
+        return _RELATIVE_MODULE_CACHE[cache_key]
     raw = (source_file.parent / spec).resolve()
     candidates = [raw]
     if raw.suffix in {".js", ".mjs"}:
@@ -74,7 +81,27 @@ def _resolve_relative_module(source_file: Path, spec: str) -> Path | None:
                 raw / "index.js",
             ]
         )
-    return next((cand for cand in candidates if cand.is_file()), None)
+    found = next((cand for cand in candidates if cand.is_file()), None)
+    _RELATIVE_MODULE_CACHE[cache_key] = found
+    return found
+
+
+def _direct_runtime_imports(current: Path) -> tuple[Path, ...]:
+    cached = _DIRECT_IMPORTS_CACHE.get(current)
+    if cached is not None:
+        return cached
+    if current.suffix not in {".ts", ".tsx", ".js", ".mjs"} or not current.is_file():
+        _DIRECT_IMPORTS_CACHE[current] = ()
+        return ()
+    text = current.read_text(encoding="utf-8", errors="ignore")
+    targets: list[Path] = []
+    for match in RUNTIME_IMPORT_RE.finditer(text):
+        target = _resolve_relative_module(current, match.group("spec"))
+        if target is not None:
+            targets.append(target)
+    result = tuple(targets)
+    _DIRECT_IMPORTS_CACHE[current] = result
+    return result
 
 
 def _collect_runtime_closure(entry: Path) -> set[Path]:
@@ -82,15 +109,11 @@ def _collect_runtime_closure(entry: Path) -> set[Path]:
     stack = [entry.resolve()]
     while stack:
         current = stack.pop()
-        if current in visited or not current.is_file():
+        if current in visited:
             continue
         visited.add(current)
-        if current.suffix not in {".ts", ".tsx", ".js", ".mjs"}:
-            continue
-        text = current.read_text(encoding="utf-8", errors="ignore")
-        for match in RUNTIME_IMPORT_RE.finditer(text):
-            target = _resolve_relative_module(current, match.group("spec"))
-            if target is not None and target not in visited:
+        for target in _direct_runtime_imports(current):
+            if target not in visited:
                 stack.append(target)
     visited.discard(entry.resolve())
     return visited
@@ -653,7 +676,8 @@ def test_daily_develop_full_check_is_independent():
     import plistlib
 
     workflow = yaml.load(
-        (REPO_ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
     )
     assert "workflow_dispatch" in workflow["on"]
     assert "github.event_name" in workflow["concurrency"]["group"]
@@ -701,7 +725,8 @@ def test_release_source_and_test_only_paths():
 
 def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
     workflow = yaml.load(
-        (REPO_ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
     )
     jobs = workflow["jobs"]
     assert jobs["desktop-contracts"]["strategy"]["matrix"]["os"] == ["windows-2025"]

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlparse
 
 import time
 
@@ -43,7 +44,11 @@ class IMClient:
 
     def __init__(self, im_url: str, *, http_timeout: float = 30.0) -> None:
         self.im_url = im_url.rstrip("/")
-        self._http = httpx.Client(base_url=self.im_url, timeout=http_timeout)
+        host = (urlparse(self.im_url).hostname or "").lower()
+        is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+        self._http = httpx.Client(
+            base_url=self.im_url, timeout=http_timeout, trust_env=not is_loopback
+        )
         self.token: str | None = None
         self.user_id: str | None = None
         # owner_id 是建 agent 的归属键:IM 的 runtime-selectable 列表按 owner 过滤

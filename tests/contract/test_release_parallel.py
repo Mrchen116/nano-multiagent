@@ -8,7 +8,9 @@ import subprocess
 import pytest
 import yaml
 
-WORKFLOW = yaml.safe_load(Path(".github/workflows/node-release.yml").read_text())
+WORKFLOW = yaml.safe_load(
+    Path(".github/workflows/node-release.yml").read_text(encoding="utf-8")
+)
 JOBS = WORKFLOW["jobs"]
 
 

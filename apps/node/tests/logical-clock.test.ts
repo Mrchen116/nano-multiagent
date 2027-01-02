@@ -133,7 +133,8 @@ describe('LogicalClockController', () => {
         `partitions:${targetMs}:true`,
       ]);
 
-      const python = await promisify(execFile)('python3', ['-c', [
+      const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+      const python = await promisify(execFile)(pythonBin, ['-c', [
         'from pathlib import Path',
         'from datetime import datetime, timezone',
         'from scripts.proactivity_evidence import ClockClient',

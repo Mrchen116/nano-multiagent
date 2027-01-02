@@ -13,9 +13,13 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+pytest.importorskip("fcntl")
+
 from scripts.mini_ios import candidate, capacity_retry, controller
 
-JOBS = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+JOBS = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))[
+    "jobs"
+]
 SHA = "a" * 40
 
 

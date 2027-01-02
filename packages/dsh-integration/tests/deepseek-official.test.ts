@@ -80,7 +80,9 @@ it('continues an old official chat and its saved fork, and restores or removes i
     await client!.shutdown();
     let rpc = await start(provider,profiles);
     const file = join(home,'.credentials.yaml');
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
     const credential = () => rpc.request('model.setup.credential',{provider});
     const key = {kind:'api-key',key:'legacy-only'};
     expect(await credential()).toEqual({record:key,legacyRecord:key});
