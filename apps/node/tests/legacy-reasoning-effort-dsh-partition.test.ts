@@ -231,6 +231,59 @@ it('initializes real DSH partition with healthy, stale, native fixed, and narrow
     });
     expect((await readFile(join(runtimeHome, 'calls'), 'utf8')).trim().split('\n')).toHaveLength(1);
 
+    // 2a. Non-model updates (`setWorkflowGuideline` / `setAgentKnowledge`) succeed end-to-end through DSH
+    // `configuration.apply` without disk/memory split and without silently rewriting invalid reasoningEffort.
+    const staleWithGuideline = await config.setWorkflowGuideline('agent-stale', 'large');
+    await expect(
+      client.rpc.request('configuration.apply', {
+        ...staleWithGuideline,
+        operationId: 'op-stale-guideline',
+        fingerprint: staleWithGuideline.revision,
+      }),
+    ).resolves.toMatchObject({ effective: true });
+    const fixedWithKnowledge = await config.setAgentKnowledge('agent-native-fixed', {
+      enabled: false,
+      sources: [],
+    });
+    expect(fixedWithKnowledge).not.toBeNull();
+    await expect(
+      client.rpc.request('configuration.apply', {
+        ...fixedWithKnowledge!,
+        operationId: 'op-fixed-knowledge',
+        fingerprint: fixedWithKnowledge!.revision,
+      }),
+    ).resolves.toMatchObject({ effective: true });
+    expect(await runTurn('sess-stale-post-guideline', staleWithGuideline, 'in-stale-post-gl', 'still stale')).toMatchObject({
+      terminal: { kind: 'error' },
+    });
+    expect(await runTurn('sess-fixed-post-knowledge', fixedWithKnowledge!, 'in-fixed-post-kn', 'still fixed')).toMatchObject({
+      terminal: { kind: 'error' },
+    });
+
+    // 2b. Adding an unrelated provider via `model.setup.sync` must NOT silently replace invalid explicit
+    // `reasoningEffort` in memory on untouched providers (`agent-native-narrow`, `agent-native-fixed`).
+    await client.rpc.request('model.setup.sync', {
+      providers: {
+        ...providers,
+        openai: {
+          api: 'openai-responses',
+          baseURL: 'https://api.openai.com/v1',
+          defaultModel: 'gpt-5-mini',
+          models: [{ id: 'gpt-5-mini', name: 'GPT-5 Mini' }],
+        },
+      },
+      records: {
+        openai: { kind: 'api-key', key: 'fixture-openai' },
+      },
+    });
+    expect(await runTurn('sess-native-narrow-post-sync', nativeNarrow, 'in-nnarrow-post-sync', 'still invalid')).toMatchObject({
+      terminal: { kind: 'error' },
+    });
+    expect(await runTurn('sess-native-fixed-post-sync', nativeFixed, 'in-nfixed-post-sync', 'still fixed')).toMatchObject({
+      terminal: { kind: 'error' },
+    });
+    expect((await readFile(join(runtimeHome, 'calls'), 'utf8')).trim().split('\n')).toHaveLength(1);
+
     // 3. Recover selectable stale agent by setting a valid effort ('medium').
     const repairedStale = await config.resolve({ ...config.current('agent-stale')!, reasoning_effort: 'medium' }, false);
     await config.persist(repairedStale);

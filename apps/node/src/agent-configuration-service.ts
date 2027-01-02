@@ -379,7 +379,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
             message: 'Initial role requires document memory mode',
           };
         }
-        const next = configuration.runtime(candidate);
+        const next = configuration.runtime(candidate, { allowUnsupportedReasoningEffort: persisted });
         finishCheck = options.health.begin('validation', candidate.agent_id);
         const prepared = (await runtime.request('configuration.prepare', {
           operationId: intent.operation_id,

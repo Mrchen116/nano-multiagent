@@ -1,4 +1,4 @@
-# bugfix-1275-legacy-reasoning-effort-boot: Review
+# bugfix-1280-legacy-reasoning-effort-boot: Review
 
 ## 范围与版本
 
@@ -37,4 +37,4 @@
 - 多端说明：`Platform-Parity-Exempt`（仅修改 `apps/node` 与 `packages/dsh-integration` 启动/运行隔离逻辑及 Node 测试，不涉及共享契约、IM 服务端接口或 Web/Desktop/iOS 客户端）。
 - 关键旅程录屏：不适用（无 UI 交互或视觉变化，以真实 DSH 分区启动、双路径隔离与就地恢复回归测试为决定性证据）。
 - 测试资源回收结果：全部测试使用临时目录并在 `finally` 中自动清理且关闭 `RuntimeClient` 子进程，无常驻服务或临时文件残留。
-- 交付范围与剩余事项：归档本 unit 至 `docs/changes/archive/bugfix-1275-legacy-reasoning-effort-boot/`，保留 `.worktrees/p0-reasoning-boot` 供 PR 审查与合入后清理；目标 PR base 为 `develop`，等待远端全量 CI（含 Linux 后端与 Windows 宿主测试）与维护者审阅合入。
+- 交付范围与剩余事项：归档本 unit 至 `docs/changes/archive/bugfix-1280-legacy-reasoning-effort-boot/`（为避让同日 PR #1080 占用的 `1275` 已改号为 `1280`），保留 `.worktrees/p0-reasoning-boot` 供 PR 审查与合入后清理；目标 PR base 为 `develop`，等待远端全量 CI（含 Linux 后端与 Windows 宿主测试）与维护者审阅合入。

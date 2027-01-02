@@ -1,6 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ConfigurationOperations } from '@nano/personal-assistant';
+import { agentConfigurationFingerprint } from '@nano/product-contracts';
 import { expect, it, vi } from 'vitest';
 import { prepareConfiguredAgents } from '../src/agent-configuration-service.js';
 import { CapabilityRequests } from '../src/capability-requests.js';
@@ -237,5 +240,57 @@ it('still rejects invalid provider-level default reasoning even in boot toleranc
     ).toThrow(/reasoning effort/i);
   } finally {
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+it('recovers an already-persisted pending receipt with legacy invalid reasoning_effort without crashing ordinary partition boot', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-pending-legacy-recover-'));
+  const configPath = join(home, 'config.yaml');
+  const dbPath = join(home, 'configuration.sqlite3');
+  try {
+    await writeFile(configPath, JSON.stringify(legacyUpgradedConfig(home)));
+    const beforeYaml = await readFile(configPath, 'utf8');
+    const config = await NodeConfiguration.read(configPath);
+    const staleCurrent = config.current('agent-stale')!;
+    const desired = agentConfigurationFingerprint(staleCurrent);
+
+    const appliedConfigs: Array<{ agentId: string; reasoningEffort?: string }> = [];
+    const operations = new ConfigurationOperations(dbPath, {
+      current: (agentId) => config.current(agentId),
+      resolve: (candidate, create) => config.resolve(candidate, create),
+      persist: (candidate) => config.persist(candidate),
+      prepare: async (candidate, _intent, _replay, _priorSwitch, persisted) => {
+        // Mirrors `agent-configuration-service.ts`: persisted replay projects with `allowUnsupportedReasoningEffort: persisted`.
+        const next = config.runtime(candidate, { allowUnsupportedReasoningEffort: persisted });
+        expect(next.reasoningEffort).toBe('minimal');
+        return { ready: true };
+      },
+      apply: async (candidate) => {
+        const next = config.runtime(candidate, { allowUnsupportedReasoningEffort: true });
+        appliedConfigs.push({ agentId: next.agentId, reasoningEffort: next.reasoningEffort });
+      },
+    });
+
+    // Seed a crash-before-applied `pending` receipt matching disk `config.yaml` (`fingerprint === desired`).
+    const db = new DatabaseSync(dbPath);
+    const intent = {
+      operation_id: 'op-crash-before-upgrade',
+      agent: staleCurrent,
+      candidate_fingerprint: desired,
+      expected_previous_fingerprint: 'prior-before-crash',
+    };
+    db.prepare('INSERT INTO operations (id, receipt) VALUES (?, ?)').run(
+      intent.operation_id,
+      JSON.stringify({ kind: 'apply', status: 'pending', intent, candidate: staleCurrent }),
+    );
+    db.close();
+
+    await expect(operations.recover()).resolves.toBeUndefined();
+    expect(operations.pending()).toEqual([]);
+    expect(appliedConfigs).toEqual([{ agentId: 'agent-stale', reasoningEffort: 'minimal' }]);
+    expect(await readFile(configPath, 'utf8')).toBe(beforeYaml);
+    await operations.close();
+  } finally {
+    await rm(home, { recursive: true, force: true }).catch(() => {});
   }
 });

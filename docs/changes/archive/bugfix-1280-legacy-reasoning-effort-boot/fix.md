@@ -1,4 +1,4 @@
-# bugfix-1275: 旧配置保存失效长期推理档位时不阻断节点及其他助手启动
+# bugfix-1280: 旧配置保存失效长期推理档位时不阻断节点及其他助手启动
 
 ## Relations
 
@@ -60,7 +60,13 @@ Platform-Parity-Exempt: 仅修改 `apps/node` 的持久化配置启动/读取容
 - [`packages/dsh-integration/src/model-policy.ts`](../../../../../packages/dsh-integration/src/model-policy.ts)：
   - 新增 `mappedEffort()` 供 `syncAgentRoute()` 使用：当 provider profile 带有 `effortOverrides`（如 native `fixed` 的空表 `{}` 或手动收窄 `reasoning.levels`）且不包含已持久化的失效 `route.reasoningEffort` 时，保留原值而不抛错、也不静默换档，确保 `session.ensure`、`pendingConfigurations` 重放、`recoverRoot` 与 `providersChanged` 均不崩溃或阻断后续健康助手；
   - 在 `agent/request` 拦截点统一校验与当前 `route` 匹配的实际请求的 `route.reasoningEffort` 是否仍在 `allowedEfforts(route, info)` 中（与 `configuration.apply` 同口径），确保带失效持久化档位（含可调档位失效、native/custom `fixed`、收窄模型）启动的助手在修正前发起回复时**在出站前明确报错**，既不静默替换档位，也不影响同分区其他正常助手。
-- 新增测试 [`apps/node/tests/legacy-reasoning-effort-boot.test.ts`](../../../../../apps/node/tests/legacy-reasoning-effort-boot.test.ts) 与 [`apps/node/tests/legacy-reasoning-effort-dsh-partition.test.ts`](../../../../../apps/node/tests/legacy-reasoning-effort-dsh-partition.test.ts)：覆盖旧 DSH 0.2.2 `google/gemini-flash-latest`（`minimal` 失效）与 `fixed` 模型残留 `reasoning_effort` 的节点启动、不改写 YAML、无关节点设置保存、设置页能力/预览、严格写校验与非法 provider 默认值拦截；并在真实 DSH 分区用例中覆盖 `pendingConfigurations` 重放、健康助手、`google/gemini-flash-latest` 失效档位、native `fixed`（`gemini-2.5-pro`）、native 收窄（`gemini-2.5-flash`）与 custom `fixed` 共 5 名助手同分区初始化、单回合明确失败且零出站，以及改选合法档位（`medium`）和清空 `reasoning_effort: null` 两条就地热恢复路径。
+- [`packages/dsh-integration/src/index.ts`](../../../../../packages/dsh-integration/src/index.ts)：
+  - `configuration.apply` 允许已加载助手在未更改 `(provider, model, reasoningEffort)` 的无关字段修改（如 `setWorkflowGuideline` / `setAgentKnowledge` 或已落盘 `pending` 配置恢复）时保留原失效档位（继续由 `agent/request` 拦截对话），避免磁盘/内存/DSH 状态分裂；新增助手或变更模型/档位时继续严格校验拒绝。
+- [`packages/dsh-integration/src/model-setup.ts`](../../../../../packages/dsh-integration/src/model-setup.ts)：
+  - `NativeModelSetup.sync()` 跳过未发生变更的服务商，且 `committed()` 在模型档位表未变更或原显式档位在编辑前已失效时绝不静默替换 `route.reasoningEffort`。
+- [`apps/node/src/agent-configuration-service.ts`](../../../../../apps/node/src/agent-configuration-service.ts) 与 [`apps/node/src/runtime-hosts.ts`](../../../../../apps/node/src/runtime-hosts.ts)：
+  - `prepare()` 在重放已落盘配置（`persisted === true`）时传 `{ allowUnsupportedReasoningEffort: persisted }`，且 `onReady` 的 `operations.recover()` 对单条恢复异常做隔离，避免旧 `pending` 记录导致整个 `ordinary` 分区陷入重启循环。
+- 新增测试 [`apps/node/tests/legacy-reasoning-effort-boot.test.ts`](../../../../../apps/node/tests/legacy-reasoning-effort-boot.test.ts) 与 [`apps/node/tests/legacy-reasoning-effort-dsh-partition.test.ts`](../../../../../apps/node/tests/legacy-reasoning-effort-dsh-partition.test.ts)：覆盖旧 DSH 0.2.2 `google/gemini-flash-latest`（`minimal` 失效）与 `fixed` 模型残留 `reasoning_effort` 的节点启动、不改写 YAML、无关节点设置保存、设置页能力/预览、严格写校验、已落盘 `pending` 收据恢复与非法 provider 默认值拦截；并在真实 DSH 分区用例中覆盖 `pendingConfigurations` 重放、健康助手、4 类失效助手、`setWorkflowGuideline`/`setAgentKnowledge` 串联 `configuration.apply`、无关服务商 `model.setup.sync` 不静默换档、单回合明确失败且零出站，以及改选合法档位（`medium`）和清空 `reasoning_effort: null` 两条就地热恢复路径。
 
 ## 验证
 
