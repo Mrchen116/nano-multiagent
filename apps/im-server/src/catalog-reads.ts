@@ -23,40 +23,109 @@ interface Slot {
   scope: CatalogScope;
   result?: CatalogRead;
   capturedAt?: number;
-  failure?: {error: unknown; retryAt: number};
+  failure?: {error: unknown; retryAt: number; count: number};
   pending?: Promise<CatalogRead>;
   abort?: AbortController;
   requestId?: string;
 }
+/** Initial negative-cache retry cooldown after a transient catalog failure. */
+export const CATALOG_FAILURE_COOLDOWN_MS = 5_000;
+/** Bounded exponential backoff cap for consecutive catalog failures on the same slot. */
+export const CATALOG_FAILURE_MAX_COOLDOWN_MS = 10_000;
+
 const slotKey = (scope: CatalogScope) => JSON.stringify([scope.owner_id,scope.node_id,scope.agent_id ?? null,1]);
 const sameScope = (left: CatalogScope, right: CatalogScope) =>
-  left.connection === right.connection && left.node_epoch === right.node_epoch &&
-  left.workspace_root === right.workspace_root && left.profile_version === right.profile_version;
+  left.owner_id === right.owner_id &&
+  left.node_id === right.node_id &&
+  left.agent_id === right.agent_id &&
+  left.node_epoch === right.node_epoch &&
+  left.workspace_root === right.workspace_root &&
+  left.profile_version === right.profile_version &&
+  Boolean(left.connection.managedWindows) === Boolean(right.connection.managedWindows);
 const freshResult = (slot?: Slot) =>
   slot?.capturedAt !== undefined && Date.now() - slot.capturedAt < 300000 ? slot.result : undefined;
-const unavailable = () => Object.assign(new Error('Catalog read superseded'), {statusCode:503});
+const unavailable = () => Object.assign(new Error('Catalog read superseded'), {statusCode:503, code:'catalog_superseded'});
 
+type ModelsConnection = { owner_id?: string; node_epoch?: number };
 interface ModelsSlot {
-  connection: object;
+  connection: ModelsConnection;
   result?: WireLiveModels;
   capturedAt?: number;
   pending?: Promise<WireLiveModels>;
 }
+const sameModelsBinding = (left: ModelsConnection, right: ModelsConnection) => {
+  if (left === right) return true;
+  return (
+    typeof left.node_epoch === 'number' &&
+    left.node_epoch === right.node_epoch &&
+    left.owner_id !== undefined &&
+    left.owner_id === right.owner_id
+  );
+};
 const freshModels = (slot?: ModelsSlot) =>
   slot?.capturedAt !== undefined && Date.now() - slot.capturedAt < 300000 ? slot.result : undefined;
+
+interface ObservedModelRevision {
+  owner_id?: string;
+  node_epoch?: number;
+  revision: string;
+}
+
+function errorDiagnostics(error: unknown): { statusCode: number | null; errorCode: string | null } {
+  if (!error || typeof error !== 'object') return { statusCode: null, errorCode: null };
+  const record = error as { statusCode?: unknown; code?: unknown; detail?: unknown };
+  const statusCode = typeof record.statusCode === 'number' ? record.statusCode : null;
+  let errorCode: string | null = null;
+  if (typeof record.code === 'string' && record.code) {
+    errorCode = record.code;
+  } else if (record.detail && typeof record.detail === 'object') {
+    const detailCode = (record.detail as { code?: unknown }).code;
+    if (typeof detailCode === 'string' && detailCode) errorCode = detailCode;
+  }
+  return { statusCode, errorCode };
+}
 
 /** Own bounded, memory-only candidates and refreshes independently of configuration writes. */
 export class CatalogReads {
   private readonly slots = new Map<string, Slot>();
   private readonly modelSlots = new Map<string, ModelsSlot>();
-  private readonly modelRevisions = new WeakMap<object, string>();
+  private readonly modelRevisions = new Map<string, ObservedModelRevision>();
   private active = 0;
 
-  /** The setup response and the change notification can observe the same commit in either order. */
-  observeModelRevision(connection: {node_id: string}, revision: string): void {
-    if (this.modelRevisions.get(connection) === revision) return;
-    this.modelRevisions.set(connection, revision);
+  /** The setup response and the change notification can observe the same commit in either order.
+   *
+   * Tracks revisions by node binding `(node_id, owner_id, node_epoch)` so transient WebSocket
+   * reconnects with an unchanged revision keep warm read-only catalogs intact.
+   *
+   * Returns:
+   *   True when the revision changed (or was unobserved for this binding) and invalidated node slots.
+   */
+  observeModelRevision(
+    connection: { node_id: string; owner_id?: string; node_epoch?: number },
+    revision: string,
+  ): boolean {
+    const prev = this.modelRevisions.get(connection.node_id);
+    if (
+      prev &&
+      prev.revision === revision &&
+      prev.owner_id === connection.owner_id &&
+      prev.node_epoch === connection.node_epoch
+    ) {
+      return false;
+    }
+    this.modelRevisions.set(connection.node_id, {
+      owner_id: connection.owner_id,
+      node_epoch: connection.node_epoch,
+      revision,
+    });
     this.invalidateNode(connection.node_id);
+    return true;
+  }
+
+  /** Forget any previously observed revision for a node and invalidate its cached slots. */
+  resetModelRevision(nodeId: string): void {
+    this.modelRevisions.delete(nodeId);
+    this.invalidateNode(nodeId);
   }
 
   /** Invalidate delivered results and cancel waiters before a changed catalog can be read. */
@@ -81,23 +150,31 @@ export class CatalogReads {
     }
   }
 
-  /** Read a cached pure-memory node model catalog for this connection without starting an RPC. */
-  peekModels(nodeId: string, connection: object): WireLiveModels | undefined {
+  /** Read a cached pure-memory node model catalog for this binding without starting an RPC. */
+  peekModels(nodeId: string, connection: ModelsConnection): WireLiveModels | undefined {
     const slot = this.modelSlots.get(nodeId);
-    return slot && slot.connection === connection ? freshModels(slot) : undefined;
+    return slot && sameModelsBinding(slot.connection, connection) ? freshModels(slot) : undefined;
   }
 
   /** Record a fresh node model catalog snapshot observed from either `node.models.catalog` or a full catalog read. */
-  recordModels(nodeId: string, connection: object, models: WireLiveModels): void {
+  recordModels(nodeId: string, connection: ModelsConnection, models: WireLiveModels): void {
     this.modelSlots.set(nodeId, { connection, result: models, capturedAt: Date.now() });
   }
 
   /** Reuse or load the lightweight pure-memory node model catalog with a short 3-second deadline. */
-  readModels(nodeId: string, connection: object, load: () => Promise<WireLiveModels>): Promise<WireLiveModels> {
+  readModels(nodeId: string, connection: ModelsConnection, load: () => Promise<WireLiveModels>): Promise<WireLiveModels> {
     let slot = this.modelSlots.get(nodeId);
-    if (slot && slot.connection !== connection) {
+    if (slot && !sameModelsBinding(slot.connection, connection)) {
       this.modelSlots.delete(nodeId);
       slot = undefined;
+    }
+    if (slot && slot.connection !== connection) {
+      if (slot.pending) {
+        this.modelSlots.delete(nodeId);
+        slot = undefined;
+      } else {
+        slot.connection = connection;
+      }
     }
     const cached = freshModels(slot);
     if (cached) return Promise.resolve(cached);
@@ -144,6 +221,18 @@ export class CatalogReads {
       slot.abort?.abort(unavailable());
       slot = undefined;
     }
+    if (slot && slot.scope.connection !== scope.connection) {
+      // Confirmed read-only catalogs survive transient WS reconnects under the same binding and
+      // configuration, but never share an in-flight RPC or failure cooldown from a replaced socket.
+      if (slot.pending) {
+        this.slots.delete(key);
+        slot.abort?.abort(unavailable());
+        slot = undefined;
+      } else {
+        slot.scope = scope;
+        slot.failure = undefined;
+      }
+    }
     if (!slot) {
       if (this.slots.size >= 256) {
         const victim = [...this.slots].find(([, value]) => !value.pending);
@@ -170,10 +259,14 @@ export class CatalogReads {
       controller.signal.addEventListener('abort',abort,{once:true});
     });
     const timeoutMs = inspectionTimeouts(scope.connection.managedWindows === true, !scope.agent_id).rpcMs;
-    const timer = setTimeout(() => controller.abort(Object.assign(new Error('Catalog response timeout'), {statusCode:504})),timeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(Object.assign(new Error('Catalog response timeout'), {statusCode:504, code:'catalog_timeout'})),
+      timeoutMs,
+    );
     // A loader may fail synchronously or ignore abort; neither may retain this slot's waiter.
     let loaded: Promise<NodeCapabilities>;
     try { loaded = load(controller.signal,entry.requestId); } catch (error) { loaded = Promise.reject(error); }
+    let failureError: unknown;
     entry.pending = Promise.race([loaded,canceled]).then(capabilities => {
       if (!current()) throw unavailable();
       entry.capturedAt = Date.now();
@@ -182,8 +275,18 @@ export class CatalogReads {
       this.metric('success',Date.now()-started,entry);
       return entry.result;
     }).catch(error => {
-      if (current()) entry.failure = {error,retryAt:Date.now()+1000};
-      this.metric((error as {statusCode?:number})?.statusCode === 504 ? 'timeout' : controller.signal.aborted ? 'cancelled' : 'failed',Date.now()-started,entry);
+      failureError = error;
+      if (current()) {
+        const count = (entry.failure?.count ?? 0) + 1;
+        const cooldownMs = Math.min(CATALOG_FAILURE_COOLDOWN_MS * (2 ** (count - 1)), CATALOG_FAILURE_MAX_COOLDOWN_MS);
+        entry.failure = {error, retryAt: Date.now() + cooldownMs, count};
+      }
+      this.metric(
+        (error as {statusCode?:number})?.statusCode === 504 ? 'timeout' : controller.signal.aborted ? 'cancelled' : 'failed',
+        Date.now()-started,
+        entry,
+        error,
+      );
       throw error;
     }).finally(() => {
       clearTimeout(timer);
@@ -191,14 +294,25 @@ export class CatalogReads {
       entry.pending = undefined;
       entry.abort = undefined;
       this.active--;
-      this.metric('settled',Date.now()-started,entry);
+      this.metric('settled',Date.now()-started,entry,failureError);
     });
     return entry.pending;
   }
 
-  private metric(result: string, duration: number, slot: Slot): void {
-    console.info(JSON.stringify({event:'catalog_refresh',request_id:slot.requestId,result,duration_ms:duration,active_catalog_refreshes:this.active,
-      stale_age_ms:slot.capturedAt === undefined ? null : Date.now()-slot.capturedAt}));
+  private metric(result: string, duration: number, slot: Slot, error?: unknown): void {
+    const { statusCode, errorCode } = errorDiagnostics(error);
+    console.info(JSON.stringify({
+      event: 'catalog_refresh',
+      request_id: slot.requestId,
+      node_id: slot.scope.node_id,
+      agent_id: slot.scope.agent_id ?? null,
+      result,
+      status_code: statusCode,
+      error_code: errorCode,
+      duration_ms: duration,
+      active_catalog_refreshes: this.active,
+      stale_age_ms: slot.capturedAt === undefined ? null : Date.now() - slot.capturedAt,
+    }));
   }
 }
 const contexts = new WeakMap<ImContext,CatalogReads>();

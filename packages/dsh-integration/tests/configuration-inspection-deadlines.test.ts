@@ -142,7 +142,7 @@ function initializeDelayPreload(delayMs: number): string {
 
 it('uses 60s startup silence budget on Windows while keeping POSIX at workerMs', () => {
   expect(defaultStartupIdleMs(true, 30_000)).toBe(60_000);
-  expect(defaultStartupIdleMs(false, 7_000)).toBe(7_000);
+  expect(defaultStartupIdleMs(false, 12_000)).toBe(12_000);
 });
 
 // The real loader reports progress every 5s. Use the shorter managed POSIX budgets on both

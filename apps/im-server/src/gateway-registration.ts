@@ -289,6 +289,17 @@ export class NodeRegistration {
     };
   }
 
+  private hasAgents(c: Connection): boolean {
+    return Boolean(
+      one(
+        this.ctx.db,
+        'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? LIMIT 1',
+        c.owner_id,
+        c.node_id,
+      ),
+    );
+  }
+
   private scheduleCatalogRead(c: Connection) {
     setImmediate(() => {
       try {
@@ -303,10 +314,24 @@ export class NodeRegistration {
   }
 
   observeRegistration(c: Connection, p: Row) {
-    if (p.capabilities?.model_setup === true) {
-      if (typeof p.model_revision === 'string' && p.model_revision)
-        catalogReads(this.ctx).observeModelRevision(c, p.model_revision);
-
+    const catalogs = catalogReads(this.ctx);
+    const hasRevision = typeof p.model_revision === 'string' && p.model_revision.length > 0;
+    const revisionChanged = hasRevision
+      ? catalogs.observeModelRevision(c, p.model_revision)
+      : (catalogs.resetModelRevision(c.node_id), true);
+    if (p.capabilities?.model_setup !== true) return;
+    // Established nodes inspect on demand; only onboarding nodes without agents prewarm creation
+    // capabilities, and transient reconnects with an unchanged revision + warm cache skip re-running.
+    if (
+      !this.hasAgents(c) &&
+      (revisionChanged ||
+        !catalogs.peek({
+          owner_id: c.owner_id,
+          node_id: c.node_id,
+          node_epoch: c.node_epoch,
+          connection: c,
+        }))
+    ) {
       this.scheduleCatalogRead(c);
     }
   }
@@ -330,16 +355,8 @@ export class NodeRegistration {
     }
     if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
     else catalogs.invalidateNode(c.node_id);
-    const hasAgents = Boolean(
-      one(
-        this.ctx.db,
-        'SELECT 1 AS present FROM agent_profiles WHERE owner_id=? AND node_id=? LIMIT 1',
-        c.owner_id,
-        c.node_id,
-      ),
-    );
 
-    if (!hasAgents) this.scheduleCatalogRead(c);
+    if (!this.hasAgents(c)) this.scheduleCatalogRead(c);
   }
 
   heartbeat(c: Connection, p: Row) {

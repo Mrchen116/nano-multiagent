@@ -16,9 +16,12 @@ describe('inspectionTimeouts', () => {
   it('keeps POSIX cold startup and resident budgets bounded', () => {
     const posix = inspectionTimeouts(false);
     expect(posix.startupMs).toBe(20_000);
-    expect(posix.workerMs).toBe(7_000);
+    expect(posix.workerMs).toBe(12_000);
+    expect(posix.managedWorkerMs).toBe(12_000);
     expect(posix.residentMs).toBe(15_000);
-    expect(posix.nodeMs).toBe(28_000);
-    expect(posix.rpcMs).toBe(29_000);
+    expect(posix.cleanupMs).toBe(500);
+    expect(posix.nodeMs).toBe(33_000);
+    expect(posix.rpcMs).toBe(34_000);
+    expect(posix.rpcMs).toBeGreaterThan(posix.nodeMs);
   });
 });
