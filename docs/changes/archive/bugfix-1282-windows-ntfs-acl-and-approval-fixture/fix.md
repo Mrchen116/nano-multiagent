@@ -57,8 +57,30 @@
 
 ## 修复
 
-<!-- 待实施完成后回填。 -->
+- Commit `4dde01ee5` (`fix(bugfix-1282/M1-fix): harden Windows private NTFS ACLs, media path guard, shutdown cleanup, and approval fixture`) 与审查闭环提交 `839a23789` (`fix(bugfix-1282): address code review findings with atomic SDDL restore and verbatim/UNC dot-segment guard`)：
+  - **跨包 Windows NTFS 私有 ACL 原子硬化**（`packages/cli-runtime/src/windows-acl.ts` 及其导出 `packages/cli-runtime/src/index.ts`）：新增 `protectWindowsPrivateDirectory{,Sync}` 与 `protectWindowsPrivateFile{,Sync}`，通过 `%SystemRoot%\System32\whoami.exe`（进程内缓存当前用户 SID）与 `%SystemRoot%\System32\icacls.exe <parentDir> /restore <sddlFile>`（UTF-16LE 带 BOM 的 `D:P(A;OICI;FA;;;<SID>)` / `D:P(A;;FA;;;<SID>)`）单次原子替换整个 DACL，同时清除所有继承 ACE 与既有/Default-DACL 显式非所有者 ACE 且不产生临时继承暴露窗口；拒绝符号链接/NTFS junction、文件系统根目录、控制字符与错误文件类型，SDDL 临时文件写在每进程首次硬化为仅当前用户可读写的私有 scratch 目录并在 `finally`/进程退出时清理；在 `packages/cli-runtime/tests/windows-acl.test.ts` 新增跨平台单测与 Windows 真实 NTFS 回归（含空格/中文、`non-inheritable` 父目录 Default-DACL、已有目录显式 `Everyone` ACE、同卷原子重命名与 `HostCredentialVault`）。
+  - **全链路接入零 TOCTOU 私有写入**：
+    - `packages/cli-runtime/src/drivers/drivers.ts`：在创建 `mcp.json`/`prompt.txt` 前硬化 `nano-claude-mcp-*` 临时目录，并为目录清理补齐 Windows `rm(..., { maxRetries: 4, retryDelay: 25 })`。
+    - `packages/cli-runtime/src/credentials/host-credential-vault.ts`：在 `ensurePrivateDir`、原子写入 `writePrivateAtomic`（先空文件硬化再写入并重命名）与 `nano-cred-cli-*` 临时凭据目录接入硬化。
+    - `packages/dsh-integration/src/credentials/cli-runner.ts`：在写入 `credential` 文件前硬化 `nano-cred-cli-*` 临时目录。
+    - `apps/node/src/lifecycle.ts`：`atomicPrivate()` 在 Windows 上先独占创建空临时文件并硬化 ACL，再写入内容、落盘并原子重命名（同时在失败时清理临时文件），覆盖 `solo-bridge.ts`（`.credentials.yaml`）、`configuration.ts`（`config.yaml` / `acp-worker-secrets.json`）及全部私有状态文件。
+    - `apps/node/src/file-transfer.ts`：`downloadAttachment()` 离线与在线流式下载均先独占创建空临时文件并硬化 ACL 后再写入并重命名；新增并接入 `assertSafeLocalMediaPath()` 在 `readLocalMedia()` 的 `open()` 前拦截 Windows 设备前缀、非白名单与含 `.`/`..` 遍历段的 `\\?\` verbatim 路径、UNC `pipe`/`mailslot` 及含 `.`/`..` 的 UNC 路径与 DOS 保留设备名，并改用 `constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)`；在 `apps/node/tests/file-transfer.test.ts` 新增 23 组拦截与放行回归用例及在线流式下载 `expectPrivateFile` 断言。
+  - **Windows `shutdown` RPC 释放外部 CLI worker**（`packages/dsh-integration/src/local-workers/manager.ts`、`packages/dsh-integration/src/index.ts`）：抽取幂等 `LocalWorkers.dispose()`（`Promise.allSettled` 关闭所有活跃/热驻留 worker 并删除临时 `mcp.json`/`prompt.txt` 后关闭 storage domain），在 `shutdown` RPC 返回前主动调用，防止 Windows `RuntimeClient.shutdown()` 随后的 `terminateRuntimeTree` 跳过 Cordis `ctx.effect` 清理导致 `mcp.json` 泄漏。
+  - **重启审批测试夹具防重放**（`packages/dsh-integration/tests/codex-file-approval.test.ts`、`packages/dsh-integration/tests/thread-delegated-workers-cli.test.ts`）：在夹具中同时检查 `options.messages` 是否已存在 `message.id + '-action'` 的历史 `tool-call`，避免跨进程重启后消费子 worker 完成通知时重复派发旧动作；同步将 Test 1 Windows 双冷启动预算调整为 `60_000` 并修复 `thread-delegated-workers-cli.test.ts` 失败诊断拼接时 `summary` 为 `undefined` 触发的 `TypeError`。
 
 ## 验证
 
-<!-- 待验证完成后回填。 -->
+在 Windows x64（worktree `c:\Repos\nano-multiagent\.worktrees\bugfix-1282-windows-ntfs-acl-and-approval-fixture`，Node `v24.22.1`，pnpm `11.7.0`，Python `3.12.10`）完成以下验证：
+
+1. **构建、类型、契约与静态门禁**：
+   - `pnpm build`（9/9 workspace 包）、`pnpm typecheck`（9/9 包 + `evals` + `contract-inventory`）全部通过。
+   - `pnpm check:client-contracts`、`pnpm check:ios-runtime`、`pnpm inventory:contracts`（55/55 PA 测试，267/267 IM 操作，0 错误）全部通过。
+   - `python scripts/docs_check.py`、`python scripts/change_unit_ids.py check`、`python scripts/check_source_size.py`（0 阻断）、`git diff --check` 全部通过。
+   - `pytest tests/contract/test_runtime_dependency_contract.py`：16/17 边界与 DSH 公开导出测试通过（1 项无关失败为超长 worktree 路径命中 Windows 260 字符 MAX_PATH）。
+2. **Windows NTFS ACL、媒体路径守卫与关停清理定向回归**：
+   - `packages/cli-runtime/tests/windows-acl.test.ts`（3/3，含 `%TEMP%` 中文空格路径、Default-DACL 显式 ACE、已有目录 `Everyone` ACE、原子重命名与 `HostCredentialVault`）：通过。
+   - `apps/node/tests/file-transfer.test.ts`（4/4，含在线/离线 `expectPrivateFile` 与 23 组 Windows 管道/设备/verbatim/UNC 遍历向量）：通过。
+   - `apps/node/tests/solo-bridge-models.test.ts`（含 3 处 `expectPrivateFile`）、`apps/node/tests/bootstrap.test.ts`（3/3，配合编译后的 `GatewayHost.exe`）、`packages/dsh-integration/tests/local-worker-computer.test.ts`（`expectPrivateWindowsFile`）、`packages/dsh-integration/tests/credentials-cli-and-guard.test.ts`（5/5）：全部通过。
+   - `packages/dsh-integration/tests/thread-delegated-workers-cli.test.ts`（1/1，含 `expectPrivateWindowsFile(mcp.json)` 与 `client.shutdown()` 后 `mcp.json` 彻底删除）：通过。
+3. **重启审批测试回归**：
+   - `packages/dsh-integration/tests/codex-file-approval.test.ts`：3/3 全部通过（此前 100% 稳定复现 8 次 `review-after` 失败，现稳定为预期的 4 次审核记录且 `skipped.txt` 正常写入）。
