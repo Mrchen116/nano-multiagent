@@ -197,6 +197,7 @@ struct AgentConfigView: View {
     @State private var timeoutRetryCount = 0
     @State private var timeoutRetrying = false
     @State private var timeoutRetryTask: Task<Void, Never>?
+    @State private var loadSettingsTask: Task<Void, Never>? = nil
     @State private var busy = false
     @State private var pending = false
     @State private var pendingOperation: AgentPendingOperation? = nil
@@ -451,6 +452,8 @@ struct AgentConfigView: View {
             capabilityUsageTask = nil
             checkingCapability = false
             timeoutRetryTask?.cancel()
+            loadSettingsTask?.cancel()
+            loadSettingsTask = nil
             runtimeCheck.cancel(client)
             modelTest.cancel(client)
         }
@@ -501,7 +504,7 @@ struct AgentConfigView: View {
         .task { lifecycleUserID = await client.session.currentUser()?.owner_id; await load() }
         .onChange(of: lifecycleContact?.status) { old, new in
             if new != "online" { ready = false }
-            if old != nil && old != new { Task { await load() } }
+            if old != nil && old != new { scheduleLoad() }
         }
         .refreshable { await load() }
         .task(id: scenePhase == .active) {
@@ -550,7 +553,7 @@ struct AgentConfigView: View {
             if eventStatus == "rejected" && !pending && pendingOperation == nil && capQueue.isEmpty {
                 return
             }
-            Task { await loadFullSettings(preserveError: true) }
+            scheduleLoadFullSettings(preserveError: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
             guard note.object as? IMClient === client,
@@ -1758,7 +1761,7 @@ struct AgentConfigView: View {
                 self.reprojectCapabilityDraft()
             },
             onVerifyNeeded: {
-                Task { await self.loadFullSettings(preserveError: true) }
+                self.scheduleLoadFullSettings(preserveError: true)
             },
             onStateChanged: { latestBase in
                 if self.config == nil || latestBase.profile_version >= (self.config?.profile_version ?? 0) {
@@ -1834,12 +1837,24 @@ struct AgentConfigView: View {
         }
     }
 
+    private func scheduleLoad() {
+        loadSettingsTask?.cancel()
+        loadSettingsTask = Task { await load() }
+    }
+
+    private func scheduleLoadFullSettings(preserveError: Bool = false) {
+        loadSettingsTask?.cancel()
+        loadSettingsTask = Task { await loadFullSettings(preserveError: preserveError) }
+    }
+
     private func loadFullSettings(preserveError: Bool = false) async {
+        let capturedGeneration = capQueueStore.currentSessionGeneration
         loadingCapabilities = true
         defer { loadingCapabilities = false }
         do {
             let value: AgentConfigSnapshot = try await client.get(agentPath(agentID) + "/settings")
             try Task.checkCancellation()
+            guard capQueueStore.currentSessionGeneration == capturedGeneration else { return }
             let wasFormDirty = formDirty
             // Never wipe an already-loaded live catalog when a pending operation is settling.
             if let live = value.live_capabilities {
@@ -1910,7 +1925,7 @@ struct AgentConfigView: View {
                 error = nil
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, capQueueStore.currentSessionGeneration == capturedGeneration else { return }
             timeoutRetrying = false
             ready = false; nodeOnline = false; self.error = agentError(error)
             if let api = error as? APIError, [401, 403, 404].contains(api.status) {
@@ -1920,18 +1935,25 @@ struct AgentConfigView: View {
     }
 
     private func load() async {
+        let capturedGeneration = capQueueStore.currentSessionGeneration
         timeoutRetryTask?.cancel()
         // Run saved, lightweight models, and full settings concurrently in a structured task group
         // so view dismissal cancels every in-flight request while fast snapshots render immediately.
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 if let savedSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved")), !Task.isCancelled {
-                    await MainActor.run { applyFastSnapshot(savedSnap) }
+                    await MainActor.run {
+                        guard capQueueStore.currentSessionGeneration == capturedGeneration else { return }
+                        applyFastSnapshot(savedSnap)
+                    }
                 }
             }
             group.addTask {
                 if let modelsSnap: AgentConfigSnapshot = try? await client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "models")), !Task.isCancelled {
-                    await MainActor.run { applyFastSnapshot(modelsSnap) }
+                    await MainActor.run {
+                        guard capQueueStore.currentSessionGeneration == capturedGeneration else { return }
+                        applyFastSnapshot(modelsSnap)
+                    }
                 }
             }
             group.addTask {

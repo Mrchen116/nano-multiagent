@@ -1020,7 +1020,7 @@ private struct RootTabs: View {
                 if status == "rejected" {
                     AgentCapabilityQueueStore.shared.markRejected(agentID: agentID, operationID: opID, message: eventMessage, errorCode: eventErrorCode)
                 }
-                Task { await AgentCapabilityQueueStore.shared.reconcileInBackground(agentID: agentID, client: client) }
+                AgentCapabilityQueueStore.shared.scheduleReconcileInBackground(agentID: agentID, client: client)
             }
             let agentName = inAppLinkDirectory.agentNames[agentID]
                 ?? ActiveAgentConfigScreen.cachedDisplayNames[agentID]
@@ -1063,7 +1063,7 @@ private struct RootTabs: View {
         }
         .onChange(of: chat.connection == .online) { _, isOnline in
             guard isOnline else { return }
-            Task { await AgentCapabilityQueueStore.shared.reconcileAllInBackground(client: client) }
+            AgentCapabilityQueueStore.shared.scheduleReconcileAllInBackground(client: client)
         }
         .environment(\.teamDiscoveryEnabled, teamDiscoveryEnabled)
         .onChange(of: teamDiscoveryEnabled) { _, enabled in

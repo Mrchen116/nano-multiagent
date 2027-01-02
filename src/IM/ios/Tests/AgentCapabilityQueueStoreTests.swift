@@ -662,4 +662,135 @@ struct AgentCapabilityQueueStoreTests {
         #expect(store.latestServerBase(for: "zen-ios")?.profile_version == 11)
         #expect(store.items(for: "zen-ios").isEmpty)
     }
+
+    @Test func sameGenerationCancellationDropsQueuedFollowersEvenAfterBusyReveal() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+
+        for cancelError in [CancellationError() as Error, URLError(.cancelled) as Error] {
+            var patchContinuation: CheckedContinuation<AgentConfig, Error>?
+            var fetchCalls = 0
+            var verifyCalls = 0
+            var stateChangedVersions: [Int] = []
+
+            let store = AgentCapabilityQueueStore(
+                patchConfig: { _, _ in
+                    try await withCheckedThrowingContinuation { continuation in
+                        patchContinuation = continuation
+                    }
+                },
+                fetchSettings: { _ in
+                    fetchCalls += 1
+                    return try makeSnapshot(config: base)
+                }
+            )
+            store.busyRevealDelayNanoseconds = 15_000_000
+            store.syncContext(
+                agentID: "zen-ios",
+                serverBase: base,
+                capabilities: caps,
+                personal: false,
+                computerName: "Mac mini",
+                pendingOperation: nil,
+                client: nil,
+                onVerifyNeeded: { verifyCalls += 1 },
+                onStateChanged: { cfg in stateChangedVersions.append(cfg.profile_version) }
+            )
+
+            // Enqueue first switch (enters .applying), then a second switch (.queued).
+            store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+            for _ in 0..<20 where patchContinuation == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(patchContinuation != nil)
+            store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "dreaming", enabled: false)])
+            // Allow busyRevealTask to mark both .applying and .queued items as showBusy = true.
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(store.items(for: "zen-ios").count == 2)
+            #expect(store.items(for: "zen-ios").allSatisfy { $0.showBusy })
+
+            // Same-generation request invalidation cancels the in-flight PATCH without incrementing sessionGeneration.
+            patchContinuation?.resume(throwing: cancelError)
+            try await Task.sleep(for: .milliseconds(50))
+
+            // No orphaned .queued items remain, UI rolls back to serverBase, and no verify/fetch fires.
+            #expect(store.items(for: "zen-ios").isEmpty)
+            #expect(stateChangedVersions.last == 5)
+            #expect(verifyCalls == 0)
+            #expect(fetchCalls == 0)
+        }
+    }
+
+    @Test func sessionGenerationGuardBlocksLateSettingsLoadAndCancelsScheduledBackgroundReconcile() async throws {
+        @MainActor final class CancelFlag { var cancelled = false }
+        let cancelFlag = CancelFlag()
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        var fetchStarted = false
+        var fetchContinuation: CheckedContinuation<AgentConfigSnapshot, Error>?
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in
+                throw APIError(
+                    status: 503,
+                    detail: "waiting",
+                    code: "config_apply_pending",
+                    operationId: "op-track",
+                    changedKeys: ["feature:computer_use"],
+                    reason: "waiting_idle"
+                )
+            },
+            fetchSettings: { _ in
+                fetchStarted = true
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        fetchContinuation = continuation
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        cancelFlag.cancelled = true
+                    }
+                }
+            }
+        )
+
+        // Verify currentSessionGeneration advances across resetAll() so AgentConfigView.loadFullSettings drops late writes.
+        let capturedGeneration = store.currentSessionGeneration
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: base,
+            capabilities: caps,
+            personal: false,
+            computerName: "Mac mini",
+            pendingOperation: nil,
+            client: nil
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        try await Task.sleep(for: .milliseconds(40))
+        store.detachView(agentID: "zen-ios")
+
+        store.scheduleReconcileInBackground(agentID: "zen-ios", client: nil)
+        for _ in 0..<20 where !fetchStarted {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(fetchStarted)
+
+        // Simulate sign-out / server-switch clearing caches and incrementing sessionGeneration.
+        ActiveAgentConfigScreen.cachedDesktopContext["zen-ios"] = .init(
+            computerName: "Mac mini",
+            permissions: nil,
+            desiredComputerUse: true
+        )
+        store.resetAll()
+        ActiveAgentConfigScreen.clearCachedState()
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(store.currentSessionGeneration != capturedGeneration)
+        #expect(cancelFlag.cancelled)
+        #expect(ActiveAgentConfigScreen.cachedDesktopContext["zen-ios"] == nil)
+        #expect(store.latestServerBase(for: "zen-ios") == nil)
+
+        // Resolve the suspended continuation cleanly so the test does not leak it.
+        fetchContinuation?.resume(throwing: CancellationError())
+    }
 }

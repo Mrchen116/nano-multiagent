@@ -66,6 +66,9 @@ final class AgentCapabilityQueueStore: ObservableObject {
     private let patchConfigOverride: PatchConfigHandler?
     private let fetchSettingsOverride: FetchSettingsHandler?
 
+    /// Monotonic session generation incremented on `resetAll()` so views can drop late fetches after sign-out/server-switch.
+    var currentSessionGeneration: UInt64 { sessionGeneration }
+
     init(
         patchConfig: PatchConfigHandler? = nil,
         fetchSettings: FetchSettingsHandler? = nil
@@ -147,8 +150,13 @@ final class AgentCapabilityQueueStore: ObservableObject {
         if shouldResume {
             rt.blockedByForeignPending = false
         }
+        let existingItems = items(for: agentID)
+        let hasDrivableQueued = !rt.draining
+            && !rt.blockedByForeignPending
+            && !existingItems.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying })
+            && existingItems.contains(where: { $0.phase == .queued })
         runtimes[agentID] = rt
-        if shouldResume && items(for: agentID).contains(where: { $0.phase == .queued }) {
+        if (shouldResume && existingItems.contains(where: { $0.phase == .queued })) || hasDrivableQueued {
             launchTrackedTask { [weak self] in await self?.drain(agentID: agentID) }
         }
     }
@@ -388,6 +396,20 @@ final class AgentCapabilityQueueStore: ObservableObject {
         return effectiveBase
     }
 
+    /// Schedule a tracked background reconciliation for one agent so `resetAll()` cancels it immediately.
+    func scheduleReconcileInBackground(agentID: String, client: IMClient?) {
+        launchTrackedTask { [weak self] in
+            await self?.reconcileInBackground(agentID: agentID, client: client)
+        }
+    }
+
+    /// Schedule a tracked background reconciliation for all detached queued agents so `resetAll()` cancels it immediately.
+    func scheduleReconcileAllInBackground(client: IMClient?) {
+        launchTrackedTask { [weak self] in
+            await self?.reconcileAllInBackground(client: client)
+        }
+    }
+
     /// Reconcile and keep draining queued items while the user has navigated away to Chat.
     func reconcileInBackground(agentID: String, client: IMClient?) async {
         let capturedGeneration = sessionGeneration
@@ -508,8 +530,10 @@ final class AgentCapabilityQueueStore: ObservableObject {
                         latestRt.busyRevealTask = nil
                         latestRt.draining = false
                         runtimes[agentID] = latestRt
+                        // Drop both the cancelled `.applying` entry and any queued followers from this aborted drain
+                        // so rapid multi-switch cancellation never leaves orphaned `.queued` items stuck in "applying".
                         let filtered = items(for: agentID).filter {
-                            !($0.id == item.id && $0.phase == .applying)
+                            $0.phase != .applying && $0.phase != .queued
                         }
                         setItems(filtered, for: agentID)
                         if let currentBase = latestRt.serverBase {
