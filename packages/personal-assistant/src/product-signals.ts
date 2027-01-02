@@ -203,6 +203,7 @@ export interface RenderProductCluesInput {
   timeZone: string;
   ownerTarget?: string;
   toolAllowlist?: readonly string[];
+  taskGraphEnabled?: boolean;
 }
 
 /** Render clean, tool-filtered, non-authorizing `<product-event-clues>` text for the PA root session. */
@@ -210,6 +211,7 @@ export function renderProductEventClues(input: RenderProductCluesInput): string 
   const hasTool = (name: string): boolean => !input.toolAllowlist || input.toolAllowlist.includes(name);
   const canNodeGet = hasTool('node_management');
   const canCrewden = hasTool('crewden');
+  const canTaskGraph = hasTool('task_graph') && input.taskGraphEnabled !== false;
 
   const attrs = [
     'authority="none"',
@@ -241,7 +243,7 @@ export function renderProductEventClues(input: RenderProductCluesInput): string 
       if (canNodeGet) {
         verifySteps.push(`node_management(action="get", node_id=${JSON.stringify(signal.computer_node_id)})`);
       }
-      if (canCrewden && signal.impacted_tasks.length > 0) {
+      if (canCrewden && canTaskGraph && signal.impacted_tasks.length > 0) {
         const refs = signal.impacted_tasks.map(t => t.ref).join(',');
         verifySteps.push(`crewden(action="query", operation="task.nodes", args={"refs":${JSON.stringify(refs)}})`);
       }

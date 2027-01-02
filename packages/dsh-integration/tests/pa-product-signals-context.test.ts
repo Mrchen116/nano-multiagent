@@ -105,7 +105,7 @@ export function apply(ctx) {
         content: [
           {
             type: 'text',
-            text: '<product-event-clues authority="none" delivery="urgent_wake" local_time="2026-12-30T18:05:00+08:00" owner_target="user:u_owner">\n- [node.offline] computer_name="Office Mac" computer_node_id="n_work"\n</product-event-clues>\nCREATE_MORNING_SCHEDULE',
+            text: '<product-event-clues authority="none" delivery="urgent_wake" local_time="2026-12-30T18:05:00+08:00" owner_target="c_owner_dm">\n- [node.offline] computer_name="Office Mac" computer_node_id="n_work"\n</product-event-clues>\nCREATE_MORNING_SCHEDULE',
           },
         ],
         source: { kind: 'system', actorId: 'pa-1', channel: 'product-signal', messageId: 'product-signal:pa-1:node:n_work:ep-1' },

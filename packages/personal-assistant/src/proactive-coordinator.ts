@@ -343,6 +343,9 @@ export class ProactiveCoordinator {
         const prior = await this.options.runtime.request('session.lookup', { sessionId: binding.sessionId, inputId: wake.inputId });
         if (prior.accepted) {
           wake.onAccepted();
+          if (wake.clueReceipts?.length && this.options.ackProductClues) {
+            await this.options.ackProductClues(config, wake.clueReceipts).catch(this.options.onError);
+          }
           return;
         }
         const content = [{ type: 'text' as const, text: wake.text }];

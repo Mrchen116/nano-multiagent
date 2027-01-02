@@ -653,7 +653,7 @@ export class PersonalAgents {
     this.wake(b);
     return this.policy(b.binding_id);
   }
-  wake(b: Row) { const state=lifecycle(this.db,b.agent_id);if(state.desired==='enabled')this.ctx.gateway.send(b.node_id,{type:'pa.observations.available',payload:{agent_id:b.agent_id,binding_id:b.binding_id,epoch:b.node_epoch,lifecycle_revision:state.revision}}); }
+  wake(b: Row): boolean { const state=lifecycle(this.db,b.agent_id);return state.desired==='enabled'?this.ctx.gateway.send(b.node_id,{type:'pa.observations.available',payload:{agent_id:b.agent_id,binding_id:b.binding_id,epoch:b.node_epoch,lifecycle_revision:state.revision}}):false; }
   private pendingObservationIds(b:Row, excludedIds:string[], limit:number):number[] {
     const state=lifecycle(this.db,b.agent_id);
     if(state.desired!=='enabled')return [];
@@ -685,9 +685,13 @@ export class PersonalAgents {
   /** Retry a readable pending observation on the owner's current connection. */
   retryObservations(principal:Row):void {
     const b=this.activeBinding(principal);
-    if(b && (this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length
+    if(!b)return;
+    const urgentKeys=this.productSignals.pendingUrgentWakeKeys(b);
+    if(this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length
       || approvedDeliveries(this,b).length
-      || this.productSignals.hasPendingUrgentWake(b)))this.wake(b);
+      || urgentKeys.length) {
+      if(this.wake(b) && urgentKeys.length)this.productSignals.markNotified(b,urgentKeys);
+    }
   }
   observations(principal: Row,args:Row) {
     const b=this.authority(principal,args), policy=this.policy(b.binding_id);

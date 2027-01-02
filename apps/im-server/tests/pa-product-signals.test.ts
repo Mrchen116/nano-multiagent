@@ -19,11 +19,14 @@ function createFixture(startMs = Date.parse('2026-12-30T10:00:00.000Z')) {
   f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[\"crewden\",\"task_graph\"]' WHERE agent_id='a'").run();
 
   const wakes: unknown[] = [];
-  const origSend = f.ctx.gateway.send.bind(f.ctx.gateway);
+  let paOnline = true;
   f.ctx.gateway.send = (nodeId: string, frame: any) => {
+    if (!paOnline) return false;
     if (frame?.type === 'pa.observations.available') wakes.push({ nodeId, frame });
-    return origSend(nodeId, frame);
+    return true;
   };
+  f.ctx.gateway.closeUser = f.ctx.gateway.closeUser ?? (() => {});
+  f.ctx.gateway.revokeOwner = f.ctx.gateway.revokeOwner ?? (() => {});
 
   const readSignals = () => f.service.handle(f.principal, 'pa.product_signals.read', { ...f.args });
   const ackSignals = (receipts: Array<{ object_key: string; signal_version: number }>) =>
@@ -81,6 +84,7 @@ function createFixture(startMs = Date.parse('2026-12-30T10:00:00.000Z')) {
   return {
     ...f,
     wakes,
+    setPaOnline: (online: boolean) => { paOnline = online; },
     now: () => clockMs,
     advance: (ms: number) => { clockMs += ms; },
     readSignals,
@@ -295,15 +299,60 @@ describe('PaProductSignals (IM server)', () => {
     await f.ackSignals([{ object_key: 'node:n_worker', signal_version: 1 }]);
     expect((await f.readSignals()).signals).toHaveLength(0);
 
-    // Eager revokeAdminForUser on suspend deletes team:join_requests immediately.
+    // Eager revokeAdminForUser via real changeMember(..., 'suspend') deletes team:join_requests immediately.
+    f.db.prepare("UPDATE users SET password_hash='test-hash' WHERE id='u1'").run();
     f.db.prepare("INSERT INTO users(id,username,display_name,owner_id,password_hash,membership_status,is_company_admin,created_at) VALUES('u_admin2','admin2','Admin2','o2','test-hash','active',1,datetime('now'))").run();
     f.db.prepare("INSERT INTO users(id,username,display_name,owner_id,password_hash,membership_status,is_company_admin,created_at) VALUES('u_p9','p9','P9','o9','test-hash','pending',0,datetime('now'))").run();
     f.advance(1_000);
     publishApplications(f.ctx);
     expect(f.db.prepare("SELECT 1 FROM pa_product_signals WHERE object_key='team:join_requests'").get()).toBeDefined();
-    f.service.productSignals.revokeAdminForUser('u1');
+    await changeMember(f.ctx, 'u_admin2', 'u1', 'suspend');
     expect(f.db.prepare("SELECT 1 FROM pa_product_signals WHERE object_key='team:join_requests'").get()).toBeUndefined();
-    // Silence unused import lint check by referencing changeMember in type check.
-    expect(typeof changeMember).toBe('function');
+  });
+
+  it('prevents heartbeat wake storms, preserves offline PA wake, resolves offline revoke, and cascades on PA delete', async () => {
+    const f = createFixture();
+    f.insertTask('g1', 't1', { title: '交稿1', status: 'doing' });
+    // PA node offline at t0: wake returns false -> notified_version stays 0.
+    f.setPaOnline(false);
+    f.setNodeStatus('n_worker', 'offline');
+    expect(f.wakes).toHaveLength(0);
+    const rowOffline = f.db.prepare("SELECT notified_version FROM pa_product_signals WHERE object_key='node:n_worker'").get() as { notified_version: number };
+    expect(rowOffline.notified_version).toBe(0);
+
+    // PA reconnects inside 5m grace -> retryObservations sends 1 wake and marks notified_version=1.
+    f.setPaOnline(true);
+    f.advance(60_000);
+    f.service.retryObservations(f.principal);
+    expect(f.wakes).toHaveLength(1);
+    // Subsequent heartbeat before eligible_at does NOT spam wakes.
+    f.service.retryObservations(f.principal);
+    expect(f.wakes).toHaveLength(1);
+
+    // Past 5m grace -> read + ack ep-1. Then task mutation on still-offline node bumps v2 without heartbeat storm!
+    f.advance(5 * 60_000);
+    const first = await f.readSignals();
+    expect(first.signals).toHaveLength(1);
+    await f.ackSignals([{ object_key: 'node:n_worker', signal_version: first.signals[0]!.signal_version }]);
+    const binding = f.db.prepare('SELECT * FROM personal_agent_bindings LIMIT 1').get() as Record<string, unknown>;
+    f.insertTask('g1', 't2', { title: '交稿2', status: 'doing' });
+    f.service.productSignals.onTasksChanged(['a_worker']);
+    expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(false);
+    // v2 is still available for piggyback reads!
+    expect((await f.readSignals()).signals).toHaveLength(1);
+
+    // Revoking an already-offline node resolves open signal immediately, and resolved key is echoed only once.
+    f.db.prepare("UPDATE nodes SET revoked_at=datetime('now') WHERE node_id='n_worker'").run();
+    f.service.productSignals.recordNodeRevoked('n_worker');
+    expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(false);
+    expect((await f.readSignals()).resolved_object_keys).toContain('node:n_worker');
+    expect((await f.readSignals()).resolved_object_keys).toEqual([]);
+
+    // ON DELETE CASCADE cleans pa_product_signals when PA binding is removed (without touching pa_product_signals directly).
+    for (const tbl of ['pa_policies', 'pa_source_events', 'pa_source_reads', 'pa_contact_rules', 'pa_incidents', 'pa_outbound_deliveries', 'pa_contact_violations']) {
+      try { f.db.prepare(`DELETE FROM ${tbl} WHERE binding_id=?`).run(binding.binding_id); } catch { /* optional table */ }
+    }
+    f.db.prepare('DELETE FROM personal_agent_bindings WHERE binding_id=?').run(binding.binding_id);
+    expect(f.db.prepare('SELECT count(*) AS c FROM pa_product_signals').get()).toEqual({ c: 0 });
   });
 });

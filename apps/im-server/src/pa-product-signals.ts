@@ -132,6 +132,13 @@ export class PaProductSignals {
     return impacted;
   }
 
+  /** Resolve any open offline signal immediately when a node is revoked, even if no socket is connected. */
+  recordNodeRevoked(nodeId: string): void {
+    const node = one(this.pa.db, 'SELECT owner_id FROM nodes WHERE node_id=?', nodeId);
+    if (!node?.owner_id) return;
+    this.recordNodeStatus(String(node.owner_id), nodeId, 'offline', { reason: 'authority_revoked' });
+  }
+
   /** Record a node status change (online / offline / revoked), coalescing per `(binding_id, node:<id>)`. */
   recordNodeStatus(
     ownerId: string,
@@ -148,7 +155,7 @@ export class PaProductSignals {
     const eventIso = this.nowIso(eventMs);
     const nowIso = this.nowIso(currentMs);
     const objectKey = `node:${nodeId}`;
-    let shouldWake = false;
+    let wakeVersion: number | null = null;
 
     transaction(this.pa.db, () => {
       const existing = one(
@@ -173,7 +180,7 @@ export class PaProductSignals {
             .prepare(
               `UPDATE pa_product_signals
                SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
-                   episode_id=NULL, episode_started_at=NULL, eligible_at=NULL,
+                   acked_episode_id=NULL, episode_id=NULL, episode_started_at=NULL, eligible_at=NULL,
                    latest_event_at=?, updated_at=?
                WHERE binding_id=? AND object_key=?`,
             )
@@ -199,17 +206,16 @@ export class PaProductSignals {
         const nextVersion = existing ? Number(existing.signal_version) + 1 : 1;
         const episodeId = randomUUID();
         const eligibleAt = this.nowIso(eventMs + this.nodeOfflineGraceMs);
-        const notifiedVersion = wakePolicy === 'urgent' && this.isBindingEnabled(binding) ? nextVersion : Number(existing?.notified_version ?? 0);
-        shouldWake = wakePolicy === 'urgent' && this.isBindingEnabled(binding);
+        if (wakePolicy === 'urgent' && this.isBindingEnabled(binding)) wakeVersion = nextVersion;
         this.pa.db
           .prepare(
             `INSERT INTO pa_product_signals(
                binding_id, object_key, signal_type, status, wake_policy, signal_version, notified_version, acked_version,
-               episode_id, episode_started_at, eligible_at, coalesced_changes, latest_event_at, payload_json, updated_at
-             ) VALUES(?,?,'node.offline','open',?,?,?,COALESCE(?,0),?,?,?,1,?,?,?)
+               acked_episode_id, episode_id, episode_started_at, eligible_at, coalesced_changes, latest_event_at, payload_json, updated_at
+             ) VALUES(?,?,'node.offline','open',?,?,?,COALESCE(?,0),NULL,?,?,?,1,?,?,?)
              ON CONFLICT(binding_id, object_key) DO UPDATE SET
                status='open', wake_policy=excluded.wake_policy, signal_version=excluded.signal_version,
-               notified_version=excluded.notified_version, episode_id=excluded.episode_id,
+               notified_version=excluded.notified_version, acked_episode_id=NULL, episode_id=excluded.episode_id,
                episode_started_at=excluded.episode_started_at, eligible_at=excluded.eligible_at,
                coalesced_changes=1, latest_event_at=excluded.latest_event_at,
                payload_json=excluded.payload_json, updated_at=excluded.updated_at`,
@@ -219,7 +225,7 @@ export class PaProductSignals {
             objectKey,
             wakePolicy,
             nextVersion,
-            notifiedVersion,
+            Number(existing?.notified_version ?? 0),
             existing ? Number(existing.acked_version) : 0,
             episodeId,
             eventIso,
@@ -236,20 +242,28 @@ export class PaProductSignals {
         existing.wake_policy !== wakePolicy
         || impactedTaskSignature(prevPayload.impacted_tasks ?? []) !== impactedTaskSignature(impacted);
       const nextVersion = changed ? Number(existing.signal_version) + 1 : Number(existing.signal_version);
-      const promotedUrgent = wakePolicy === 'urgent' && nextVersion > Number(existing.notified_version) && this.isBindingEnabled(binding);
-      const notifiedVersion = promotedUrgent ? nextVersion : Number(existing.notified_version);
-      shouldWake = promotedUrgent;
+      const alreadyWoken = Boolean(existing.episode_id && existing.acked_episode_id === existing.episode_id);
+      if (
+        !alreadyWoken
+        && wakePolicy === 'urgent'
+        && nextVersion > Number(existing.notified_version)
+        && this.isBindingEnabled(binding)
+      ) {
+        wakeVersion = nextVersion;
+      }
       this.pa.db
         .prepare(
           `UPDATE pa_product_signals
-           SET wake_policy=?, signal_version=?, notified_version=?, coalesced_changes=coalesced_changes+1,
+           SET wake_policy=?, signal_version=?, coalesced_changes=coalesced_changes+1,
                latest_event_at=?, payload_json=?, updated_at=?
            WHERE binding_id=? AND object_key=?`,
         )
-        .run(wakePolicy, nextVersion, notifiedVersion, eventIso, JSON.stringify(payload), nowIso, binding.binding_id, objectKey);
+        .run(wakePolicy, nextVersion, eventIso, JSON.stringify(payload), nowIso, binding.binding_id, objectKey);
     });
 
-    if (shouldWake) this.pa.wake(binding);
+    if (wakeVersion !== null && this.pa.wake(binding)) {
+      this.markNotified(binding, [{ object_key: objectKey, signal_version: wakeVersion }]);
+    }
   }
 
   /** Re-evaluate open offline-node signals when tasks are created or reassigned onto an offline node. */
@@ -275,7 +289,7 @@ export class PaProductSignals {
     const objectKey = `node:${nodeId}`;
     const currentMs = this.nowMs();
     const nowIso = this.nowIso(currentMs);
-    let shouldWake = false;
+    let wakeVersion: number | null = null;
 
     transaction(this.pa.db, () => {
       const existing = one(
@@ -291,7 +305,17 @@ export class PaProductSignals {
         nodeId,
         ownerId,
       );
-      if (!node || node.status !== 'offline' || node.revoked_at) return;
+      if (!node || node.status !== 'offline' || node.revoked_at) {
+        this.pa.db
+          .prepare(
+            `UPDATE pa_product_signals
+             SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
+                 acked_episode_id=NULL, episode_id=NULL, episode_started_at=NULL, eligible_at=NULL, updated_at=?
+             WHERE binding_id=? AND object_key=?`,
+          )
+          .run(nowIso, binding.binding_id, objectKey);
+        return;
+      }
       const impacted = this.computeImpactedTasks(binding, nodeId, currentMs);
       const wakePolicy = impacted.length > 0 ? 'urgent' : 'piggyback';
       const prevPayload = JSON.parse(String(existing.payload_json)) as { impacted_tasks?: ProductSignalImpactedTask[]; computer_name?: string };
@@ -304,19 +328,19 @@ export class PaProductSignals {
         (typeof node.alias === 'string' && node.alias.trim())
         || (typeof node.node_name === 'string' && node.node_name.trim())
         || nodeId;
-      const promotedUrgent = wakePolicy === 'urgent' && this.isBindingEnabled(binding);
-      const notifiedVersion = promotedUrgent ? nextVersion : Number(existing.notified_version);
-      shouldWake = promotedUrgent;
+      const alreadyWoken = Boolean(existing.episode_id && existing.acked_episode_id === existing.episode_id);
+      if (!alreadyWoken && wakePolicy === 'urgent' && this.isBindingEnabled(binding)) {
+        wakeVersion = nextVersion;
+      }
       this.pa.db
         .prepare(
           `UPDATE pa_product_signals
-           SET wake_policy=?, signal_version=?, notified_version=?, payload_json=?, updated_at=?
+           SET wake_policy=?, signal_version=?, payload_json=?, updated_at=?
            WHERE binding_id=? AND object_key=?`,
         )
         .run(
           wakePolicy,
           nextVersion,
-          notifiedVersion,
           JSON.stringify({ computer_node_id: nodeId, computer_name: computerName, impacted_tasks: impacted }),
           nowIso,
           binding.binding_id,
@@ -324,7 +348,9 @@ export class PaProductSignals {
         );
     });
 
-    if (shouldWake) this.pa.wake(binding);
+    if (wakeVersion !== null && this.pa.wake(binding)) {
+      this.markNotified(binding, [{ object_key: objectKey, signal_version: wakeVersion }]);
+    }
   }
 
   private currentPendingApplicantIds(): string[] {
@@ -427,11 +453,11 @@ export class PaProductSignals {
   }
 
   /**
-   * Check during node heartbeat/reconnect whether an enabled PA has an urgent signal
-   * that is unseen (`signal_version > notified_version`) or past its grace window (`eligible_at <= now`).
+   * Return urgent signals that still need a gateway wake for an unwoken episode
+   * (either unseen `signal_version > notified_version` or past grace window `eligible_at <= now`).
    */
-  hasPendingUrgentWake(binding: Row): boolean {
-    if (!this.isBindingEnabled(binding)) return false;
+  pendingUrgentWakeKeys(binding: Row): Array<{ object_key: string; signal_version: number }> {
+    if (!this.isBindingEnabled(binding)) return [];
     const currentMs = this.nowMs();
     const openNodes = all(
       this.pa.db,
@@ -443,33 +469,46 @@ export class PaProductSignals {
       if (nodeId) this.reevaluateOfflineNode(String(binding.owner_id), nodeId);
     }
 
-    let wake = false;
+    const keys: Array<{ object_key: string; signal_version: number }> = [];
+    const urgents = all(
+      this.pa.db,
+      `SELECT object_key, signal_version, notified_version, acked_version, acked_episode_id, episode_id, eligible_at
+       FROM pa_product_signals
+       WHERE binding_id=? AND status='open' AND wake_policy='urgent'`,
+      binding.binding_id,
+    );
+    for (const row of urgents) {
+      const episodeId = typeof row.episode_id === 'string' && row.episode_id ? row.episode_id : null;
+      if (episodeId && row.acked_episode_id === episodeId) continue;
+      const version = Number(row.signal_version);
+      const notified = Number(row.notified_version);
+      const acked = Number(row.acked_version);
+      const eligibleMs = parseIsoMs(row.eligible_at);
+      const unseen = version > notified;
+      const dueUnacked = eligibleMs !== null && eligibleMs <= currentMs && acked < version;
+      if (unseen || dueUnacked) {
+        keys.push({ object_key: String(row.object_key), signal_version: version });
+      }
+    }
+    return keys;
+  }
+
+  /** Advance notified_version only after IM actually delivered a wakeup frame to an online PA node. */
+  markNotified(binding: Row, entries: ReadonlyArray<{ object_key: string; signal_version: number }>): void {
+    if (!entries.length) return;
     transaction(this.pa.db, () => {
-      const urgents = all(
-        this.pa.db,
-        `SELECT object_key, signal_version, notified_version, acked_version, eligible_at
-         FROM pa_product_signals
-         WHERE binding_id=? AND status='open' AND wake_policy='urgent'`,
-        binding.binding_id,
+      const stmt = this.pa.db.prepare(
+        'UPDATE pa_product_signals SET notified_version=max(notified_version, ?) WHERE binding_id=? AND object_key=?',
       );
-      for (const row of urgents) {
-        const version = Number(row.signal_version);
-        const notified = Number(row.notified_version);
-        const acked = Number(row.acked_version);
-        const eligibleMs = parseIsoMs(row.eligible_at);
-        const unseen = version > notified;
-        const dueUnacked = eligibleMs !== null && eligibleMs <= currentMs && acked < version;
-        if (unseen || dueUnacked) {
-          wake = true;
-          if (unseen) {
-            this.pa.db
-              .prepare('UPDATE pa_product_signals SET notified_version=? WHERE binding_id=? AND object_key=?')
-              .run(version, binding.binding_id, row.object_key);
-          }
-        }
+      for (const entry of entries) {
+        stmt.run(entry.signal_version, binding.binding_id, entry.object_key);
       }
     });
-    return wake;
+  }
+
+  /** Check whether an enabled PA has an unwoken urgent signal that needs a gateway wakeup. */
+  hasPendingUrgentWake(binding: Row): boolean {
+    return this.pendingUrgentWakeKeys(binding).length > 0;
   }
 
   /** Live permission-verified projection of pending product clues for an authenticated PA node. */
@@ -518,18 +557,27 @@ export class PaProductSignals {
               this.pa.db
                 .prepare(
                   `UPDATE pa_product_signals
-                   SET status='resolved', signal_version=signal_version+1, payload_json=?, updated_at=?
+                   SET status='resolved', signal_version=signal_version+1, acked_version=signal_version+1,
+                       payload_json=?, updated_at=?
                    WHERE binding_id=? AND object_key=?`,
                 )
                 .run(JSON.stringify({ pending_count: 0, pending_fingerprint: '' }), nowIso, binding.binding_id, objectKey);
               resolvedKeys.push(objectKey);
             } else if (version > acked) {
+              this.pa.db
+                .prepare('UPDATE pa_product_signals SET acked_version=signal_version WHERE binding_id=? AND object_key=?')
+                .run(binding.binding_id, objectKey);
               resolvedKeys.push(objectKey);
             }
             continue;
           }
           if (row.status !== 'open') {
-            if (version > acked) resolvedKeys.push(objectKey);
+            if (version > acked) {
+              this.pa.db
+                .prepare('UPDATE pa_product_signals SET acked_version=signal_version WHERE binding_id=? AND object_key=?')
+                .run(binding.binding_id, objectKey);
+              resolvedKeys.push(objectKey);
+            }
             continue;
           }
           if (version > acked) {
@@ -560,18 +608,27 @@ export class PaProductSignals {
                 .prepare(
                   `UPDATE pa_product_signals
                    SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
+                       acked_version=signal_version+1, acked_episode_id=NULL,
                        episode_id=NULL, episode_started_at=NULL, eligible_at=NULL, updated_at=?
                    WHERE binding_id=? AND object_key=?`,
                 )
                 .run(nowIso, binding.binding_id, objectKey);
               resolvedKeys.push(objectKey);
             } else if (version > acked) {
+              this.pa.db
+                .prepare('UPDATE pa_product_signals SET acked_version=signal_version WHERE binding_id=? AND object_key=?')
+                .run(binding.binding_id, objectKey);
               resolvedKeys.push(objectKey);
             }
             continue;
           }
           if (row.status !== 'open') {
-            if (version > acked) resolvedKeys.push(objectKey);
+            if (version > acked) {
+              this.pa.db
+                .prepare('UPDATE pa_product_signals SET acked_version=signal_version WHERE binding_id=? AND object_key=?')
+                .run(binding.binding_id, objectKey);
+              resolvedKeys.push(objectKey);
+            }
             continue;
           }
           const impacted = this.computeImpactedTasks(binding, nodeId, currentMs);
@@ -658,16 +715,20 @@ export class PaProductSignals {
         if (!objectKey || version === null) fail(422, 'invalid_product_signal_ack');
         const row = one(
           this.pa.db,
-          'SELECT signal_version, acked_version FROM pa_product_signals WHERE binding_id=? AND object_key=?',
+          'SELECT status, signal_version, acked_version, episode_id, acked_episode_id FROM pa_product_signals WHERE binding_id=? AND object_key=?',
           binding.binding_id,
           objectKey,
         );
         if (!row) continue;
         const clamped = Math.min(version, Number(row.signal_version));
         const nextAcked = Math.max(Number(row.acked_version), clamped);
+        const nextAckedEpisode =
+          row.status === 'open' && typeof row.episode_id === 'string' && row.episode_id
+            ? row.episode_id
+            : row.acked_episode_id;
         this.pa.db
-          .prepare('UPDATE pa_product_signals SET acked_version=? WHERE binding_id=? AND object_key=?')
-          .run(nextAcked, binding.binding_id, objectKey);
+          .prepare('UPDATE pa_product_signals SET acked_version=?, acked_episode_id=? WHERE binding_id=? AND object_key=?')
+          .run(nextAcked, nextAckedEpisode ?? null, binding.binding_id, objectKey);
         acknowledged.push({ object_key: objectKey, signal_version: nextAcked });
       }
     });

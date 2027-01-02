@@ -629,6 +629,7 @@ CREATE TABLE IF NOT EXISTS pa_product_signals (
  signal_version INTEGER NOT NULL DEFAULT 1,
  notified_version INTEGER NOT NULL DEFAULT 0,
  acked_version INTEGER NOT NULL DEFAULT 0,
+ acked_episode_id TEXT,
  episode_id TEXT,
  episode_started_at TEXT,
  eligible_at TEXT,

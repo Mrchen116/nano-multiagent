@@ -198,6 +198,7 @@ describe('PA ProductSignalStore, piggyback, and bounded urgent wakes', () => {
       },
     };
 
+    let readCalls = 0;
     const assembled = assemblePersonalAssistantRuntime({
       nodeId: 'n_pa',
       ownerId: 'owner',
@@ -212,6 +213,7 @@ describe('PA ProductSignalStore, piggyback, and bounded urgent wakes', () => {
         ready: true,
         async request(type) {
           if (type === 'pa.product_signals.read') {
+            readCalls += 1;
             if (serverRecovered) {
               return { type: `${type}.result`, payload: { ok: true, result: { signals: [], resolved_object_keys: ['node:n_work'], revoked_object_keys: ['team:join_requests'], next_eligible_at: null } } };
             }
@@ -246,8 +248,9 @@ describe('PA ProductSignalStore, piggyback, and bounded urgent wakes', () => {
     });
 
     try {
-      // At t0, sync records next_eligible_at without waking.
+      // At t0, sync records next_eligible_at without waking, and does NOT double-call pa.product_signals.read.
       await assembled.globalAgent.recoverPersonalObservations();
+      expect(readCalls).toBe(1);
       expect(submissions).toHaveLength(0);
       expect(store.productSignals.nextEligibleAt('pa')).toBe(Date.parse(eligibleIso));
 
@@ -266,7 +269,7 @@ describe('PA ProductSignalStore, piggyback, and bounded urgent wakes', () => {
       expect(submissions).toHaveLength(2);
       expect(submissions[1]!.text).toContain('delivery="urgent_wake"');
       expect(submissions[1]!.text).toContain('local_time="2026-12-30T18:05:00+08:00"');
-      expect(submissions[1]!.text).toContain('owner_target="user:');
+      expect(submissions[1]!.text).toContain('owner_target="dm-owner"');
       expect(submissions[1]!.text).toContain('computer_node_id="n_work"');
       expect(submissions[1]!.text).toContain('"ref":"g1:t1"');
 
@@ -318,5 +321,23 @@ describe('PA ProductSignalStore, piggyback, and bounded urgent wakes', () => {
     expect(rendered).not.toContain('object_key');
     expect(rendered).not.toContain('node_management(action=');
     expect(rendered).toContain('live node/task query tools are currently disabled');
+
+    // When crewden + node_management are enabled but task_graph is disabled, omit task.nodes verify call.
+    const noTaskGraph = renderProductEventClues({
+      signals: [{
+        object_key: 'node:n_1', signal_type: 'node.offline', signal_version: 7, wake_policy: 'urgent',
+        episode_id: 'ep-x', offline_since: '2026-12-30T10:00:00.000Z', eligible_at: '2026-12-30T10:05:00.000Z',
+        computer_node_id: 'n_1', computer_name: 'Studio', coalesced_changes: 2, latest_event_at: '2026-12-30T10:00:00.000Z',
+        impacted_tasks: [{ ref: 'g9:t9', graph_id: 'g9', node_id: 't9', title: 'Deploy', status: 'doing', assignee_agent_id: 'a2' }],
+      }],
+      delivery: 'urgent_wake',
+      localTime: '2026-12-30T18:05:00+08:00',
+      timeZone: 'Asia/Shanghai',
+      ownerTarget: 'c_owner_dm',
+      toolAllowlist: ['crewden', 'node_management'],
+      taskGraphEnabled: false,
+    });
+    expect(noTaskGraph).toContain('node_management(action="get"');
+    expect(noTaskGraph).not.toContain('operation="task.nodes"');
   });
 });

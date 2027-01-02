@@ -353,6 +353,7 @@ export class Gateway {
   }
 
   revokeNode(id: string) {
+    this.ctx.personal?.productSignals.recordNodeRevoked(id);
     const connection = this.nodes.get(id);
     if (!connection) return;
     this.disconnect(connection, 'authority_revoked');

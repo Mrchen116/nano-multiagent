@@ -1040,6 +1040,7 @@ export class GlobalAgent {
       localTime: formatZonedIso(nowMs, timeZone),
       timeZone,
       toolAllowlist: config.toolAllowlist,
+      taskGraphEnabled: config.features?.task_graph !== false,
     });
     const receipts: ProductSignalReceipt[] = pending.map(signal => ({
       object_key: signal.object_key,
@@ -1061,14 +1062,14 @@ export class GlobalAgent {
   }
 
   /** Submit at most one idle urgent wake per offline episode after live IM re-verification. */
-  async wakeProductSignals(config: AgentConfiguration): Promise<void> {
+  async wakeProductSignals(config: AgentConfiguration, options?: { skipSync?: boolean }): Promise<void> {
     if (!config.personal || this.stopped || this.recoveryHolds.has(config.agentId)) return;
     if (!this.options.store.lifecycle.allowed(config.agentId) || this.productSignalWaking.has(config.agentId)) return;
     this.productSignalWaking.add(config.agentId);
     try {
       await this.options.store.lifecycle.run(config.agentId, undefined, async () => {
         if (this.stopped || this.recoveryHolds.has(config.agentId)) return;
-        await this.syncProductSignals(config);
+        if (!options?.skipSync) await this.syncProductSignals(config);
         const nowMs = this.clockNow();
         const dueUrgent = this.options.store.productSignals.pendingUrgent(config.agentId, nowMs);
         if (!dueUrgent.length) return;
@@ -1086,7 +1087,7 @@ export class GlobalAgent {
           return;
         }
         const timeZone = resolveEffectiveTimeZone(this.options.store.ownerTimezone);
-        const ownerTarget = `user:${this.options.store.toolReferences.userRef(config.agentId, config.personal!.ownerId)}`;
+        const ownerTarget = this.options.store.toolReferences.conversationRef(config.agentId, config.personal!.conversationId);
         const text = renderProductEventClues({
           signals: dueUrgent,
           delivery: 'urgent_wake',
@@ -1094,6 +1095,7 @@ export class GlobalAgent {
           timeZone,
           ownerTarget,
           toolAllowlist: config.toolAllowlist,
+          taskGraphEnabled: config.features?.task_graph !== false,
         });
         const submitted = await this.options.runtime.request('session.submit', {
           sessionId: binding.sessionId,
@@ -1605,7 +1607,7 @@ export class GlobalAgent {
         }
         if (this.options.inbox.wakePending(config.agentId)!==undefined) await this.wake(config,await this.main(config));
         await this.syncProductSignals(config).catch(this.options.onError);
-        await this.wakeProductSignals(config).catch(this.options.onError);
+        await this.wakeProductSignals(config, { skipSync: true }).catch(this.options.onError);
         });
         } catch(error) { this.options.onError(error); }
       }
