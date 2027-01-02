@@ -2,7 +2,7 @@
 
 - **Change Unit**: `feat-1279-desktop-notification-modes`（Desktop 三档桌面通知弹窗模式、托盘/菜单栏快捷暂停与 macOS 顶部菜单栏未读红点）
 - **Branch**: `unit/feat-1279-desktop-notification-modes`
-- **受审版本**: `a3d8ba550`（`validated_at: a3d8ba550`, `origin/develop` `7ef65066d` ... `a3d8ba550`）
+- **受审版本**: `87c3f404a`（`validated_at: 87c3f404a`, `origin/develop` `7ef65066d` ... `87c3f404a`）
 - **Reviewer**: 独立 Gate 4 审查子代理（`76e10ba4-de46-4657-9bcd-2614b3bb1c5b`）
 - **执行能力组合**: `change-code-review`（`full` + `corrected-delta`）+ `frontend-experience-review` + `product-journey-review`
 - **最终结论**: **`Approved`**（`0 CRITICAL`, `0 WARNING`, `0 INFO`）
@@ -44,6 +44,13 @@
 ## 4. 桌面原生验收表
 
 桌面操作范围：通知、托盘
+
+## 五端对齐留痕
+
+| 场景/端 | 判断 | 测试 | 理由 |
+| --- | --- | --- | --- |
+| settings/Web | retained | src/IM/frontend/src/features/settings/agents/agent-edit.test.tsx | 桌面通知弹窗模式为 Desktop 专属本机配置，普通 Web 浏览器明确隐藏该卡片，既有助手设置页行为不变 |
+| settings/iOS | retained | src/IM/ios/Tests/AgentContractsTests.swift | 桌面通知弹窗模式仅控制 macOS / Windows 桌面端本地弹窗与托盘/菜单栏红点，iOS 通知由系统推送设置独立控制，无需改动 iOS 端 |
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 | --- | --- | --- | --- | --- | --- | --- |
