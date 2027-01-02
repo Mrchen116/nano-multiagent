@@ -910,9 +910,9 @@ export class EventSourceService {
         .run(JSON.stringify(cfg), sealed.envelopeJson, sealed.keyId, nextSecretRev, nextSourceRev, at, source.source_id);
       this.ctx.db
         .prepare(
-          `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,error_code,error_message,last_alert_key,received_at)
-           VALUES(?,?,?,'',0,'starting',NULL,NULL,NULL,?)
-           ON CONFLICT(source_id) DO UPDATE SET runtime_state='starting', error_code=NULL, error_message=NULL, last_alert_key=NULL, received_at=excluded.received_at`,
+          `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,health_phase,incident_id,next_probe_at,error_code,error_message,last_alert_key,received_at)
+           VALUES(?,?,?,'',0,'starting','starting',NULL,NULL,NULL,NULL,NULL,?)
+           ON CONFLICT(source_id) DO UPDATE SET observed_revision=excluded.observed_revision, runtime_state='starting', health_phase='starting', incident_id=NULL, next_probe_at=NULL, error_code=NULL, error_message=NULL, last_alert_key=NULL, received_at=excluded.received_at`,
         )
         .run(source.source_id, source.node_id, nextSourceRev, at);
       this.bumpManifestHead(source.node_id, source.owner_id);

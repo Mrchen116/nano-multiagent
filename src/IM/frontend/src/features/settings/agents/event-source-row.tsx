@@ -58,7 +58,7 @@ function SourceRecentEvents({ agentId, sourceId }: { agentId: string; sourceId: 
               <span
                 className={
                   item.delivery_mode === "immediate_wake"
-                    ? "rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700"
+                    ? "rounded-full bg-[var(--im-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--im-tint-fg)]"
                     : "rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
                 }
               >
@@ -214,7 +214,7 @@ export function EventSourceRow({
             disabled={writesDisabled || togglePending}
             onClick={onToggleEnabled}
             className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-              source.enabled ? "bg-[var(--im-accent)]" : "bg-slate-300"
+              source.enabled ? "bg-[var(--im-action)]" : "bg-slate-300"
             }`}
           >
             <span
@@ -320,7 +320,7 @@ export function EventSourceRow({
                 ) : null}
                 <button
                   type="button"
-                  className="rounded-md bg-[var(--im-accent)] px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-50"
+                  className="rounded-md bg-[var(--im-action)] px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-50"
                   disabled={writesDisabled || reauthPending}
                   onClick={onReauth}
                 >

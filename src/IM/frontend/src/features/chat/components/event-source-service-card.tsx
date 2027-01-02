@@ -78,7 +78,7 @@ export function EventSourceServiceCard({ card }: EventSourceServiceCardProps) {
         <span className="text-slate-400">{t("agents.eventSources.serviceCard.mutedNote")}</span>
         <Link
           to={card.settings_path}
-          className="font-medium text-[var(--im-accent)] hover:underline"
+          className="font-medium text-[var(--im-action)] hover:underline"
         >
           {t("agents.eventSources.serviceCard.openSettings")}
         </Link>

@@ -85,7 +85,7 @@ export function EventSourceModal({
           </h3>
           <button
             type="button"
-            className="text-[13px] font-medium text-[var(--im-accent)] hover:underline"
+            className="text-[13px] font-medium text-[var(--im-action)] hover:underline"
             onClick={onClose}
           >
             {t("agents.eventSources.actions.close")}
@@ -94,7 +94,7 @@ export function EventSourceModal({
 
         {modal.mode === "create" ? (
           <>
-            <div className="mt-4 flex flex-col gap-2 rounded-xl border border-purple-200 bg-purple-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mt-4 flex flex-col gap-2 rounded-xl border border-[var(--im-tint-border)] bg-[var(--im-tint-surface)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-semibold text-slate-900">
                   {t("agents.eventSources.modal.recommendTitle")}
@@ -107,7 +107,7 @@ export function EventSourceModal({
                 type="button"
                 data-testid="event-source-modal-chat-assist"
                 onClick={onChatAssist}
-                className="shrink-0 rounded-lg bg-[var(--im-accent)] px-3 py-1.5 text-[12px] font-medium text-white transition hover:opacity-95"
+                className="shrink-0 rounded-lg bg-[var(--im-action)] px-3 py-1.5 text-[12px] font-medium text-white transition hover:opacity-95"
               >
                 {t("agents.eventSources.chatAssist")}
               </button>
@@ -129,7 +129,7 @@ export function EventSourceModal({
                     data-testid={`event-source-type-${type}`}
                     className={`rounded-xl border p-3 text-left transition ${
                       selected
-                        ? "border-[var(--im-accent)] bg-purple-50/60"
+                        ? "border-[var(--im-action)] bg-[var(--im-tint-surface)]"
                         : "border-slate-200 bg-white hover:border-slate-300"
                     }`}
                     onClick={() => {
@@ -454,7 +454,7 @@ export function EventSourceModal({
               disabled={saving}
               data-testid="event-source-modal-submit"
               onClick={() => onSubmit(modal)}
-              className="rounded-lg bg-[var(--im-accent)] px-4 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
+              className="rounded-lg bg-[var(--im-action)] px-4 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
             >
               {saving
                 ? t("agents.eventSources.actions.saving")

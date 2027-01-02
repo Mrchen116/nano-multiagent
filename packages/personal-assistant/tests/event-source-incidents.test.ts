@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ChannelKey } from '@nano/channels';
+import { eventSecretAad } from '@nano/product-contracts/event-sources';
 import type { EventSourceManifest, ManagedEventSourceItem } from '@nano/product-contracts';
 import {
   EventInboxStore,
@@ -306,5 +307,55 @@ describe('EventSourceIncidentStore & ManagedEventSources storm protection', () =
     expect(p1.events.length + p2.events.length).toBe(25);
 
     inbox.close();
+  });
+
+  it('binds managed-artifact digest into sealed-v2 reseal and redacts secrets in commitPollBatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nano-es-seal-'));
+    cleanupDirs.push(dir);
+    const key = await ChannelKey.load(join(dir, 'key.pem'));
+    const inbox = new EventInboxStore(join(dir, 'inbox.sqlite'));
+    const cfgV1 = { runtime: 'node' as const, entry_filename: 'poll.mjs', artifact_ref: 'stage:v1', artifact_digest: 'a'.repeat(64), poll_interval_seconds: 60 };
+    const cfgV2 = { runtime: 'node' as const, entry_filename: 'poll.mjs', artifact_ref: 'stage:v2', artifact_digest: 'b'.repeat(64), poll_interval_seconds: 60 };
+    const aadV1 = eventSecretAad(
+      { owner_id: 'owner-1', node_id: 'node-1', agent_id: 'agent-1', source_id: 'es-1', source_type: 'local_plugin', secret_revision: 1 },
+      key.registration.credential_key_id,
+      cfgV1,
+    );
+    const envV1 = key.sealSecret('event-source', { API_TOKEN: 'tok_super_secret/42' }, aadV1);
+    let cb!: EventSourceCallbacks;
+    let openedSecret: Record<string, string> = {};
+    const managed = new ManagedEventSources(join(dir, 'es.sqlite'), {
+      nodeId: 'node-1', ownerId: 'owner-1', key, eventInbox: inbox,
+      hasAgent: () => true, isAgentEnabled: () => true,
+      relay: { ready: true, request: async type => ({ type: `${type}.ok`, payload: {} }) },
+      create: (_s, sec, callbacks) => { openedSecret = sec; cb = callbacks; return { start: async () => {}, stop: async () => {} }; },
+      onEvent: async () => 'inbox', onError: () => {},
+    });
+    try {
+      await managed.reconcile(makeManifest([makeSource({ source_revision: 1, secret_revision: 1, secret_key_id: key.registration.credential_key_id, config: cfgV1, secret_envelope: envV1 })], 1));
+      expect(openedSecret).toEqual({ API_TOKEN: 'tok_super_secret/42' });
+
+      // Redacts raw & URL-encoded secrets inside commitPollBatch before persisting to inbox.
+      await cb.commitPollBatch!({
+        scope_generation: 1, cursor: 'c1', coverage_complete: true,
+        events: [{ external_event_id: 'e-sec', delivery_mode: 'silent_inbox', title: 'Leak tok_super_secret/42', summary: encodeURIComponent('tok_super_secret/42') }],
+      });
+      const stored = inbox.list('agent-1', { source_id: 'es-1', status: 'all', limit: 10 }).events[0]!;
+      expect(stored.title).toBe('Leak [redacted]');
+      expect(stored.summary).toBe('[redacted]');
+
+      // Swapping artifact_digest with old sealed-v2 envelope fails decryption until resealed for cfgV2.
+      const resealed = managed.reseal({ agent_id: 'agent-1', source_id: 'es-1', key_id: key.registration.credential_key_id, source_revision: 1, secret_revision: 1, config: cfgV2 });
+      expect(resealed.envelope).toBeDefined();
+      await managed.reconcile(makeManifest([makeSource({ source_revision: 2, secret_revision: 2, secret_key_id: key.registration.credential_key_id, config: cfgV2, secret_envelope: resealed.envelope! })], 2));
+      expect(openedSecret).toEqual({ API_TOKEN: 'tok_super_secret/42' });
+      // Tampered digest with v2 envelope must fail decrypt.
+      openedSecret = {};
+      await managed.reconcile(makeManifest([makeSource({ source_revision: 3, secret_revision: 2, secret_key_id: key.registration.credential_key_id, config: { ...cfgV2, artifact_digest: 'c'.repeat(64) }, secret_envelope: resealed.envelope! })], 3));
+      expect(openedSecret).toEqual({});
+    } finally {
+      await managed.stop();
+      inbox.close();
+    }
   });
 });

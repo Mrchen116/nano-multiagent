@@ -258,6 +258,7 @@ struct AgentEventSourcesView: View {
                 )
             )
             .labelsHidden()
+            .tint(NanoTheme.toggleOn)
             .disabled(busy || !nodeOnline)
 
             Menu {
