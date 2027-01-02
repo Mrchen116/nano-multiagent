@@ -311,10 +311,7 @@ final class AppModel {
         chat = nil
         chatPartition = nil
         AgentCapabilityQueueStore.shared.resetAll()
-        ActiveAgentConfigScreen.activeAgentID = nil
-        ActiveAgentConfigScreen.activeViewToken = nil
-        ActiveAgentConfigScreen.cachedDisplayNames.removeAll()
-        ActiveAgentConfigScreen.cachedDesktopContext.removeAll()
+        ActiveAgentConfigScreen.clearCachedState()
     }
 
     /// Two phases on purpose: the local start must not wait for any network round trip, and a

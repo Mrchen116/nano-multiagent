@@ -48,6 +48,13 @@ enum ActiveAgentConfigScreen {
     static var activeViewToken: UUID?
     static var cachedDisplayNames: [String: String] = [:]
     static var cachedDesktopContext: [String: DesktopContext] = [:]
+
+    static func clearCachedState() {
+        activeAgentID = nil
+        activeViewToken = nil
+        cachedDisplayNames.removeAll()
+        cachedDesktopContext.removeAll()
+    }
 }
 
 enum AgentConfigSaveOutcome: Equatable {

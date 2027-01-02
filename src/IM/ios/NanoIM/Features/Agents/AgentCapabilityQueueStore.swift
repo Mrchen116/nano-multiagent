@@ -226,7 +226,7 @@ final class AgentCapabilityQueueStore: ObservableObject {
     func enqueue(agentID: String, actions: [CapabilityAction], hasServerPending: Bool = false) {
         guard let primary = actions.first else { return }
         let targetKey = primary.kind + ":" + primary.name
-        var list = items(for: agentID)
+        let list = items(for: agentID)
         let hasWaiting = list.contains { $0.phase == .waitingIdle || $0.phase == .verifying }
             || hasServerPending
             || (runtimes[agentID]?.blockedByForeignPending ?? false)
