@@ -45,14 +45,14 @@ Platform-Parity-Exempt: 仅修复 iOS 原生单例 `AgentCapabilityQueueStore` �
 
 ## 修复
 
-- [`src/IM/ios/NanoIM/Features/Agents/AgentCapabilityQueueStore.swift`](../../../../../src/IM/ios/NanoIM/Features/Agents/AgentCapabilityQueueStore.swift)：
+- [`src/IM/ios/NanoIM/Features/Agents/AgentCapabilityQueueStore.swift`](../../../../src/IM/ios/NanoIM/Features/Agents/AgentCapabilityQueueStore.swift)：
   - 新增单调递增 `sessionGeneration: UInt64` 与在途任务表 `activeTasks: [UUID: Task<Void, Never>]` 及 `launchTrackedTask` 辅助方法，统一纳管内部派生的 `drain` 与 `reconcileInBackground` 任务；
   - `resetAll()` 自增 `sessionGeneration`（`&+= 1`），取消全部 `busyRevealTask` 与 `activeTasks` 并清空全部状态；
   - 在 `drain()`、`reconcileInBackground()`、`reconcileAllInBackground()` 及 `busyRevealTask` 的每个 `await` 恢复点严格校验 `sessionGeneration == capturedGeneration`（及 `!Task.isCancelled`），失配立即退出，杜绝旧请求写回 `runtimes`、触发回调、污染新会话或发起二次后台 GET；
   - 在 `drain()` 的 `catch` 分支显式识别 `CancellationError` / `URLError(.cancelled)` / `NSURLErrorCancelled`，安全重置在途标志、移除被取消的 `.applying` 项并通知本地状态回落到 `serverBase` 后直接返回，既不落入未知断连 `.verifying` 兜底分支、不发起后台 GET，也不在同代次取消（如 `Session.updateLANAddress()`）时残留永久 `.applying` 僵尸项；同时保留真实传输异常走 `.verifying` 核对的行为。
-- [`src/IM/ios/NanoIM/App/NanoIMApp.swift`](../../../../../src/IM/ios/NanoIM/App/NanoIMApp.swift)：
+- [`src/IM/ios/NanoIM/App/NanoIMApp.swift`](../../../../src/IM/ios/NanoIM/App/NanoIMApp.swift)：
   - `clearChat()` 中同步清理 `ActiveAgentConfigScreen.activeAgentID`、`ActiveAgentConfigScreen.activeViewToken`、`cachedDisplayNames` 与 `cachedDesktopContext`。
-- [`src/IM/ios/Tests/AgentCapabilityQueueStoreTests.swift`](../../../../../src/IM/ios/Tests/AgentCapabilityQueueStoreTests.swift)：
+- [`src/IM/ios/Tests/AgentCapabilityQueueStoreTests.swift`](../../../../src/IM/ios/Tests/AgentCapabilityQueueStoreTests.swift)：
   - 新增 4 个确定性回归测试（3 个基于 `CheckedContinuation` 的延迟请求回归 + 1 个同代次取消竞态回归），覆盖迟到 PATCH 成功 / `CancellationError` / `URLError(.cancelled)` / `APIError`、同代次取消清理 `.applying` 且不触发 `.verifying`/GET、迟到后台 GET，以及新会话复用同一 `agentID` 时旧请求不覆盖 `serverBase` 也不误删新队列项。
 
 ## 验证
