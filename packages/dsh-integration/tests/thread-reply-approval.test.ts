@@ -173,8 +173,9 @@ describe('thread-delegated worker approval invariants', () => {
   it('builds iterable RetainedInstructions ({ units, incomplete: false }) inside CodexApproval.review for threadReplyEvidence', async () => {
     const ctx = new Context();
     ctx.provide('agents' as any, {});
+    ctx.provide('sessionData' as any, {});
     ctx.provide('llm' as any, {});
-    ctx.provide('tools' as any, { schemas: () => [] });
+    ctx.provide('tools' as any, { getRegistration: () => undefined, getAll: () => [] });
     ctx.provide('systemPrompt' as any, {});
     ctx.provide('approval' as any, {});
     ctx.provide('workingDirectory' as any, { get: () => '/tmp' });

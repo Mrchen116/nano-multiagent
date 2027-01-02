@@ -146,7 +146,7 @@ export class NativeTrajectory {
       value = await controller.projections({ sessionId: SessionId(observer.scope.sessionId) }, signal);
     } else if (request.method === 'session/page') {
       if (!Number.isInteger(args.throughSeq) || args.throughSeq > observer.cursor) throw new Error('trajectory_invalid_history_cut');
-      value = await controller.page({ ...this.window(args, 5), address: observer.address, throughSeq: args.throughSeq, beforeSeq: args.beforeSeq }, signal);
+      value = await controller.events({ ...this.window(args, 5), address: observer.address, throughSeq: args.throughSeq, beforeSeq: args.beforeSeq }, signal);
     } else if (request.method === 'trajectory/attachment-source') {
       const sources = [];
       let sessionId = observer.scope.sessionId;
@@ -304,7 +304,7 @@ export class NativeTrajectory {
       } else {
         using cut = await this.ctx.sessionQuery.observeSession(id, { signal });
         if (changed || this.ctx.sessions.get(id)) throw new Error('generation_changed');
-        const page = await controller.page({ ...this.window(request), address: observer.address, throughSeq: cut.cursor }, signal);
+        const page = await controller.events({ ...this.window(request), address: observer.address, throughSeq: cut.cursor }, signal);
         if (changed || this.ctx.sessions.get(id)) throw new Error('generation_changed');
         observer.cursor = cut.cursor;
         yield withoutInlineImages({ type: 'snapshot', header: cut.header, ...page, cursor: cut.cursor,

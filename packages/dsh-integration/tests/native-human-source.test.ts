@@ -84,7 +84,8 @@ export function apply(ctx){
     // Runtime snapshots now precede input: identify the child prompt, not the first user-role message.
     const childPrompts = child.filter((e: any) => e.type === 'user/message' && e.data.content.some((block: any) => block.type === 'text' && block.text === 'goal-child'));
     expect(childPrompts).toHaveLength(1);
-    expect(childPrompts[0].data.source).toEqual({ kind: 'user' });
+    expect(childPrompts[0].data.source).toEqual({ kind: 'agent-message', form: 'relay', senderSessionId: 'parent' });
+    expect(childPrompts[0].data.content[0].text).toBe('Agent lead sent a message: ');
     expect(JSON.stringify(child.filter((e: any) => e.type === 'tool/result'))).toContain('this goal operation requires a direct human turn on a top-level agent');
     await ensure('repeat');
     await submit('repeat', 'repeat-start'); await submit('repeat', 'repeat-human');

@@ -33,6 +33,15 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8')), session=String(req.headers['x-agent-session-id']);
     requests.push({session,body});
     const command=messages(body).findLast((m:any)=>m.role==='user'&&m.content.some((b:any)=>b.text?.startsWith('PREFIX_COMMAND_')))?.content.find((b:any)=>b.text?.startsWith('PREFIX_COMMAND_')).text;
+    // Fork in a later step of the same turn: the child inherits the completed
+    // read, but must not see the uncompleted fork batch that created it.
+    if (session==='root' && command==='PREFIX_COMMAND_seeded' && !issued.has('read')) {
+      issued.add('read');
+      const read=beginAnthropicReply(res, 'read-prefix');
+      read.blocks([{type:'tool_use', id:'read-prefix', name:'read', input:{file_path:join(home,'turn.txt')}}]);
+      read.finish('tool_use',4);
+      return;
+    }
     const fork=session==='root'&&command&&!issued.has(command);
     if(fork)issued.add(command);
     const reply = beginAnthropicReply(res, 'fixture-'+requests.length);
@@ -44,7 +53,7 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
   const binding={sessionId:'root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
   const config={agentId:'a',displayName:'Prefix Agent',revision:'1',workspace:home,mode,provider:'wire',model:'fixture',
     executionNode:{id:'node-air',name:'Air'},
-    toolAllowlist:['subagent_fork','plugin_manager','memory_maintenance','send_message','inbox','conversations','task_graph','personal_sources','schedule_create','schedule_list','schedule_view','schedule_edit'],
+    toolAllowlist:['subagent_fork','read','plugin_manager','memory_maintenance','send_message','inbox','conversations','task_graph','personal_sources','schedule_create','schedule_list','schedule_view','schedule_edit'],
     features:{task_graph:true,intelligent_ui:true,dreaming:true,cron_scheduling:true},approval:{dangerouslySkipPermissions:true},
     ...(personal?{personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1}}:{}),
   };
@@ -73,6 +82,9 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
     expect(system(child!.body)).toEqual(system(parent.body));
     expect(JSON.stringify(child!.body.messages)).not.toContain('working directory changed');
     expect(JSON.stringify(child!.body)).toContain('FORK_PREFIX_TASK');
+    const assignment = messages(child!.body).findLast((m:any) => JSON.stringify(m.content).includes('FORK_PREFIX_TASK'));
+    expect(JSON.stringify(assignment)).toContain('only the root handles Inbox');
+    expect(JSON.stringify(assignment)).toContain('do not grant you the root permissions');
     return {parent:parent.body,child:child!.body};
   };
   try{
@@ -88,7 +100,13 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
       && block.text?.includes('download_attachment'))).toBe(true);
     expect(JSON.stringify(first.child.messages)).not.toContain('PREFIX_COMMAND_empty');
     const completedParent=requests.filter(r=>r.session==='root').at(-1)!.body;
+    await writeFile(join(home,'turn.txt'),'COMPLETED_STEP_BEFORE_FORK');
     const seeded=await submit('seeded');
+    expect(JSON.stringify(seeded.child.messages)).toContain('PREFIX_COMMAND_seeded');
+    expect(JSON.stringify(seeded.child.messages)).toContain('COMPLETED_STEP_BEFORE_FORK');
+    const toolNames=(payload:any) => messages(payload).flatMap((m:any)=>m.content)
+      .filter((b:any)=>b.type==='tool_use').map((b:any)=>b.name);
+    expect(toolNames(seeded.child)).toEqual([...toolNames(completedParent), 'read']);
     expect(messages(seeded.child).slice(0,messages(completedParent).length)).toEqual(messages(completedParent));
     const beforeRestart=requests.filter(r=>r.session==='root').at(-1)!.body;
     await client!.shutdown();client=undefined;await start();

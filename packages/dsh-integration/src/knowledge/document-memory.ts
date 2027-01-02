@@ -20,7 +20,7 @@ export function resolveMemoryConsolidationRole(config: Pick<AgentConfiguration, 
   return config.mode === 'global' ? 'global_expert' : 'single_thread_expert';
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'runtime-context': { kind: 'runtime-context' } & ContextFormed;
   }

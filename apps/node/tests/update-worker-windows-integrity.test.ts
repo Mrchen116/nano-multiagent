@@ -55,7 +55,10 @@ async function createDesktopFixture() {
   const app = await archive('app', {
     '.nano-release.json': JSON.stringify(meta),
     'workspaces.json': JSON.stringify({ 'node_modules/@nano/dsh-integration': 'packages/dsh-integration' }),
-    'packages/dsh-integration/client.js': 'export const healthy = true;\n',
+    // Match the shipped package boundary so a missing client cannot resolve via pnpm's NODE_PATH.
+    'packages/dsh-integration/package.json': JSON.stringify({type: 'module', exports: {'./client': './lib/client.js'}}),
+    'node_modules/@nano/channels/index.js': '',
+    'packages/dsh-integration/lib/client.js': 'export const healthy = true;\n',
     'node_modules/@nano/personal-assistant/index.js': '',
     'node_modules/@deepseek-ai/dsh/package.json': '{}',
     'node_modules/@deepseek-ai/dsh-base/package.json': '{}',
@@ -166,7 +169,7 @@ describe('prepareDesktopUpdate damaged .ready slot and runtime recovery', () => 
     await prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
 
     // Case 1: required package file deleted while .ready still exists.
-    const clientFile = join(versionRoot, 'packages/dsh-integration/client.js');
+    const clientFile = join(versionRoot, 'packages/dsh-integration/lib/client.js');
     await rm(clientFile);
     await prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
     await access(clientFile);

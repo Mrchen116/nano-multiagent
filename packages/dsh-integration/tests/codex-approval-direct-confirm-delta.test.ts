@@ -16,7 +16,7 @@ describe('codex approval delta host binding, single-thread roleAccountId, and re
     const sources = new ApprovalSources();
     const stubTool = (name: string) => ({ name, description: name, parameters: {}, execute: async () => '' });
     const stubTools = new Map(['read', 'read_image', 'glob', 'grep'].map(name => [name, stubTool(name)]));
-    ctx.provide('tools', { get: (name: string) => stubTools.get(name), schemas: () => [] });
+    ctx.provide('tools', { get: (name: string) => stubTools.get(name), getRegistration: () => undefined, getAll: () => [] });
     ctx.provide('approval', { overrideOf: () => 'ask', setOverride: () => {} });
     ctx.provide('workingDirectory', { get: () => '/tmp/wt' });
     ctx.provide('llm', {
@@ -27,8 +27,10 @@ describe('codex approval delta host binding, single-thread roleAccountId, and re
         inputModalities: ['text'],
       }),
     });
+    ctx.provide('sessionData', { create: async (sessionId: string, meta: unknown, seed: object) => ({sessionId, meta, ...seed}) } as any);
     ctx.provide('agents', {
-      create: async ({ sessionId, seed, setup }: any) => {
+      createFromData: async (data: any, start: any) => {
+        const { sessionId, seed, setup }: any = {...data, ...start};
         const revEvents: any[] = seed ? [...seed] : [];
         let pending = '';
         const revAgent: any = {

@@ -9,7 +9,7 @@ import { createScope, scopeOf } from '@deepseek-ai/dsh-scope';
 import { agentContextBundle, contextTools } from './agent-context.js';
 import { canonicalAgentPath, resolveAgentHome } from './agent-home.js';
 import type { ConfigurationScopes } from './agent-config.js';
-import { cordisInspectTools } from './capabilities.js';
+import { catalogTools, cordisInspectTools } from './capabilities.js';
 import { registerCredentialAndMcpTools } from './credentials/tools.js';
 import { registerHandoffTool } from './harness-handoff.js';
 import * as Cron from './features/cron.js';
@@ -414,9 +414,8 @@ export class ResidentToolTemplates {
         }
 
         const globalPlugins = scopes.globalPluginToolNames();
-        return probeCtx.tools
-          .schemas(scopeOf(probeCtx))
-          .filter(tool => !globalPlugins.has(tool.name) && !tool.name.startsWith('mcp__'))
+        const registered = catalogTools(probeCtx, scopeOf(probeCtx));
+        return registered.filter(tool => !globalPlugins.has(tool.name) && !tool.name.startsWith('mcp__'))
           .map(tool => Object.freeze({
             name: tool.name,
             description: tool.description ?? '',

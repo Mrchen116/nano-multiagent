@@ -1,3 +1,4 @@
+import { projectToolSchema } from '@deepseek-ai/dsh-tools';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ImageBlock } from '@deepseek-ai/dsh-llm';
@@ -36,7 +37,7 @@ function extractInheritedBoundAdministrators(inherited: readonly unknown[]): str
 
 /** Map action-specific rules and evidence onto the isolated reviewer lifecycle. */
 export class CodexApproval extends Service {
-  static inject=['agents','tools','systemPrompt','llm','approval','workingDirectory'];
+  static inject=['agents','sessionData','tools','systemPrompt','llm','approval','workingDirectory'];
   private readonly sessions: ReviewSession;
   constructor(ctx:Context, private readonly options: {
     boundRoot: (sessionId: string) => Agent | undefined;
@@ -169,11 +170,13 @@ export class CodexApproval extends Service {
           ...(this.options.boundOwnerIdsOf?.(parent) ?? (this.options.boundOwnerOf?.(parent) ? [this.options.boundOwnerOf(parent)!] : [])),
         ].filter(v => typeof v === 'string' && v.trim().length > 0))]
       : undefined;
+    const definition = this.ctx.tools.getRegistration(request.exec.name, parent);
+    const schema = definition && projectToolSchema(definition, true);
     const result=await this.execute({purpose:request.worker ? 'worker' : 'tool',parent,signal:request.exec.signal,config:request.config,reviewer:request.reviewer,
       ...(boundAdministratorIds?.length ? { boundAdministratorIds } : {}),
       system:async()=> (await codexPolicy(request.config.approval!, { personal: Boolean(request.config.personal) })) + (request.worker ? `\n\n${workerReviewInstructions}` : ''),
       evidence:async()=>[...codexEntries(request.sources.restoreEntries(effectiveInherited,false)),...await request.sources.history(parent,request.exec.callId,request.config.mode !== 'global',{toolResults:true,fullAssistant:true,filterNoise:true})],
-      action:{name:request.exec.name,arguments:request.exec.arguments,id:request.exec.callId,schema:this.ctx.tools.schemas(parent).find(tool=>tool.name===request.exec.name),cwd:effectiveCwd,rules:request.config.approval,recipient:request.messageContext},
+      action:{name:request.exec.name,arguments:request.exec.arguments,id:request.exec.callId,schema,cwd:effectiveCwd,rules:request.config.approval,recipient:request.messageContext},
       retained:()=>retainInstructions(parent,request.sources.restoreEntries(effectiveInherited,false),request.config.personal?.ownerId),
       ...(parent.session.header.origin === 'subagent' ? { liveInstructions: () => {
         const root = this.options.boundRoot(parent.id);

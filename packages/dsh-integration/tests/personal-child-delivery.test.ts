@@ -26,13 +26,12 @@ ctx.on('llm/stream',async function*(o){
  if(isReview)await appendFile(process.env.DSH_HOME+'/reviews.jsonl',JSON.stringify({system:o.system,messages:o.messages})+'\\n');
  const agent=o.sessionId?ctx.agents.get(o.sessionId):undefined;
  if(agent?.session.header.parentSession==='root'&&!seen.has(agent.id)){
-  seen.add(agent.id);const names=ctx.tools.schemas(agent).map(t=>t.name);
+  seen.add(agent.id);const names=ctx.tools.getAll(agent).map(t=>t.name);
   let representation;try{await ctx.nanoProduct.call('send_user_message',{target:'c_peer',text:'Forbidden child representation'},{agent,signal:o.signal,callId:'child-owner'});}catch(error){representation=String(error);}
-  const modelSelection=agent.model.current()??{provider:agent.options.provider??'deepseek-official',model:agent.options.model??'deepseek-flash'};
-  const toolSet=await ctx.tools.resolve({scope:agent,agent,modelSelection,signal:o.signal});
-  const result=(await ctx.tools.execute({calls:[{type:'tool-call',id:'child-send',name:'send_message',arguments:JSON.stringify({target:'c_peer',text:'Authorized coordination'})}],agent,toolSet,signal:o.signal})).results[0].result;
-  const task=(await ctx.tools.execute({calls:[{type:'tool-call',id:'child-task',name:'task_graph',arguments:JSON.stringify({action:'create',target:'c_peer',title:'Shared coordination',mode:'dag',request_key:'child-task'})}],agent,toolSet,signal:o.signal})).results[0].result;
-  toolSet.dispose();
+
+  const result=(await ctx.tools.execute({calls:[{type:'tool-call',id:'child-send',name:'send_message',arguments:JSON.stringify({target:'c_peer',text:'Authorized coordination'})}],agent,signal:o.signal})).results[0].result;
+  const task=(await ctx.tools.execute({calls:[{type:'tool-call',id:'child-task',name:'task_graph',arguments:JSON.stringify({action:'create',target:'c_peer',title:'Shared coordination',mode:'dag',request_key:'child-task'})}],agent,signal:o.signal})).results[0].result;
+
   await writeFile(process.env.DSH_HOME+'/result.json',JSON.stringify({child:agent.id,names,result,task,representation}));
  }
  yield{type:'block-end',index:0,block:{type:'text',text:isReview?'{"decision":"allow","reason":"Authorized"}':'done'}};

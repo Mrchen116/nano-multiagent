@@ -113,6 +113,17 @@ export class NativeHistory {
   async childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined> {
     return (await this.state).table("overrides").get(key(sessionId))?.config;
   }
+  /** Repair only the live branch override, never the immutable fork-point snapshots. */
+  async updateBranchEffort(sessionId: string, effort?: string): Promise<void> {
+    const overrides = (await this.state).table("overrides");
+    const saved = overrides.get(key(sessionId));
+    if (!saved) return;
+    await overrides.put(key(sessionId), {
+      ...saved,
+      config: { ...saved.config, reasoningEffort: effort },
+      ...(saved.pinnedModelRoute && { pinnedModelRoute: { ...saved.pinnedModelRoute, reasoningEffort: effort } }),
+    });
+  }
   /** Persist an explicit model route for a DSH worker independently of parent revision updates. */
   async pinSubagentModel(sessionId: string, base: AgentConfiguration, route: ModelRoute): Promise<void> {
     const state = await this.state;

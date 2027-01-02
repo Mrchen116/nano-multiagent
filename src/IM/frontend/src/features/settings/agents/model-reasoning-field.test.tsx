@@ -199,10 +199,10 @@ describe("ModelReasoningField", () => {
       />,
     );
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "关闭思考",
+      "关闭",
       "极低",
       "中",
-      "最大",
+      "最高",
     ]);
   });
 });

@@ -20,9 +20,9 @@ Init ==
 ChildInput ==
     /\ s.requests < MaxRequests
     /\ s.stage = "idle"
-    /\ s' = [s EXCEPT !.stage = "ready", !.config = "initial",
+    /\ s' = [s EXCEPT !.stage = "ready", !.config = IF @ = "retire-feature" THEN @ ELSE "initial",
              !.history = @
-                 \o (IF s.config \in {"new-skill-catalog", "new-workspace-context"}
+                 \o (IF s.config \in {"new-skill-catalog", "new-workspace-context", "renamed-owner", "retire-context"}
                      THEN <<Base!Entry(s.config, s.requests + 1)>> ELSE <<>>)
                  \o <<Base!Entry(IF s.requests = 0 THEN "assignment" ELSE "parent-message", s.requests + 1)>>
                  \o (IF s.config = "route-notice"
@@ -32,6 +32,7 @@ ChildInput ==
 EmitChildRequest ==
     /\ s.stage = "ready"
     /\ s.pending # "environment"
+    /\ s.config # "retire-feature"
     /\ s.requests < MaxRequests
     /\ s' = [s EXCEPT !.stage = "awaiting-model", !.requests = @ + 1,
              !.expected = s.header, !.protected = s.history,
@@ -52,8 +53,7 @@ ApplyRootChoices ==
 RenameOwner ==
     /\ BetweenTurns("rename")
     /\ s' = [s EXCEPT !.changes = Base!Use("rename"),
-             !.header.system = IF Depth = 1 THEN [@ EXCEPT ![2] = "renamed-owner"] ELSE @,
-             !.expected.system = IF Depth = 1 THEN [@ EXCEPT ![2] = "renamed-owner"] ELSE @]
+             !.config = IF Depth = 1 THEN "renamed-owner" ELSE @]
 
 DisableSharedFeature ==
     /\ Scenario = "feature"
@@ -61,8 +61,13 @@ DisableSharedFeature ==
     /\ s.requests > 0
     /\ Base!CanUse("feature")
     /\ s' = [s EXCEPT !.changes = Base!Use("feature"),
-             !.header.system = SelectSeq(@, LAMBDA part : part # "shared-feature"),
-             !.expected.system = SelectSeq(@, LAMBDA part : part # "shared-feature")]
+             !.config = IF Depth = 1 THEN "retire-feature" ELSE @]
+
+AdmitFeatureWithdrawal ==
+    /\ s.stage = "ready"
+    /\ s.config = "retire-feature"
+    /\ s' = [s EXCEPT !.config = "initial",
+             !.history = Append(@, Base!Entry("retire-feature", s.requests + 1))]
 
 RefreshSkillCatalog ==
     /\ BetweenTurns("skill")
@@ -75,9 +80,8 @@ RefreshWorkspaceInstructions ==
 DisableContextPlugin ==
     /\ BetweenTurns("context-plugin")
     /\ s' = [s EXCEPT !.changes = Base!Use("context-plugin"), !.compaction = "legacy",
-             !.header.system = SelectSeq(@, LAMBDA part : part # "context-guidance"),
+             !.config = "retire-context",
              !.header.tools = SelectSeq(@, LAMBDA part : part # "context-tools"),
-             !.expected.system = SelectSeq(@, LAMBDA part : part # "context-guidance"),
              !.expected.tools = SelectSeq(@, LAMBDA part : part # "context-tools")]
 
 SwitchParentModel ==
@@ -113,7 +117,7 @@ Next ==
     \/ \E size \in 1..2 : Base!StartBatch(size)
     \/ \E slot \in 1..2, outcome \in {"ok", "error"} : Base!SettleTool(slot, outcome)
     \/ Base!FinishBatch \/ Base!CancelBatch
-    \/ ApplyRootChoices \/ RenameOwner \/ DisableSharedFeature \/ RefreshSkillCatalog
+    \/ ApplyRootChoices \/ RenameOwner \/ DisableSharedFeature \/ AdmitFeatureWithdrawal \/ RefreshSkillCatalog
     \/ RefreshWorkspaceInstructions \/ DisableContextPlugin \/ SwitchParentModel
     \/ /\ Scenario = "prune"
        /\ \E i \in 1..Len(s.history) : Base!Prune(i)

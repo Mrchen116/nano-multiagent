@@ -2,11 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { terminateRuntimeTree } from '@nano/cli-runtime';
+import type { BuiltinModelCatalogEntry } from '@nano/product-contracts/builtin-model-catalog';
 import { prepareModelProbeProfile, RpcError, RuntimeClient, type RpcDiagnosticData } from '@nano/dsh-integration/client';
 import { ModelSetupError, type ModelSetupErrorCode } from './model-types.js';
 
 export interface ProbeResult {
   resolved_models?: { id: string; reasoning?: { default?: string; levels: string[] } }[];
+  deepseek_models?: BuiltinModelCatalogEntry['models'];
 }
 
 const KNOWN_DIAGNOSTIC_CODES = new Set<ModelSetupErrorCode>([

@@ -32,6 +32,7 @@ export const runtimeEvent = z.object({
 export const modelRun = z.object({
   id, sessionId: id, turn: count, state: z.enum(['running', 'switching', 'completed']),
   terminal: terminal.optional(), switched: text.optional(),
+  effortReset: z.object({from: id, to: id.optional()}).optional(),
   attempts: z.array(z.object({turn: count, route: z.object({provider: id, model: id}),
     error: z.object({message: text, code: text}).optional()})),
 }) satisfies z.ZodType<ModelRunProjection>;

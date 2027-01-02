@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { WorkflowMeta } from "@deepseek-ai/dsh-workflow";
+import type { WorkflowMeta } from "./state.js";
 import { renameWithRetry } from "../fs-retry.js";
 
 export interface WorkflowDefinition {

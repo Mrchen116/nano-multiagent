@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useReducer, useState } from 'react'
 import type { TrajectoryRun } from '@nano/product-contracts'
 import { verifiedRun } from './navigation-model.ts'
 
@@ -65,6 +65,12 @@ export function useRunNavigation(navigation: TrajectoryNavigation | undefined, s
     () => verifiedRun(runs, sessionId, initialRunId, parentSessionId),
     [runs, sessionId, initialRunId, parentSessionId],
   )
+  // React 19 can render once even for an identical state update. Skip the setters on idle polls.
+  const publishRuns = useEffectEvent((next: readonly TrajectoryRun[]) => {
+    if (!areTrajectoryRunsEqual(runs, next)) setRuns(next)
+    if (!metadataReady) setMetadataReady(true)
+    if (error) setError('')
+  })
   useEffect(()=>{
     if (!navigation) return
     const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>
@@ -72,11 +78,7 @@ export function useRunNavigation(navigation: TrajectoryNavigation | undefined, s
       if (navigation.isActive()) {
         try {
           const value = await navigation.readRuns(controller.signal)
-          if (!controller.signal.aborted) {
-            setRuns(previous => areTrajectoryRunsEqual(previous, value) ? previous : value)
-            setMetadataReady(true)
-            setError('')
-          }
+          if (!controller.signal.aborted) publishRuns(value)
         }
         catch(error) {if(!controller.signal.aborted)setError(error instanceof Error?error.message:String(error))}
       }

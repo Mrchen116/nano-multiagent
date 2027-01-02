@@ -16,7 +16,9 @@ mark() {
   echo "Mini $(date -u +%FT%TZ) $1"
   touch "$GITHUB_ENV.$1"
 }
-[[ $(node -v) == v24.22.1 && $(pnpm -v) == 11.7.0 ]]
+# macOS Bash 3.2 does not apply errexit to a failed [[ ... ]] condition.
+test "$(node -v)" = v24.22.3
+test "$(pnpm -v)" = 11.7.0
 sw_vers
 [[ $(sw_vers -productVersion) == 26.* ]]
 xcode_version=$(xcodebuild -version)

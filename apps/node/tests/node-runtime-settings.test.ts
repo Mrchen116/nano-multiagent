@@ -593,24 +593,33 @@ describe('installWorkerCatalog applyNodeRuntimeSettings non-blocking hot-apply',
       partitionRetryDelayMs: 40,
     });
 
-    // 1. First push fails -> retries once automatically after 40ms with the same reviewer.
-    await workers.applyNodeRuntimeSettings({ tool_approval_model: 'deepseek:chat' });
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(sentReviewers).toEqual([
-      { provider: 'deepseek', model: 'deepseek-chat' },
-      { provider: 'deepseek', model: 'deepseek-chat' },
-    ]);
+    // A real config write can outlast the retry. Drive only timer callbacks
+    // so this test controls which reviewer revision is committed at expiry.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const chat = { provider: 'deepseek', model: 'deepseek-chat' };
+      await workers.applyNodeRuntimeSettings({ tool_approval_model: 'deepseek:chat' });
+      await vi.advanceTimersByTimeAsync(39);
+      expect(sentReviewers).toEqual([chat]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentReviewers).toEqual([chat, chat]);
+      await vi.advanceTimersByTimeAsync(60);
+      expect(sentReviewers).toEqual([chat, chat]);
 
-    // 2. Next push fails, then a newer update supersedes it before the retry fires -> stale retry is fenced out.
-    sentReviewers.length = 0;
-    failFirst = true;
-    await workers.applyNodeRuntimeSettings({ tool_approval_model: null });
-    await workers.applyNodeRuntimeSettings({ tool_approval_model: 'deepseek:reasoner' });
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(sentReviewers).toEqual([
-      null,
-      { provider: 'deepseek', model: 'deepseek-reasoner' },
-    ]);
+      sentReviewers.length = 0;
+      failFirst = true;
+      await workers.applyNodeRuntimeSettings({ tool_approval_model: null });
+      await vi.advanceTimersByTimeAsync(39);
+      expect(sentReviewers).toEqual([null]);
+      await workers.applyNodeRuntimeSettings({ tool_approval_model: 'deepseek:reasoner' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sentReviewers).toEqual([
+        null,
+        { provider: 'deepseek', model: 'deepseek-reasoner' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('filters stale authCache entries on resolved_path mismatch and broadcasts cold warmup when available runtimes appear with unknown auth', async () => {

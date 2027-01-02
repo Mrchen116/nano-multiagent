@@ -24,7 +24,7 @@
 
 ### 1. 准备环境和 Gateway 配置
 
-项目要求 Node.js 24.22.1 LTS（`package.json` `engines` 为 `^24.22.1 || ^26.12.1`）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。首次接入可用下方的 `setup` 自动生成空节点配置，无需预先手写助手、渠道或模型清单。
+项目要求 Node.js 24.22.3 LTS（`package.json` `engines` 为 `^24.22.3 || ^26.13.1`）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。首次接入可用下方的 `setup` 自动生成空节点配置，无需预先手写助手、渠道或模型清单。
 
 - 使用内置 `dsh` 引擎前须配置可用的 LLM API，所选模型须在节点服务商目录中。若仅使用外部 CLI / 自定义 ACP 引擎，`llm` 可省略。之后补配 LLM API 可为整个节点开启独立 AI 安全审核。
 - 默认工作区在节点数据目录的 `workspaces/<agent_id>/` 下，节点可通过 `node.workspace_base` 指定其他基目录。

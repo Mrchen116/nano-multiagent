@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "engines": {
-    "node": "^24.22.1 || ^26.12.1"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
     "inventory:contracts": "vitest run --maxWorkers=1 packages/product-contracts/tests/pa-coverage.test.ts apps/im-server/tests/pa-catalog.test.ts packages/cli-runtime/tests/host-gateway-tools.test.ts packages/dsh-integration/tests/pa-tool-contract.test.ts 1>&2 && tsx scripts/contract-inventory/index.ts",
@@ -38,6 +38,6 @@
     "zod": "4.6.6"
   },
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.5"
+    "@deepseek-ai/dsh": "0.4.0-rc.2"
   }
 }

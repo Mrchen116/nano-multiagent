@@ -201,7 +201,9 @@ it("forks a native message with its configuration and compacted prefix, independ
     await submit(fork.sessionId, "cold-fork");
     const coldRequest = JSON.parse((await readFile(join(home, "requests.jsonl"), "utf8")).trim().split("\n").at(-1)!);
     expect(coldRequest.model).toBe("test");
-    const system = JSON.stringify(coldRequest.messages.filter((message: { role: string }) => message.role === "system"));
+    const system = JSON.stringify(coldRequest.messages.findLast((message: any) => message.role === 'system' &&
+      message.source?.sections?.some((s: any) => s.name === 'nano-product-identity')));
+    expect(system).toContain('replaces the earlier instructions from nano-product-identity');
     expect(system).toContain("current-host");
     expect(system).not.toContain("original-host");
     await submit(binding.sessionId, "cold-source");
