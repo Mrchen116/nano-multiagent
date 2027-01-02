@@ -179,10 +179,10 @@ export class PaProductSignals {
           this.pa.db
             .prepare(
               `UPDATE pa_product_signals
-               SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
-                   acked_episode_id=NULL, episode_id=NULL, episode_started_at=NULL, eligible_at=NULL,
-                   latest_event_at=?, updated_at=?
-               WHERE binding_id=? AND object_key=?`,
+             SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
+                 acked_episode_id=NULL, episode_start_version=0, episode_id=NULL, episode_started_at=NULL, eligible_at=NULL,
+                 latest_event_at=?, updated_at=?
+             WHERE binding_id=? AND object_key=?`,
             )
             .run(eventIso, nowIso, binding.binding_id, objectKey);
         }
@@ -211,11 +211,12 @@ export class PaProductSignals {
           .prepare(
             `INSERT INTO pa_product_signals(
                binding_id, object_key, signal_type, status, wake_policy, signal_version, notified_version, acked_version,
-               acked_episode_id, episode_id, episode_started_at, eligible_at, coalesced_changes, latest_event_at, payload_json, updated_at
-             ) VALUES(?,?,'node.offline','open',?,?,?,COALESCE(?,0),NULL,?,?,?,1,?,?,?)
+               acked_episode_id, episode_start_version, episode_id, episode_started_at, eligible_at, coalesced_changes, latest_event_at, payload_json, updated_at
+             ) VALUES(?,?,'node.offline','open',?,?,?,COALESCE(?,0),NULL,?,?,?,?,1,?,?,?)
              ON CONFLICT(binding_id, object_key) DO UPDATE SET
                status='open', wake_policy=excluded.wake_policy, signal_version=excluded.signal_version,
-               notified_version=excluded.notified_version, acked_episode_id=NULL, episode_id=excluded.episode_id,
+               notified_version=excluded.notified_version, acked_episode_id=NULL,
+               episode_start_version=excluded.episode_start_version, episode_id=excluded.episode_id,
                episode_started_at=excluded.episode_started_at, eligible_at=excluded.eligible_at,
                coalesced_changes=1, latest_event_at=excluded.latest_event_at,
                payload_json=excluded.payload_json, updated_at=excluded.updated_at`,
@@ -227,6 +228,7 @@ export class PaProductSignals {
             nextVersion,
             Number(existing?.notified_version ?? 0),
             existing ? Number(existing.acked_version) : 0,
+            nextVersion,
             episodeId,
             eventIso,
             eligibleAt,
@@ -310,7 +312,7 @@ export class PaProductSignals {
           .prepare(
             `UPDATE pa_product_signals
              SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
-                 acked_episode_id=NULL, episode_id=NULL, episode_started_at=NULL, eligible_at=NULL, updated_at=?
+                 acked_episode_id=NULL, episode_start_version=0, episode_id=NULL, episode_started_at=NULL, eligible_at=NULL, updated_at=?
              WHERE binding_id=? AND object_key=?`,
           )
           .run(nowIso, binding.binding_id, objectKey);
@@ -608,7 +610,7 @@ export class PaProductSignals {
                 .prepare(
                   `UPDATE pa_product_signals
                    SET status='resolved', wake_policy='piggyback', signal_version=signal_version+1,
-                       acked_version=signal_version+1, acked_episode_id=NULL,
+                       acked_version=signal_version+1, acked_episode_id=NULL, episode_start_version=0,
                        episode_id=NULL, episode_started_at=NULL, eligible_at=NULL, updated_at=?
                    WHERE binding_id=? AND object_key=?`,
                 )
@@ -715,15 +717,20 @@ export class PaProductSignals {
         if (!objectKey || version === null) fail(422, 'invalid_product_signal_ack');
         const row = one(
           this.pa.db,
-          'SELECT status, signal_version, acked_version, episode_id, acked_episode_id FROM pa_product_signals WHERE binding_id=? AND object_key=?',
+          'SELECT status, signal_version, acked_version, episode_start_version, episode_id, acked_episode_id FROM pa_product_signals WHERE binding_id=? AND object_key=?',
           binding.binding_id,
           objectKey,
         );
         if (!row) continue;
         const clamped = Math.min(version, Number(row.signal_version));
         const nextAcked = Math.max(Number(row.acked_version), clamped);
+        const episodeStartVersion = Number(row.episode_start_version ?? 0);
         const nextAckedEpisode =
-          row.status === 'open' && typeof row.episode_id === 'string' && row.episode_id
+          row.status === 'open'
+          && typeof row.episode_id === 'string'
+          && row.episode_id
+          && episodeStartVersion > 0
+          && clamped >= episodeStartVersion
             ? row.episode_id
             : row.acked_episode_id;
         this.pa.db

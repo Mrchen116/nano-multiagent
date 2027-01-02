@@ -342,6 +342,15 @@ describe('PaProductSignals (IM server)', () => {
     expect((await f.readSignals()).signals).toHaveLength(1);
 
     // Revoking an already-offline node resolves open signal immediately, and resolved key is echoed only once.
+    // First verify G4-R2-W1: a late out-of-order ack from ep-1 after online -> ep-2 cannot suppress ep-2's urgent wake!
+    f.advance(1_000);
+    f.setNodeStatus('n_worker', 'online');
+    f.advance(1_000);
+    f.setNodeStatus('n_worker', 'offline');
+    await f.ackSignals([{ object_key: 'node:n_worker', signal_version: first.signals[0]!.signal_version }]);
+    f.advance(6 * 60_000);
+    expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(true);
+
     f.db.prepare("UPDATE nodes SET revoked_at=datetime('now') WHERE node_id='n_worker'").run();
     f.service.productSignals.recordNodeRevoked('n_worker');
     expect(f.service.productSignals.hasPendingUrgentWake(binding)).toBe(false);
