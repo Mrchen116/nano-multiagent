@@ -343,7 +343,16 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
         payload: { command: 'kimi', args: ['acp'] },
       });
       expect(okRes.statusCode).toBe(200);
-      expect(okRes.json()).toEqual({ node_id: 'n', probe: probePayload });
+      expect(okRes.json()).toEqual({
+        node_id: 'n',
+        probe: {
+          ...probePayload,
+          available_modes: [
+            { id: 'default', name: 'Default', description: 'Require confirmation for sensitive actions.', risk_tier: 'conservative' },
+            { id: 'auto', name: 'Auto', risk_tier: 'balanced' },
+          ],
+        },
+      });
 
       // Foreign owner -> 404
       const foreign = await app.inject({

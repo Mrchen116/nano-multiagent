@@ -75,8 +75,8 @@ export const paCoverage:Scope[] = [
     rationale:"预览、职责、心跳、定时安排、用量和插件详情、节点非密配置。职责复用 get_role"},
   {domain:'control', operations:'create configure saveRole', permission:'D/C', test:'personal-agent-creation personal-agent-management pa-operations',
     rationale:"普通创建、常规配置及可恢复职责改写 D。扩权、需确认的已有目录、不可恢复的职责覆盖或清空、重大切换或未验证重连 C"},
-  {domain:'control', operations:'verifyRuntime restart refreshWorkers updateRuntimeSettings deleteJob managePlugins', permission:'D/C', test:'personal-node-management pa-connection-operations',
-    rationale:"刷新、已明确的后台引擎与审核模型设置 D；删除可重建提醒按原授权，不追加卡。独立试答费用、重启中断及高影响插件变更按原保护及风险 C"},
+  {domain:'control', operations:'verifyRuntime restart refreshWorkers updateRuntimeSettings deleteJob managePlugins', permission:'D/C/H', test:'personal-node-management pa-connection-operations',
+    rationale:"刷新、已明确的后台引擎与审核模型设置 D；删除可重建提醒按原授权，不追加卡。独立试答费用、重启中断及高影响插件变更按原保护及风险 C；节点级引擎默认权限模式 runtime_default_modes 保留本人 H"},
   {domain:'control', operations:'probeAcpWorker upsertAcpWorker deleteAcpWorker sealedProbeAcpWorker sealedUpsertAcpWorker ensureDesktopControl', permission:'D/H', test:'personal-node-management',
     rationale:"已明确的 ACP 常规增改删 D，保留探活与审核。未点名删除先澄清。受保护字段走本人入口；系统级桌面控制许可本人开启"},
   {domain:'sections', operations:'plugins cron usage', permission:'A', test:'personal-agent-management',
@@ -187,6 +187,7 @@ export function paCoverageErrors(scopes:Scope[]=paCoverage,registry:Record<strin
 const commonProfile={
   'agent.update D':'display_name description skills skills_selection_mode worker_policy heartbeat_json',
   'agent.create C':'workspace_root confirm_existing_workspace',
+  'agent.update C':'runtime_mode',
   'owner H':'approval_mode',
   'agent.update D/C':'features tool_allowlist main_runtime default_model model_fallbacks reasoning_effort collaboration_scope signature_mode execution_mode',
   'configuration I':'runtime_verification confirm_scope_widen confirm_runtime_switch work_mode',

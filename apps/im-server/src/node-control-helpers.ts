@@ -8,15 +8,18 @@ import {
   MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
   compareWorkerRuntimes,
   customAcpWorkerProbeResultSchema,
+  inferRuntimeModeRiskTier,
   isCustomAcpWorkerRuntime,
   isWorkerRuntime,
   normalizeCustomAcpWorkerProbe,
   normalizeCustomAcpWorkerUpsert,
   normalizeNodeWorkerRuntimes,
+  normalizeRuntimeDefaultModes,
   type CustomAcpModeOption,
   type CustomAcpWorkerMetadata,
   type CustomAcpWorkerProbeResult,
   type CustomAcpWorkerRuntime,
+  type RuntimeModeRiskTier,
   type WorkerModelOption,
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
@@ -51,10 +54,15 @@ function normalizeCustomAcpModeOptions(raw: unknown): CustomAcpModeOption[] | un
         ? `${rawDesc.slice(0, MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS - 1)}…`
         : rawDesc
       : undefined;
+    const riskTier: RuntimeModeRiskTier =
+      item.risk_tier === 'conservative' || item.risk_tier === 'balanced' || item.risk_tier === 'elevated'
+        ? item.risk_tier
+        : inferRuntimeModeRiskTier(id);
     out.push({
       id,
       ...(name ? { name } : {}),
       ...(description ? { description } : {}),
+      risk_tier: riskTier,
     });
   }
   return out;
@@ -144,6 +152,12 @@ export function normalizeNodeWorkerRuntimeItem(raw: unknown): NormalizedWorkerRu
       ? raw.unready_reason
       : undefined;
 
+  const topAvailableModes = normalizeCustomAcpModeOptions(raw.available_modes) ?? acp?.available_modes;
+  const topDefaultMode =
+    raw.default_mode === null || (typeof raw.default_mode === 'string' && raw.default_mode.trim())
+      ? (raw.default_mode === null ? null : raw.default_mode.trim())
+      : acp?.default_mode;
+
   return {
     runtime,
     ...(typeof raw.display_name === 'string' ? { display_name: raw.display_name } : {}),
@@ -156,6 +170,8 @@ export function normalizeNodeWorkerRuntimeItem(raw: unknown): NormalizedWorkerRu
     model_probe_status: probeStatus,
     default_model: typeof raw.default_model === 'string' ? raw.default_model : null,
     models,
+    ...(topAvailableModes !== undefined ? { available_modes: topAvailableModes } : {}),
+    ...(topDefaultMode !== undefined ? { default_mode: topDefaultMode } : {}),
     checked_at: typeof raw.checked_at === 'string' ? raw.checked_at : null,
     ...(authStatus !== undefined ? { auth_status: authStatus } : {}),
     ...(typeof raw.ready_for_main === 'boolean' ? { ready_for_main: raw.ready_for_main } : {}),
@@ -240,7 +256,7 @@ export async function refreshNodeWorkers(
   }
 }
 
-/** Validate and apply online node runtime settings (`worker_runtimes` and/or `tool_approval_model`). */
+/** Validate and apply online node runtime settings (`worker_runtimes`, `tool_approval_model`, and/or `runtime_default_modes`). */
 export async function updateNodeRuntimeSettings(
   ctx: ImContext,
   ownerId: string,
@@ -251,6 +267,7 @@ export async function updateNodeRuntimeSettings(
   worker_runtimes: NormalizedWorkerRuntimeItem[];
   tool_approval_model: string | null;
   guardrail?: import('@nano/product-contracts').GuardrailStatus | null;
+  runtime_default_modes?: Record<string, string | null>;
 }> {
   requireOwnedNode(ctx, nodeId, ownerId);
   if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
@@ -259,8 +276,9 @@ export async function updateNodeRuntimeSettings(
   }
   const hasRuntimes = Object.prototype.hasOwnProperty.call(raw, 'worker_runtimes') && raw.worker_runtimes !== undefined;
   const hasApproval = Object.prototype.hasOwnProperty.call(raw, 'tool_approval_model') && raw.tool_approval_model !== undefined;
-  if (!hasRuntimes && !hasApproval) {
-    fail(422, { code: 'invalid_node_runtime_settings', message: 'Provide worker_runtimes or tool_approval_model' });
+  const hasDefaultModes = Object.prototype.hasOwnProperty.call(raw, 'runtime_default_modes') && raw.runtime_default_modes !== undefined;
+  if (!hasRuntimes && !hasApproval && !hasDefaultModes) {
+    fail(422, { code: 'invalid_node_runtime_settings', message: 'Provide worker_runtimes, tool_approval_model, or runtime_default_modes' });
   }
   let workerRuntimesInput: WorkerRuntime[] | undefined;
   if (hasRuntimes) {
@@ -286,10 +304,22 @@ export async function updateNodeRuntimeSettings(
     }
     approvalModelInput = raw.tool_approval_model === null ? null : raw.tool_approval_model.trim() || null;
   }
+  let defaultModesInput: Record<string, string | null> | undefined;
+  if (hasDefaultModes) {
+    try {
+      defaultModesInput = normalizeRuntimeDefaultModes(raw.runtime_default_modes) as Record<string, string | null>;
+    } catch (error) {
+      fail(422, {
+        code: 'invalid_runtime_mode',
+        message: error instanceof Error ? error.message : 'Invalid runtime_default_modes',
+      });
+    }
+  }
 
   const payload: NodeInput<'node.runtime_settings.update'> = {
     ...(workerRuntimesInput !== undefined ? { worker_runtimes: workerRuntimesInput as [WorkerRuntime, ...WorkerRuntime[]] } : {}),
     ...(approvalModelInput !== undefined ? { tool_approval_model: approvalModelInput } : {}),
+    ...(defaultModesInput !== undefined ? { runtime_default_modes: defaultModesInput } : {}),
   };
   const controller = new AbortController();
   const timer = setTimeout(
@@ -302,18 +332,26 @@ export async function updateNodeRuntimeSettings(
     if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
       const code = response.error_code;
       const message = response.message || 'Failed to update node runtime settings';
-      if (code === 'invalid_worker_runtimes' || code === 'unregistered_approval_model' || code === 'invalid_node_runtime_settings') {
+      if (
+        code === 'invalid_worker_runtimes'
+        || code === 'unregistered_approval_model'
+        || code === 'invalid_runtime_mode'
+        || code === 'unsupported_runtime_mode'
+        || code === 'invalid_node_runtime_settings'
+      ) {
         fail(422, { code, message });
       }
       if (code === 'node_updating') fail(409, { code, message });
       fail(502, { code, message });
     }
     catalogReads(ctx).invalidateNode(nodeId);
+    ctx.gateway.publishNodeCapabilitiesUpdated?.(ownerId, nodeId);
     return {
       node_id: nodeId,
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
       tool_approval_model: response.tool_approval_model ?? null,
       ...(response.guardrail !== undefined ? { guardrail: response.guardrail } : {}),
+      ...(response.runtime_default_modes !== undefined ? { runtime_default_modes: response.runtime_default_modes } : {}),
     };
   } catch (error) {
     if (isRecord(error) && error.code === 'node_offline') {

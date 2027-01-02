@@ -60,7 +60,7 @@ export const controlHttp = {
     }),
     rpc['node.desktop_control.ensure'].input,
   ),
-  updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable(),guardrail:guardrailStatusSchema.nullish()}),
+  updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable(),guardrail:guardrailStatusSchema.nullish(),runtime_default_modes:z.record(text,text.nullable()).optional()}),
     rpc['node.runtime_settings.update'].input),
   sealedProbeAcpWorker:imJsonOperation(`${node}/acp-workers/probe/sealed`,'POST',
     z.object({node_id:text,probe:customAcpWorkerProbeResultSchema}),rpc['node.acp_workers.probe.sealed'].input.strict()),

@@ -2,6 +2,8 @@
 export interface ApprovalConfiguration {
   enabled: boolean;
   rules: 'cc' | 'codex' | 'dsh';
+  /** Auto-allow ordinary workspace tools after all product safety gates pass (DSH `full-auto` mode). */
+  localFullAuto?: boolean;
   dangerouslySkipPermissions: boolean;
   alwaysAllowTools: string[];
   denyLimit: number;

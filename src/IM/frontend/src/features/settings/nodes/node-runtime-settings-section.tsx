@@ -37,9 +37,10 @@ interface NodeRuntimeSettingsSectionProps {
 }
 
 interface InstantPatchVars {
-  target: "engines" | "guardrail";
+  target: "engines" | "guardrail" | "default_mode";
   workerRuntimes?: WorkerRuntime[];
   approvalModel?: string;
+  runtimeDefaultModes?: Record<string, string | null>;
   prevRuntimes: WorkerRuntime[];
   prevApproval: string;
 }
@@ -142,12 +143,14 @@ export function NodeRuntimeSettingsSection({
       await queryClient.cancelQueries({ queryKey: ["settings", "node-capabilities", nodeId] });
       return { epoch };
     },
-    mutationFn: ({ target, workerRuntimes, approvalModel: nextApproval }: InstantPatchVars) =>
+    mutationFn: ({ target, workerRuntimes, approvalModel: nextApproval, runtimeDefaultModes }: InstantPatchVars) =>
       updateNodeRuntimeSettings(
         nodeId,
         target === "engines"
           ? { worker_runtimes: workerRuntimes }
-          : { tool_approval_model: nextApproval && nextApproval.trim() ? nextApproval.trim() : null },
+          : target === "default_mode"
+            ? { runtime_default_modes: runtimeDefaultModes }
+            : { tool_approval_model: nextApproval && nextApproval.trim() ? nextApproval.trim() : null },
       ),
     onSuccess: (res, vars, ctx) => {
       if (ctx && ctx.epoch !== syncEpochRef.current) return;
@@ -631,6 +634,19 @@ export function NodeRuntimeSettingsSection({
                     guardrailDisplayName={capabilitiesQuery.data?.guardrail?.model_display_name}
                     zh={zh}
                     onToggle={handleToggleRuntime}
+                    onChangeDefaultMode={(targetRuntime, nextMode) => {
+                      if (saveMutation.isPending) return;
+                      setSyncTarget("engines");
+                      setSyncNotice(null);
+                      setEngineSaveError(null);
+                      setEngineResultUncertain(false);
+                      saveMutation.mutate({
+                        target: "default_mode",
+                        runtimeDefaultModes: { [targetRuntime]: nextMode },
+                        prevRuntimes: selectedRuntimes,
+                        prevApproval: approvalModel,
+                      });
+                    }}
                     onEditCustom={(entry) => {
                       setEditingAcpItem(entry);
                       setAcpModalError(null);

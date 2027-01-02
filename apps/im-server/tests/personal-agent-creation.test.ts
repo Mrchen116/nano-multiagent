@@ -63,7 +63,8 @@ it('queries real owner-scoped options and creates one durable independently usab
   const repeated=await f.call(f.create);
   expect(repeated.agent.agent_id).toBe(created.agent.agent_id);
   expect(f.receipts.size).toBe(1);
-  expect(f.intents[0].agent.approval_mode).toBe("codex");
+  expect(f.intents[0].agent.approval_mode).toBeNull();
+  expect(f.intents[0].agent.runtime_mode).toBeNull();
   expect(f.intents[0].initial_role).toBe(configuration.initial_role);
   expect(f.intents[0].agent).not.toHaveProperty('initial_role');
   expect(created.agent).not.toHaveProperty('initial_role');

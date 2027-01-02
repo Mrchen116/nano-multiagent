@@ -24,7 +24,7 @@ import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
-import {profileResponse, fromProfile, optionalText, stringList, normalizeMainRuntimeTransition, convergeAgentProfileFromNode, describePendingOperation} from './control.js';
+import {profileResponse, fromProfile, optionalText, stringList, normalizeMainRuntimeTransition, convergeAgentProfileFromNode, describePendingOperation, resolveEffectiveRuntimeModeMeta} from './control.js';
 import {captureContactChanges} from './contact-changes.js';
 import {captureDynamicGroupTitles} from './conversation-name.js';
 import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
@@ -73,7 +73,8 @@ function agentCapabilities(profile: Row, capabilities: NodeCapabilities | undefi
     ...(capabilities.tool_approval_model !== undefined ? {tool_approval_model:capabilities.tool_approval_model} : {}),
     ...(capabilities.guardrail !== undefined ? {guardrail:capabilities.guardrail} : {}),
     ...(capabilities.desktop_permissions ? {desktop_permissions:capabilities.desktop_permissions} : {}),
-    ...(Array.isArray(capabilities.worker_runtimes) ? {worker_runtimes:capabilities.worker_runtimes} : {})};
+    ...(Array.isArray(capabilities.worker_runtimes) ? {worker_runtimes:capabilities.worker_runtimes} : {}),
+    ...(Array.isArray(capabilities.main_runtimes) ? {main_runtimes:capabilities.main_runtimes} : {})};
 }
 function projectLiveModels(source: Row | undefined): import('@nano/product-contracts/im-control-http').WireLiveModels | null {
   if (!source || !Array.isArray(source.models)) return null;
@@ -256,7 +257,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   }});
   app.route({...jsonRouteOptions(controlHttp.agents), handler: async (req) => {
     const u = await user(req);
-    return all(
+    const rows = all(
       ctx.db,
       `SELECT p.*,${nodeStatusSql('n')} AS node_status,u.id AS user_id,
         ${lifecycleDisabledSql('l')} AS lifecycle_disabled,
@@ -272,7 +273,34 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       ORDER BY p.created_at,p.rowid`,
       u.owner_id,
       u.owner_id,
-    ).filter(p => canAccessSpace(u, p.space_id)).map((p) => ({
+    ).filter(p => canAccessSpace(u, p.space_id));
+    // Hydrate cold/invalidated online node runtime catalogs once per node so inheriting agents never degrade to null.
+    const coldNodeIds = new Set<string>();
+    for (const p of rows) {
+      if (!p.node_id) continue;
+      const nodeId = String(p.node_id);
+      const conn = ctx.gateway.nodes.get(nodeId);
+      if (conn && !catalogs.peekWorkerRuntimes(nodeId, conn)) coldNodeIds.add(nodeId);
+    }
+    if (coldNodeIds.size > 0) {
+      await Promise.allSettled([...coldNodeIds].map(async (nodeId) => {
+        const conn = ctx.gateway.nodes.get(nodeId);
+        if (!conn) return;
+        await catalogs.readModels(nodeId, conn, async () => {
+          const response = await ctx.gateway.request(nodeId, 'node.models.catalog', {});
+          const projected = projectLiveModels(response);
+          if (!projected) throw new Error('Node model catalog is unavailable');
+          return projected;
+        });
+      }));
+    }
+    return rows.map((p) => {
+      const mainRuntime = (p.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+      const conn = p.node_id ? ctx.gateway.nodes.get(String(p.node_id)) : undefined;
+      const rtList = conn && p.node_id ? catalogs.peekWorkerRuntimes(String(p.node_id), conn) : undefined;
+      const rtItem = rtList?.find(item => item.runtime === mainRuntime);
+      const effectiveMode = resolveEffectiveRuntimeModeMeta(mainRuntime, p.runtime_mode, p.approval_mode, rtItem);
+      return {
       ...Object.fromEntries(
         [
           "agent_id",
@@ -291,12 +319,15 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
           "node_status",
         ].map((k) => [k, p[k] ?? null]),
       ),
+      main_runtime: mainRuntime,
+      runtime_mode: optionalText(p.runtime_mode),
+      ...effectiveMode,
       workspace_is_default: p.workspace_is_default == null ? null : !!p.workspace_is_default,
       health: projectAgentHealthForViewer(readAgentHealth(ctx.db, String(p.agent_id)), true),
       lifecycle_disabled: !!p.lifecycle_disabled,
       lifecycle_stopping: !!p.lifecycle_stopping,
       ...(p.runtime_unavailable ? { runtime_unavailable: true } : {}),
-    }));
+    };});
   }});
   const settingsProfile = (req: FastifyRequest) => {
     const identity = user(req);
@@ -404,9 +435,14 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const health = projectAgentHealthForViewer(readAgentHealth(ctx.db, String(profile.agent_id)), true);
     const nodeState = settingsNodeState(ctx.db, profile, !!settingsConnection(ctx, profile));
     const nodeNamePatch = settingsNodeNamePatch(ctx.db, profile);
+    const liveRuntimeItem = (() => {
+      const rt = (profile.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+      const list = (live?.main_runtimes ?? live?.worker_runtimes ?? liveModels?.main_runtimes ?? liveModels?.worker_runtimes) as import('@nano/product-contracts').WorkerRuntimeCatalogItem[] | undefined;
+      return list?.find(item => item.runtime === rt);
+    })();
     return {
       config: {
-        ...profileResponse(profile, true), ...signatureView(ctx.db, profile), ...nodeNamePatch, health,
+        ...profileResponse(profile, true, liveRuntimeItem), ...signatureView(ctx.db, profile), ...nodeNamePatch, health,
         lifecycle_disabled: signals.lifecycle_disabled,
         lifecycle_stopping: signals.lifecycle_stopping,
         ...(signals.runtime_unavailable ? { runtime_unavailable: true } : {}),
@@ -446,12 +482,17 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({...jsonRouteOptions(controlHttp.config), handler: async (req) => {
     const id = controlRouteId(req, 'agent_id'),
       source = configurationSource(req);
+    const peekCatalogForProfile = (p: AgentProfileRecord) => {
+      const rt = (p.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+      const conn = p.node_id ? ctx.gateway.nodes.get(p.node_id) : undefined;
+      return conn && p.node_id ? catalogs.peekWorkerRuntimes(p.node_id, conn)?.find(item => item.runtime === rt) : undefined;
+    };
     const runtime = ctx.gateway.authenticate(bearer(req));
     if (runtime) {
       if (source !== "mirror") fail(401, "human identity required");
       const p = requireProfile(ctx, id, runtime.owner_id);
       if (p.node_id !== runtime.node_id) fail(404, "agent_id not found");
-      return profileResponse(p, true);
+      return profileResponse(p, true, peekCatalogForProfile(p));
     }
     const u = await user(req);
     if (source !== "live" && source !== "mirror") fail(422, "source must be live or mirror");
@@ -480,10 +521,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
             }
             publishDynamicTitles();
           }
-          return {...profileResponse(p, false),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
+          return {...profileResponse(p, false, peekCatalogForProfile(p)),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
         }
       }
-      return {...profileResponse(p, source === "mirror"),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
+      return {...profileResponse(p, source === "mirror", peekCatalogForProfile(p)),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
     });
   }});
   app.route({...jsonRouteOptions(controlHttp.configure), handler: async (req) => {
@@ -512,6 +553,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         features: b.features ?? previous.features,
       };
       if ("approval_mode" in b) c.approval_mode = b.approval_mode;
+      if ("runtime_mode" in b) c.runtime_mode = b.runtime_mode;
       if (b.execution_mode) {
         if (previous.work_mode !== 'global') fail(422, 'invalid execution_mode');
         c.execution_mode = b.execution_mode;
@@ -565,6 +607,22 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       }
       requireSettingsNodeOnline(ctx, p);
       const candidate = candidateFor(p);
+      if (candidate.runtime_mode) {
+        const conn = settingsConnection(ctx, p);
+        const rtList = conn ? catalogs.peekWorkerRuntimes(p.node_id, conn) : undefined;
+        const rtEntry = rtList?.find(item => item.runtime === (candidate.main_runtime ?? 'dsh'));
+        const probedReady = rtEntry && (rtEntry.model_probe_status === 'ready' || rtEntry.model_probe_status === 'cached');
+        if (rtEntry && Array.isArray(rtEntry.available_modes) && (rtEntry.available_modes.length > 0 || probedReady)) {
+          const supported = rtEntry.available_modes.map(m => m.id);
+          if (!supported.includes(candidate.runtime_mode)) {
+            fail(422, {
+              code: 'unsupported_runtime_mode',
+              supported_modes: supported,
+              message: `Unsupported runtime_mode "${candidate.runtime_mode}" for ${candidate.main_runtime ?? 'dsh'}.`,
+            });
+          }
+        }
+      }
       const updated=await ops.update(p, {...candidate,runtime_verification:b.runtime_verification}, u.owner_id);
       if (candidate.features?.computer_use === true) catalogs.invalidateNode(p.node_id);
       return {...updated,...signatureView(ctx.db,updated),...settingsNodeNamePatch(ctx.db,updated)};

@@ -25,6 +25,28 @@ export function formatSystemNotice(
   notice: SystemNotice | null | undefined,
   isDirectChat: boolean,
 ): string | null {
+  if (notice?.kind === "agent_permission_mode_changed") {
+    const rtName =
+      (typeof notice.runtime_display_name === "string" && notice.runtime_display_name.trim())
+      || (typeof notice.runtime === "string" && notice.runtime.trim())
+      || "";
+    const modeLabel =
+      (typeof notice.runtime_mode_label === "string" && notice.runtime_mode_label.trim())
+      || (typeof notice.runtime_mode === "string" && notice.runtime_mode.trim())
+      || "";
+    if (!modeLabel) return null;
+    const isEn = t("common.cancel").toLowerCase() === "cancel";
+    const isNextTurn = notice.mode_apply_timing === "next_turn";
+    const combined = rtName ? `${rtName} · ${modeLabel}` : modeLabel;
+    if (isEn) {
+      return isNextTurn
+        ? `Permission mode switched to "${combined}" (takes effect next turn)`
+        : `Permission mode switched to "${combined}"`;
+    }
+    return isNextTurn
+      ? `权限模式已切换为「${combined}」（当前轮次结束后生效）`
+      : `权限模式已切换为「${combined}」`;
+  }
   if (notice?.kind === "agent_processing_failed") {
     const agent = (typeof notice.agent_display_name === "string" && notice.agent_display_name.trim())
       || (typeof notice.agent_id === "string" && notice.agent_id.trim())

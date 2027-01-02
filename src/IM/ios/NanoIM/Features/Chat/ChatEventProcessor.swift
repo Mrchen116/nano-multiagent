@@ -99,6 +99,10 @@ extension ChatStore {
             NotificationCenter.default.post(name: .crewdenAgentConfigUpdated, object: client, userInfo: ["data": data])
             return
         }
+        if event.event_type == "node.capabilities.updated" {
+            NotificationCenter.default.post(name: .crewdenNodeCapabilitiesUpdated, object: client, userInfo: ["data": data])
+            return
+        }
         if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
             directory.applyAgentStatusEvent(data)
             NotificationCenter.default.post(name: .crewdenContactStatus, object: client, userInfo: ["data": data])

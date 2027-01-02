@@ -317,9 +317,23 @@ export class Gateway {
         operation_id: event.operationId,
         status: event.status,
         ...(event.changedKeys?.length ? { changed_keys: event.changedKeys } : {}),
+        ...(event.mainRuntime !== undefined ? { main_runtime: event.mainRuntime } : {}),
+        ...(event.runtimeMode !== undefined ? { runtime_mode: event.runtimeMode } : {}),
+        ...(event.effectiveRuntimeMode !== undefined ? { effective_runtime_mode: event.effectiveRuntimeMode } : {}),
+        ...(event.effectiveRuntimeModeLabel !== undefined ? { effective_runtime_mode_label: event.effectiveRuntimeModeLabel } : {}),
+        ...(event.effectiveRuntimeModeRisk !== undefined ? { effective_runtime_mode_risk: event.effectiveRuntimeModeRisk } : {}),
+        ...(event.modeApplyTiming !== undefined ? { mode_apply_timing: event.modeApplyTiming } : {}),
         ...(event.errorCode ? { error_code: event.errorCode } : {}),
         ...(event.message ? { message: event.message } : {}),
       },
+    });
+  }
+  /** Notify the node owner's active clients that node capabilities or engine default modes changed. */
+  publishNodeCapabilitiesUpdated(ownerId: string, nodeId: string) {
+    this.broadcast([ownerId], {
+      op: 'event',
+      event_type: 'node.capabilities.updated',
+      data: { node_id: nodeId },
     });
   }
   private scheduleSettledConfigApply(c: Connection, p: Row): boolean {

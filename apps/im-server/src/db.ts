@@ -50,6 +50,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   // Only newly accepted requests start at NULL. A legacy receipt must never recreate a lost chat.
   addColumn("pa_agent_creations", "direct_chat_id", "TEXT DEFAULT ''");
   addColumn("pa_source_events", "dedupe_key", "TEXT");
+  addColumn("agent_profiles", "runtime_mode", "TEXT");
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS pa_source_events_dedupe ON pa_source_events(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL');
   addColumn("messages", "caller_payload_json", "TEXT");
   addColumn("messages", "lifecycle_revision", "INTEGER");
@@ -419,7 +420,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
           "skills_json", "skills_selection_mode", "tool_allowlist_json", "collaboration_scope", "default_model",
           "model_fallbacks_json", "reasoning_effort", "approval_mode", "work_mode", "workspace_root",
           "workspace_is_default", "registration_seed", "pending_create_operation_id", "profile_version",
-          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json", "execution_mode", "main_runtime",
+          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json", "execution_mode", "main_runtime", "runtime_mode",
         ];
         const existingCols = new Set((db.prepare("PRAGMA table_info(agent_profiles)").all() as { name: string }[]).map((c) => c.name));
         const copyCols = targetCols.filter((c) => existingCols.has(c)).join(",");
@@ -457,7 +458,8 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
             heartbeat_json TEXT,
             worker_policy_json TEXT,
             execution_mode TEXT NOT NULL DEFAULT 'super',
-            main_runtime TEXT NOT NULL DEFAULT 'dsh'
+            main_runtime TEXT NOT NULL DEFAULT 'dsh',
+            runtime_mode TEXT
           );
           INSERT INTO agent_profiles_v2(${copyCols}) SELECT ${copyCols} FROM agent_profiles;
           DROP TABLE agent_profiles;

@@ -8,7 +8,7 @@ import {requirePaTool,type OperationPlan} from './pa-operations.js';
 
 const scopeLabels = {owner_only:'私有',project:'项目级',team:'团队公开'};
 
-export const createAgentGuide = 'Create ONE assistant. {display_name,initial_role?,node_id?,workspace_root?,main_runtime?,default_model?,collaboration_scope?}. Default private (owner_only), new folder. Use agent_creation options for eligible configuration fields. No agent_id or confirmation fields. Existing folder and extra privileges (extra_tools, extra_features) require a separate owner decision for this assistant. Use the same tool and key for status.';
+export const createAgentGuide = 'Create ONE assistant. {display_name,initial_role?,node_id?,workspace_root?,main_runtime?,runtime_mode?,default_model?,collaboration_scope?}. Default private (owner_only), new folder, and engine default permission mode. Use agent_creation options for eligible configuration fields (including available_modes). No agent_id or confirmation fields. Existing folder, non-default runtime_mode, and extra privileges (extra_tools, extra_features) require a separate owner decision for this assistant. Use the same tool and key for status.';
 
 function outcome(row:Row):Row {
   if(row.status==='created'){
@@ -53,9 +53,14 @@ export async function planAgentCreation(pa:PersonalAgents,b:Row,args:Row,id:stri
   const grants=[...added,...['computer_use','plugin_management'].filter(k=>features[k]&&!defaults.features[k])];
   const effects=[];
   if(fields.workspace_root)effects.push(fields.display_name+'将能读写已有目录 '+fields.workspace_root);
+  if(fields.runtime_mode){
+    const sharedNote = collaboration_scope !== 'owner_only' ? '（该助手为共享/团队可见助手，请确认风险）' : '';
+    effects.push(`将使用指定权限模式 ${fields.runtime_mode}${sharedNote}`);
+  }
   if(grants.length)effects.push('将获得额外能力 '+[...new Set(grants)].join('、'));
   const details=[
     {label:'运行配置',value:[node?.alias||node?.node_name||node_id,runtime,model??'引擎默认模型',configuration.reasoning_effort,scopeLabels[collaboration_scope]].filter(Boolean).join(' · ')},
+    ...(fields.runtime_mode ? [{label:'权限模式',value:String(fields.runtime_mode)}] : []),
     {label:'职责',value:fields.initial_role||'暂未指定'},
   ];
   if(fields.signature_mode==='manual')details.push({label:'公开签名',value:fields.description||'空'});

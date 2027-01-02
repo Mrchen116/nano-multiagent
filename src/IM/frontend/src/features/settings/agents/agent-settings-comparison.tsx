@@ -42,7 +42,7 @@ export function AgentSettingsComparison({ latest, draft, capabilities, disabled,
   });
   compare(zh ? "推理强度" : "Reasoning effort", c => c.reasoning_effort || inherit);
   compare(zh ? "备用模型" : "Fallback models", c => c.model_fallbacks.join(" → "));
-  compare(zh ? "操作审批" : "Approval", c => c.approval_mode || inherit);
+  compare(zh ? "权限模式" : "Permission mode", c => c.runtime_mode || c.effective_runtime_mode_label || inherit);
   compare(t("agents.form.behavior.scope"), c =>
     t(`agents.form.behavior.${c.collaboration_scope === "owner_only" ? "ownerOnly" : c.collaboration_scope}`));
   compare(zh ? "执行架构" : "Execution mode", c => c.execution_mode === "native" ? "Native" : "Super");

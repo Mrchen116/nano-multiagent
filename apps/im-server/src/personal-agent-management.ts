@@ -26,7 +26,7 @@ import {
   settingsReadCurrent,
 } from './agent-settings.js';
 import { readAgentHealth } from './agent-health.js';
-import { catalogReads, type CatalogRead, type CatalogScope } from './catalog-reads.js';
+import { catalogReads, hydrateOnlineNodeWorkerRuntimes, type CatalogRead, type CatalogScope } from './catalog-reads.js';
 import { configurationOperations } from './configuration-assembly.js';
 import type { ConfigurationCandidate } from './configuration-input.js';
 import {
@@ -39,6 +39,7 @@ import {
   normalizeMainRuntimeTransition,
   optionalText,
   profileResponse,
+  resolveEffectiveRuntimeModeMeta,
   type AgentProfileView,
 } from './control.js';
 import { conversationAccess } from './conversation-access.js';
@@ -51,6 +52,7 @@ const ALLOWED_CHANGE_KEYS = new Set([
   'display_name',
   'description',
   'main_runtime',
+  'runtime_mode',
   'default_model',
   'model_fallbacks',
   'reasoning_effort',
@@ -81,6 +83,7 @@ interface ParsedAgentChanges {
   display_name?: string;
   description?: string;
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
   default_model?: string | null;
   model_fallbacks?: string[];
   reasoning_effort?: string | null;
@@ -104,6 +107,11 @@ function projectManagedAgent(view: AgentProfileView) {
     workspace_is_default: view.workspace_is_default,
     work_mode: view.work_mode,
     main_runtime: view.main_runtime,
+    runtime_mode: view.runtime_mode,
+    runtime_mode_inherited: view.runtime_mode == null,
+    effective_runtime_mode: view.effective_runtime_mode,
+    effective_runtime_mode_label: view.effective_runtime_mode_label,
+    effective_runtime_mode_risk: view.effective_runtime_mode_risk,
     collaboration_scope: view.collaboration_scope,
     default_model: view.default_model,
     model_fallbacks: view.model_fallbacks,
@@ -282,6 +290,12 @@ export function parsePartialAgentChanges(value: unknown): ParsedAgentChanges {
     }
     parsed.main_runtime = value.main_runtime;
   }
+  if (Object.hasOwn(value, 'runtime_mode')) {
+    if (value.runtime_mode !== null && (typeof value.runtime_mode !== 'string' || !value.runtime_mode.trim() || value.runtime_mode.trim().length > 80 || /[\r\n\0]/.test(value.runtime_mode))) {
+      fail(422, { code: 'invalid_runtime_mode', message: 'runtime_mode must be a single-line mode ID string (<= 80 chars) or null' });
+    }
+    parsed.runtime_mode = value.runtime_mode === null ? null : value.runtime_mode.trim();
+  }
   if (Object.hasOwn(value, 'default_model')) {
     if (value.default_model !== null && (typeof value.default_model !== 'string' || !value.default_model.trim())) {
       fail(422, { code: 'invalid_configuration_field', message: 'default_model must be a non-empty string or null' });
@@ -424,7 +438,8 @@ export function managementNeedsApproval(profile: AgentProfileRecord, changes: Pa
   const previous = fromProfile(profile);
   const rank = { owner_only: 0, project: 1, team: 2 };
   return Boolean(
-    changes.collaboration_scope && rank[changes.collaboration_scope] > rank[previous.collaboration_scope]
+    Object.hasOwn(changes, 'runtime_mode')
+    || changes.collaboration_scope && rank[changes.collaboration_scope] > rank[previous.collaboration_scope]
     || changes.tool_allowlist?.some(tool => (sensitiveTools.has(tool) || tool.startsWith('mcp__')) && !previous.tool_allowlist.includes(tool))
     || ['computer_use', 'plugin_management'].some(name => changes.features?.[name] && !previous.features?.[name])
   );
@@ -674,16 +689,23 @@ export class PersonalAgentManagement {
         ownerId,
       ).filter(row => canAccessSpace(owner, row.space_id));
 
+      await hydrateOnlineNodeWorkerRuntimes(ctx, rows.map(row => row.node_id ? String(row.node_id) : null));
       return {
         agents: rows.map(row => {
           const profile = row as unknown as AgentProfileRecord;
+          const mainRuntime = (profile.main_runtime ?? 'dsh') as MainAgentRuntime;
+          const connection = settingsConnection(ctx, profile);
+          const catalogItem = connection && profile.node_id
+            ? catalogReads(ctx).peekWorkerRuntimes(profile.node_id, connection)?.find(item => item.runtime === mainRuntime)
+            : undefined;
+          const modeMeta = resolveEffectiveRuntimeModeMeta(mainRuntime, profile.runtime_mode, profile.approval_mode, catalogItem);
           return {
             agent_id: profile.agent_id,
             display_name: profile.display_name,
             description: profile.description,
             node_id: profile.node_id,
             node_name: formatNodeName(row.node_alias, row.node_name, profile.node_id),
-            node_online: Boolean(settingsConnection(ctx, profile)),
+            node_online: Boolean(connection),
             ...managedAgentPresence(ctx.db, profile.agent_id, row.node_record_status),
             lifecycle_desired: row.lifecycle_desired === 'disabled' ? 'disabled' : 'enabled',
             lifecycle_observed: normalizeObservedState(row.lifecycle_observed),
@@ -691,7 +713,11 @@ export class PersonalAgentManagement {
             workspace_is_default: profile.workspace_is_default == null ? null : Boolean(profile.workspace_is_default),
             work_mode: profile.work_mode,
             ...(profile.work_mode === 'global' ? {execution_mode:profile.execution_mode ?? 'super'} : {}),
-            main_runtime: profile.main_runtime ?? 'dsh',
+            main_runtime: mainRuntime,
+            runtime_mode: optionalText(profile.runtime_mode),
+            effective_runtime_mode: modeMeta.effective_runtime_mode,
+            effective_runtime_mode_label: modeMeta.effective_runtime_mode_label,
+            effective_runtime_mode_risk: modeMeta.effective_runtime_mode_risk,
             collaboration_scope: profile.collaboration_scope,
             default_model: profile.default_model,
             profile_version: profile.profile_version,
@@ -729,7 +755,11 @@ export class PersonalAgentManagement {
           : rawRole;
 
       const latestPending = activeConfigOperation(ctx.db, profile.agent_id, ownerId);
-      const view = projectManagedAgent(profileResponse(profile, true));
+      const mainRuntime = (profile.main_runtime ?? 'dsh') as MainAgentRuntime;
+      const liveRuntimes = (catalogResult.capabilities?.worker_runtimes as import('@nano/product-contracts').WorkerRuntimeCatalogItem[] | undefined)
+        ?? (connection && profile.node_id ? catalogReads(ctx).peekWorkerRuntimes(profile.node_id, connection) : undefined);
+      const runtimeCatalogItem = liveRuntimes?.find(item => item.runtime === mainRuntime);
+      const view = projectManagedAgent(profileResponse(profile, true, runtimeCatalogItem));
       const urls = buildUrls(ctx, ownerUserId, ownerId, profile);
       const lifecycleState = projectLifecycle(lifecycle(ctx.db, profile.agent_id));
       const nodeInfo = {
@@ -849,6 +879,7 @@ export class PersonalAgentManagement {
               : {}),
             ...(changes.execution_mode ? {execution_mode:changes.execution_mode} : {}),
             ...(Object.hasOwn(changes, 'worker_policy') ? { worker_policy: changes.worker_policy } : {}),
+            ...(Object.hasOwn(changes, 'runtime_mode') ? { runtime_mode: changes.runtime_mode } : {}),
             ...(Object.hasOwn(changes, 'heartbeat')
               ? { heartbeat_json: changes.heartbeat === null ? null : JSON.stringify(changes.heartbeat) }
               : {}),

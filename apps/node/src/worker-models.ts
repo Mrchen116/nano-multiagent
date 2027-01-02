@@ -7,10 +7,15 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
+  CLAUDE_MODE_PRESETS,
+  CODEX_MODE_PRESETS,
+  DSH_MODE_PRESETS,
   MAX_CUSTOM_ACP_MODES,
   MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
   cliWorkerRuntimes,
   compareWorkerRuntimes,
+  defaultModeForBuiltinRuntime,
+  inferRuntimeModeRiskTier,
   isCustomAcpWorkerRuntime,
   normalizeCustomAcpWorkerProbe,
   normalizeNodeWorkerRuntimes,
@@ -26,6 +31,8 @@ import {
   type DesktopWorkerProbeItem,
   type RegisteredDshModelDescriptor,
   type ResolvedAcpWorkerLaunchConfig,
+  type RuntimeModeOption,
+  type RuntimeModeRiskTier,
   type WorkerModelOption,
   type WorkerModelProbeStatus,
   type WorkerRuntime,
@@ -71,6 +78,8 @@ export interface WorkerModelsCacheFile {
 export interface CliModelProbeOutcome {
   default_model: string | null;
   models: WorkerModelOption[];
+  available_modes?: RuntimeModeOption[];
+  default_mode?: string | null;
 }
 
 export interface AcpModelProbeOutcome {
@@ -166,10 +175,15 @@ function cleanModeOptions(raw: readonly unknown[], secretValues?: readonly strin
     const clippedDesc = safeDesc.length > MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS
       ? `${safeDesc.slice(0, MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS - 1)}…`
       : safeDesc;
+    const riskTier: RuntimeModeRiskTier =
+      rec.risk_tier === 'conservative' || rec.risk_tier === 'balanced' || rec.risk_tier === 'elevated'
+        ? rec.risk_tier
+        : inferRuntimeModeRiskTier(rawId);
     out.push({
       id: rawId,
       ...(clippedName && clippedName !== rawId ? { name: clippedName } : {}),
       ...(clippedDesc ? { description: clippedDesc } : {}),
+      risk_tier: riskTier,
     });
   }
   return out;
@@ -397,7 +411,7 @@ async function probeCodexModels(
   signal?: AbortSignal,
 ): Promise<CliModelProbeOutcome | null> {
   return probeJsonRpcCli(executable, ['app-server', '--listen', 'stdio://'], tmpdir(), env, timeoutMs, signal, async (request, notify) => {
-    await request('initialize', {
+    const initResult = await request('initialize', {
       clientInfo: { name: 'nano-multiagent', version: '0.1.0' },
       capabilities: { experimentalApi: true },
     });
@@ -501,11 +515,87 @@ async function probeCodexModels(
       };
       return next;
     });
-    return { default_model: resolvedDefaultModel, models: adjustedModels };
+    const initCapabilities = (initResult?.capabilities && typeof initResult.capabilities === 'object'
+      ? (initResult.capabilities as Record<string, unknown>)
+      : undefined);
+    const autoReviewExplicitlyUnsupported =
+      initCapabilities?.approvalsReviewer === false
+      || initCapabilities?.autoReview === false
+      || rawConfig?.supports_auto_review === false;
+    const codexModes: RuntimeModeOption[] = (autoReviewExplicitlyUnsupported
+      ? CODEX_MODE_PRESETS.filter(mode => mode.id !== 'auto-review')
+      : CODEX_MODE_PRESETS
+    ).map(mode => ({ ...mode }));
+    return {
+      default_model: resolvedDefaultModel,
+      models: adjustedModels,
+      available_modes: codexModes,
+      default_mode: autoReviewExplicitlyUnsupported ? 'on-request' : 'auto-review',
+    };
   });
 }
 
-function probeClaudeModels(
+async function probeClaudeSupportedPermissionModes(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<Set<string> | null> {
+  return new Promise<Set<string> | null>(resolvePromise => {
+    let settled = false;
+    let output = '';
+    const proc = spawnForProbe(executable, ['--help'], tmpdir(), env, signal);
+    const finish = (value: Set<string> | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(stopProbe(proc).then(() => value, () => value));
+    };
+    const timer = setTimeout(() => finish(null), 2_000);
+    timer.unref();
+    proc.stdout?.on('data', chunk => { output += String(chunk); });
+    proc.stderr?.on('data', chunk => { output += String(chunk); });
+    proc.once('error', () => finish(null));
+    proc.once('exit', () => {
+      const match = /--permission-mode\b[^\n]*\(choices:\s*([^)]+)\)/i.exec(output);
+      if (!match?.[1]) {
+        finish(null);
+        return;
+      }
+      const choices = [...match[1].matchAll(/"([^"]+)"/g)].map(item => item[1]!.trim()).filter(Boolean);
+      finish(choices.length > 0 ? new Set(choices) : null);
+    });
+  });
+}
+
+async function probeClaudeModels(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<CliModelProbeOutcome | null> {
+  const [modelsResult, supportedModes] = await Promise.all([
+    probeClaudeModelsHandshake(executable, env, timeoutMs, signal),
+    probeClaudeSupportedPermissionModes(executable, env, signal).catch(() => null),
+  ]);
+  if (!modelsResult) return null;
+  const availableModes: RuntimeModeOption[] = (supportedModes
+    ? CLAUDE_MODE_PRESETS.filter(preset => supportedModes.has(preset.id))
+    : CLAUDE_MODE_PRESETS
+  ).map(mode => ({ ...mode }));
+  const finalModes = availableModes.length > 0 ? availableModes : CLAUDE_MODE_PRESETS.map(mode => ({ ...mode }));
+  const defaultMode = finalModes.some(m => m.id === 'auto')
+    ? 'auto'
+    : finalModes.some(m => m.id === 'acceptEdits')
+      ? 'acceptEdits'
+      : finalModes[0]!.id;
+  return {
+    ...modelsResult,
+    available_modes: finalModes,
+    default_mode: defaultMode,
+  };
+}
+
+function probeClaudeModelsHandshake(
   executable: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
@@ -1020,7 +1110,13 @@ async function probeAntigravityModels(
 ): Promise<CliModelProbeOutcome | null> {
   const res = await probeAcpV1Models(executable, ['acp', '--process-per-session'], env, timeoutMs, {signal});
   if (res.outcome !== 'ready' || res.models.length === 0) return null;
-  return { default_model: res.default_model, models: res.models };
+  const cleanedModes = res.available_modes ? cleanModeOptions(res.available_modes) : [];
+  return {
+    default_model: res.default_model,
+    models: res.models,
+    ...(cleanedModes.length > 0 ? { available_modes: cleanedModes } : {}),
+    ...(res.default_mode !== undefined ? { default_mode: res.default_mode } : {}),
+  };
 }
 
 /** Default zero-token CLI model prober dispatching to each runtime's native protocol. */
@@ -1097,12 +1193,16 @@ export function buildWorkerRuntimeCatalog(
     }),
   );
 
+  const nodeDefaultModes = node.gateway?.runtime_default_modes ?? {};
   const items: WorkerRuntimeCatalogItem[] = [];
   for (const runtime of ['dsh', ...cliWorkerRuntimes] as const) {
     const probe = probeByRuntime.get(runtime);
     const enabled = enabledSet.has(runtime);
     if (runtime === 'dsh') {
       const hasApi = dshModels.length > 0;
+      const dshModes = DSH_MODE_PRESETS.map(mode => ({ ...mode }));
+      const rawNodeDefault = nodeDefaultModes.dsh;
+      const dshDefaultMode = rawNodeDefault && dshModes.some(m => m.id === rawNodeDefault) ? rawNodeDefault : 'smart';
       items.push({
         runtime: 'dsh',
         source: 'builtin',
@@ -1113,6 +1213,8 @@ export function buildWorkerRuntimeCatalog(
         model_probe_status: 'ready',
         default_model: node.llm.default_model || dshModels[0]?.id || null,
         models: dshModels,
+        available_modes: dshModes,
+        default_mode: dshDefaultMode,
         checked_at: null,
         auth_status: hasApi ? 'authenticated' : 'unauthenticated',
         ready_for_main: hasApi,
@@ -1168,6 +1270,38 @@ export function buildWorkerRuntimeCatalog(
       unreadyReason = 'auth_probe_failed';
     }
 
+    const samePath = Boolean(cached && (!cached.resolved_path || cached.resolved_path === probe?.resolved_path));
+    const cachedBuiltinModes = samePath && cached?.available_modes?.length
+      ? cleanModeOptions(cached.available_modes)
+      : undefined;
+    const builtinAvailableModes: RuntimeModeOption[] = cachedBuiltinModes
+      ?? (runtime === 'claude'
+        ? CLAUDE_MODE_PRESETS.map(mode => ({ ...mode }))
+        : runtime === 'codex'
+          ? CODEX_MODE_PRESETS.map(mode => ({ ...mode }))
+          : []);
+    const nodeOverrideMode = nodeDefaultModes[runtime];
+    const validOverrideMode = nodeOverrideMode
+      && (builtinAvailableModes.length === 0 || builtinAvailableModes.some(m => m.id === nodeOverrideMode))
+      ? nodeOverrideMode
+      : null;
+    const cachedDefaultBuiltin = samePath && cached?.default_mode
+      ? cached.default_mode
+      : null;
+    let resolvedBuiltinDefault: string | null = validOverrideMode;
+    if (!resolvedBuiltinDefault) {
+      if (runtime === 'antigravity') {
+        resolvedBuiltinDefault = builtinAvailableModes.some(m => m.id === 'auto')
+          ? 'auto'
+          : (cachedDefaultBuiltin ?? builtinAvailableModes[0]?.id ?? defaultModeForBuiltinRuntime(runtime));
+      } else {
+        const preferred = cachedDefaultBuiltin ?? defaultModeForBuiltinRuntime(runtime);
+        resolvedBuiltinDefault = preferred && (builtinAvailableModes.length === 0 || builtinAvailableModes.some(m => m.id === preferred))
+          ? preferred
+          : (builtinAvailableModes[0]?.id ?? null);
+      }
+    }
+
     items.push({
       runtime,
       source: 'builtin',
@@ -1178,6 +1312,8 @@ export function buildWorkerRuntimeCatalog(
       model_probe_status: modelProbeStatus,
       default_model: defaultModel,
       models,
+      available_modes: builtinAvailableModes,
+      default_mode: resolvedBuiltinDefault,
       checked_at: checkedAt,
       auth_status: authStatus,
       ready_for_main: readyForMain,
@@ -1279,6 +1415,8 @@ export function buildWorkerRuntimeCatalog(
       unreadyReason = readyForMain ? null : 'acp_handshake_failed';
     }
 
+    const effectiveCustomDefaultMode =
+      nodeDefaultModes[runtime] ?? stored.mode ?? cachedDefaultMode ?? null;
     items.push({
       runtime,
       display_name: stored.display_name,
@@ -1290,6 +1428,8 @@ export function buildWorkerRuntimeCatalog(
       model_probe_status: modelProbeStatus,
       default_model: defaultModel,
       models,
+      available_modes: cachedAvailableModes ? cleanModeOptions(cachedAvailableModes) : [],
+      default_mode: effectiveCustomDefaultMode,
       checked_at: checkedAt,
       auth_status: authStatus,
       ready_for_main: readyForMain,
@@ -1675,11 +1815,14 @@ export class WorkerModelCatalogManager {
         const run = (async () => {
           const outcome = await probeFn(runtime, probe.resolved_path!, env, runtime === 'antigravity' ? acpTimeoutMs : timeoutMs).catch(() => null);
           if (outcome && outcome.models.length > 0) {
+            const cleanedModes = outcome.available_modes ? cleanModeOptions(outcome.available_modes) : [];
             this.cache.runtimes[runtime] = {
               resolved_path: probe.resolved_path,
               default_model: outcome.default_model,
               models: cleanModelOptions(outcome.models),
               checked_at: now().toISOString(),
+              ...(cleanedModes.length > 0 ? { available_modes: cleanedModes } : {}),
+              ...(outcome.default_mode !== undefined ? { default_mode: outcome.default_mode } : {}),
             };
             this.fresh.add(runtime);
             this.failed.delete(runtime);

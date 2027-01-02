@@ -2,7 +2,7 @@
 import {compatibleWorkerRuntimes, normalizeSkillDenylist, type WorkerRuntime} from '@nano/product-contracts';
 import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, normalizeLegacyScheduleTools, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
-import {requireDenylistMode} from './control.js';
+import {optionalText, requireDenylistMode, resolveEffectiveRuntimeModeMeta} from './control.js';
 import type {Connection} from './gateway.js';
 
 export type SettingsSection = 'configuration' | 'plugins' | 'cron' | 'usage';
@@ -115,9 +115,20 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
     derivedCurrent && rawWorkerPolicy && Array.isArray(rawWorkerPolicy.allowed_runtimes) && nodeWorkerRuntimes.length > 0
       ? rawWorkerPolicy.allowed_runtimes.filter(rt => !enabledNodeRuntimes.has(rt))
       : [];
+  const mainRtCatalogEntry = nodeWorkerRuntimes.find(item => item && item.runtime === mainRuntime);
+  const runtimeModeMeta = resolveEffectiveRuntimeModeMeta(
+    mainRuntime,
+    optionalText(profile.runtime_mode),
+    optionalText(profile.approval_mode),
+    mainRtCatalogEntry,
+  );
   return {
     profile_version: profile.profile_version,
     main_runtime: mainRuntime,
+    runtime_mode: optionalText(profile.runtime_mode),
+    effective_runtime_mode: runtimeModeMeta.effective_runtime_mode,
+    effective_runtime_mode_label: runtimeModeMeta.effective_runtime_mode_label,
+    effective_runtime_mode_risk: runtimeModeMeta.effective_runtime_mode_risk,
     derived_current: derivedCurrent,
     models: modelNames.map(name => ({name, ...pick(models.find(model => model.name === name) ?? {}, ['display_name','provider','provider_display_name']), source: name === modelNames[0] && !profile.default_model ? 'inherited' : 'explicit'})),
     reasoning: level == null ? null : {value:level,source:profile.reasoning_effort == null ? 'inherited' : 'explicit'},

@@ -55,6 +55,8 @@ import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, typ
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentRuntimeSummaryBar, useRuntimeVerification, RuntimeFeedback, runtimeLabel, knownRuntimeRecoveryReason } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
+import { RuntimeModePicker, resolveModeOptionsForRuntime } from "../shared/runtime-mode-picker";
+import { consumerRuntimeDisplayName } from "../nodes/node-runtime-status";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
 import { AgentRoleEditor, useAgentRoleEditor } from "./agent-role-editor";
@@ -136,6 +138,7 @@ function sameEditableConfig(
   if (a === b) return true;
   const fields = (config: AgentConfigFormState) => {
     const {node_id, node_name, node_status, updated_at, profile_version, approval_mode,
+      effective_runtime_mode, effective_runtime_mode_label, effective_runtime_mode_risk, mode_apply_timing,
       signature, signature_source, signature_status, signatureIntent, ...editable} =
       normalizeAgentConfig(config, capabilities, personal);
     // Toggling back may materialize defaults and reorder sets. Model fallback order still matters.
@@ -163,6 +166,7 @@ function hasGroupedConfigFormDiff(
   const pickForm = (config: AgentConfigFormState) => {
     const {
       node_id, node_name, node_status, updated_at, profile_version, approval_mode,
+      effective_runtime_mode, effective_runtime_mode_label, effective_runtime_mode_risk, mode_apply_timing,
       signature, signature_source, signature_status, signatureIntent,
       features: _f, skills: _s, skills_selection_mode: _sm, tool_allowlist: _t,
       heartbeat: _hb,
@@ -1658,9 +1662,18 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     },
     onSettled: () => check.cancel(),
     onSuccess: async (updated, next) => {
-      setSwitched(next.runtime_verification
-        ? (zh ? "已切换至 " : "Switched to ") + runtimeLabel(updated, mainRuntimes, platformDefaultModel)
-          + (next.runtime_verification.allow_unverified ? (zh ? "（未验证）" : " (unverified)") : "") : null);
+      const switchedModeLabel = updated.effective_runtime_mode_label ?? updated.effective_runtime_mode;
+      setSwitched(
+        next.runtime_verification
+          ? (zh ? "已切换至 " : "Switched to ") + runtimeLabel(updated, mainRuntimes, platformDefaultModel)
+            + (next.runtime_verification.allow_unverified ? (zh ? "（未验证）" : " (unverified)") : "")
+            + (switchedModeLabel
+              ? (zh ? ` · 权限模式已重置为「${switchedModeLabel}」` : ` · Permission mode reset to "${switchedModeLabel}"`)
+              : "")
+          : updated.mode_apply_timing === "next_turn"
+            ? (zh ? "权限模式已保存，当前轮次结束后生效" : "Permission mode saved; takes effect next turn")
+            : null,
+      );
       setConfirmingScopeWiden(false);
       setConfirmingRuntimeSwitch(false);
       setApplyPending(false);
@@ -2381,6 +2394,34 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
               saved={savedConfig.execution_mode ?? "super"} disabled={capabilitiesReadOnly}
               onChange={execution_mode => editDraft({execution_mode})}
             />}
+            {(() => {
+              const activeRuntime = draft.main_runtime ?? "dsh";
+              const activeCatalog = mainRuntimes.find((item) => item.runtime === activeRuntime);
+              const rtLabel = consumerRuntimeDisplayName(activeRuntime, zh, activeCatalog?.display_name);
+              return (
+                <div className="im-agent-field rt-mode-field-full" data-testid="detail-agent-runtime-mode-section">
+                  <div className="rt-mode-field-head">
+                    <span className="rt-mode-field-label">{zh ? "权限模式" : "Permission mode"}</span>
+                    <span className="rt-mode-field-hint">
+                      {zh ? "同引擎切换保留会话上下文；运行中切换于下一轮生效" : "Preserves session context on the same engine; takes effect next turn if busy"}
+                    </span>
+                  </div>
+                  <RuntimeModePicker
+                    scope="agent"
+                    runtime={activeRuntime}
+                    runtimeDisplayName={rtLabel}
+                    agentDisplayName={draft.display_name}
+                    catalogItem={activeCatalog}
+                    value={draft.runtime_mode ?? null}
+                    legacyApprovalMode={draft.approval_mode ?? null}
+                    collaborationScope={draft.collaboration_scope}
+                    zh={zh}
+                    disabled={basicReadOnly}
+                    onChange={(runtime_mode) => editDraft({ runtime_mode })}
+                  />
+                </div>
+              );
+            })()}
             {globalEngine && draft.execution_mode !== "native" && <WorkerPolicyField compact
               workMode={draft.work_mode ?? "global"}
               mainRuntime={draft.main_runtime ?? "dsh"}
@@ -2766,6 +2807,22 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
                 {t("agents.form.behavior.runtimeSwitchBody")}
               </p>
               <p className="mt-3 text-sm font-medium [overflow-wrap:anywhere]">{current} → {target}</p>
+              {(() => {
+                const targetRt = normalizedDraft.main_runtime ?? "dsh";
+                const targetEntry = mainRuntimes.find((item) => item.runtime === targetRt);
+                const resolved = resolveModeOptionsForRuntime(targetRt, targetEntry);
+                const targetModeOpt = resolved.defaultMode
+                  ? resolved.modes.find((m) => m.id === resolved.defaultMode)
+                  : undefined;
+                const targetModeLabel = targetModeOpt?.name ?? resolved.defaultMode ?? (zh ? "引擎默认" : "engine default");
+                return (
+                  <p className="mt-2 text-xs text-slate-500" data-testid="runtime-switch-mode-reset-note">
+                    {zh
+                      ? `跨引擎切换后，权限模式将自动重置为目标引擎的电脑默认（${targetModeLabel}）。`
+                      : `Switching engines resets permission mode to the target engine's computer default (${targetModeLabel}).`}
+                  </p>
+                );
+              })()}
             </div>
             <footer className="chat-modal-footer bg-white">
               <button

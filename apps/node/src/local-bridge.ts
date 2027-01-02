@@ -81,8 +81,9 @@ export interface LocalNodeBridgeOptions {
   updateRuntimeSettings?: (patch: {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
+    runtime_default_modes?: Record<string, string | null>;
     environment?: { key: string; value: string }[];
-  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null; guardrail?: import('@nano/product-contracts').GuardrailStatus | null }>;
+  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null; guardrail?: import('@nano/product-contracts').GuardrailStatus | null; runtime_default_modes?: Record<string, string | null> }>;
   importModels?: (input: {
     providers: unknown[];
     credentials: unknown;
@@ -380,6 +381,7 @@ export class LocalNodeBridge {
         const patch = {
           ...(msg.worker_runtimes !== undefined ? { worker_runtimes: msg.worker_runtimes } : {}),
           ...(msg.tool_approval_model !== undefined ? { tool_approval_model: msg.tool_approval_model } : {}),
+          ...(msg.runtime_default_modes !== undefined ? { runtime_default_modes: msg.runtime_default_modes } : {}),
           ...(msg.environment !== undefined ? { environment: msg.environment } : {}),
         };
         const result = await this.options.updateRuntimeSettings(patch);

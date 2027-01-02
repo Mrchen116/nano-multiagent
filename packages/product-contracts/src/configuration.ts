@@ -3,7 +3,7 @@ import { isCollaborationScope } from './collaboration.js';
 import { sortedJsonAscii } from './serialization.js';
 import { createHash } from 'node:crypto';
 import type { PersonalAgentIdentity } from './index.js';
-import { isMainAgentRuntime, normalizeAgentWorkerPolicy, type MainAgentRuntime } from './worker-runtimes.js';
+import { isMainAgentRuntime, normalizeAgentWorkerPolicy, normalizeRuntimeMode, type MainAgentRuntime } from './worker-runtimes.js';
 
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => text(item) ? [text(item)!] : []) : [];
@@ -61,6 +61,7 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
   if (!isCollaborationScope(scope)) throw new Error('Invalid collaboration_scope');
   const approvalMode = payload.approval_mode ?? null;
   if (approvalMode !== null && approvalMode !== 'cc' && approvalMode !== 'codex') throw new Error('Invalid approval_mode');
+  const runtimeMode = normalizeRuntimeMode(payload.runtime_mode);
   const originalSkills = Array.isArray(payload.skills) ? strings(payload.skills) : null;
   const skills = originalSkills ? normalizeSkillDenylist(originalSkills) : null;
   const rawModeValue = payload.skills_selection_mode;
@@ -112,7 +113,7 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     // A record without a mode is a pre-existing one: keep normalizing it to
     // single_thread so stored fingerprints and legacy receipts stay stable.
     // New Agent creation resolves its own default to global before this point.
-    agent_id: agentId, main_runtime: mainRuntime, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
+    agent_id: agentId, main_runtime: mainRuntime, runtime_mode: runtimeMode, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
     ...(workMode === 'global' ? {execution_mode: (execution ?? 'super') as 'native' | 'super'} : {}),
     worker_policy: workerPolicy,
     display_name: text(payload.display_name) ?? agentId, skills, skills_selection_mode: mode,
@@ -131,6 +132,7 @@ export function agentConfigurationFingerprint(payload: Record<string, unknown>):
   // Inherited mode, inherited worker_policy, and default dsh main_runtime preserve legacy receipt fingerprints.
   const hashObject: Record<string, unknown> = { ...canonical };
   if (canonical.main_runtime === 'dsh') delete hashObject.main_runtime;
+  if (canonical.runtime_mode === null) delete hashObject.runtime_mode;
   if (canonical.approval_mode === null) delete hashObject.approval_mode;
   if (canonical.execution_mode !== 'native') delete hashObject.execution_mode;
   if (canonical.worker_policy === null) delete hashObject.worker_policy;

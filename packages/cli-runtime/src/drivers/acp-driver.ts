@@ -723,6 +723,10 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
   return {
     get ended() { return proc.ended; },
     sessionId,
+    async setMode(modeId: string): Promise<void> {
+      if (proc.ended) throw new Error('Worker process is closing');
+      await request('session/set_mode', { sessionId, modeId });
+    },
     async send(text: string): Promise<string | void> {
       if (isAntigravity && Buffer.byteLength(text, 'utf8') > ANTIGRAVITY_MAX_INPUT_BYTES) {
         throw new Error(`Antigravity input exceeds ${ANTIGRAVITY_MAX_INPUT_BYTES}-byte limit`);

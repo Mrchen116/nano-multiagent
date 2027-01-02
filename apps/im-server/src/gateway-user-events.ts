@@ -249,11 +249,20 @@ export class UserEvents {
       isNodeOnline: (nodeId) => this.gateway.isOnline(nodeId),
     });
     for (const b of eligibleBrowsers) {
+      if (this.isHiddenOwnerOnlyFrameForRecipient(outbound, b.userId)) continue;
       const scoped = this.scopeFrameForRecipient(outbound, b.userId);
       const hint = hints.get(b.userId);
       this.gateway.write(b.socket, hint ? { ...scoped, notification_hint: hint } : scoped);
       b.cursor = Math.max(b.cursor, frame.event_id ?? 0);
     }
+  }
+  private isHiddenOwnerOnlyFrameForRecipient(frame: Row, recipientUserId: string): boolean {
+    if (frame.event_type !== 'message.created' && frame.event_type !== 'message.reconciled') return false;
+    const notice = frame.data?.system_notice;
+    if (!notice || typeof notice !== 'object') return false;
+    if ((notice as { kind?: unknown }).kind !== 'agent_permission_mode_changed') return false;
+    const ownerUserId = (notice as { owner_user_id?: unknown }).owner_user_id;
+    return typeof ownerUserId === 'string' && ownerUserId.length > 0 && ownerUserId !== recipientUserId;
   }
   private scopeFrameForRecipient(frame: Row, recipientUserId: string): Row {
     let next = frame;
@@ -353,6 +362,7 @@ export class UserEvents {
         isNodeOnline: (nodeId) => this.gateway.isOnline(nodeId),
       });
       for (let i = 0; i < replayFrames.length; i++) {
+        if (this.isHiddenOwnerOnlyFrameForRecipient(replayFrames[i]!, b.userId)) continue;
         const frame = this.scopeFrameForRecipient(replayFrames[i]!, b.userId);
         const hint = hints[i];
         this.gateway.write(b.socket, hint ? { ...frame, notification_hint: hint } : frame);

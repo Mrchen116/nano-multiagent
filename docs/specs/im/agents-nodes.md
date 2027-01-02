@@ -22,19 +22,19 @@
 - **AND** Web IM 按身份 ID 展示头像，消息、已读回执和搜索结果可使用不同尺寸。同名身份各自保留所选头像。成员离群后，历史回执仍能识别原收件人。
 - **AND** PA 代主人发言时保留主人的身份呈现。
 
-### Requirement: 产品侧锁定审批策略并保留已有配置
+### Requirement: 旧 approval_mode 只读退场，由统一 runtime_mode 承接每助手权限模式
 
-暂时锁定产品侧策略，保留历史读取与兼容，不改变人工确认、模型选择或工具权限。
+历史内置 DSH 助手的旧字段 `approval_mode` 退场为兼容只读字段（不可再通过 UI 或 API 新增/改写 `cc`/`dsh` 规则），由统一两级权限模式契约（节点级 `gateway.runtime_default_modes` + 每助手 `runtime_mode`）取代，详见本文件末尾「节点与每助手统一权限模式（`runtime_mode`）」。
 
-#### Scenario: 独立选择并持久化
-- 创建和编辑不显示选项。新建内置助手或从外部切回内置时使用 Codex。已有内置助手保留原策略，用户或 PA 代管不得选择另一策略。外部 CLI 使用既有权限机制。
+#### Scenario: 旧字段只读兼容与统一入口承接
+- 创建和编辑页不再暴露旧 `approval_mode` 选择器，改由统一 `runtime_mode` 选择器承接内置 DSH 三档（`手动确认` / `智能守护（推荐）` / `本地全自动`）与外部 CLI / 自定义 ACP 原生权限模式。历史旧配置 `approval_mode=cc` 保留原只读兼容运行态直至用户主动切换为 `runtime_mode`；显式尝试改写旧 `approval_mode` 返回 `422 approval_mode_locked`。
 #### Scenario: 下一轮采用选择
-- 进行中的整轮与已发出的人工审批保持原请求，聊天历史保留。已保存值按既有运行契约读取。
+- 同引擎内切换 `runtime_mode` 保留原会话上下文；进行中的整轮与已发出的人工审批保持原请求，聊天历史保留。
 #### Scenario: 保存未成功
 - **WHEN** 节点离线、版本冲突或应用结果尚未确认
-- **THEN** 按既有配置 operation 语义显示失败或待确认，不宣称候选策略生效；恢复后可继续操作。
-#### Scenario: 继承项显示实际策略
-- 不再提供跟随节点选择器，旧配置的继承语义保留，不把历史值改写为 Codex。
+- **THEN** 按既有配置 operation 语义显示失败或待确认，不宣称候选模式生效；恢复后可继续操作。
+#### Scenario: 继承项显示实际生效模式
+- `runtime_mode = null` 表示跟随所属电脑该引擎的默认权限模式，各入口统一展示实际生效模式名称与风险等级（历史 `approval_mode=cc` 未迁移前保持兼容读取，不静默改写）。
 
 ### Requirement: Agent 配置页可设置有序备用模型，且默认不占地方
 
@@ -1729,3 +1729,17 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 #### Scenario: 需要本人在设置中登录或取令牌
 - **WHEN** 接入或重新授权渠道、登录 Gmail 或轮换 webhook 令牌需要本人完成
 - **THEN** PA 在私聊直接提供对应设置入口和影响，不要求为打开设置先批准。卡片可以取消或过期，登录和取令牌仍在本人入口完成。仅按原对象的实际结果报告完成。
+
+
+### Requirement: 节点与助手设置统一配置全引擎权限模式并严格隔离主人隐私
+
+IM 中心服务、Web 与 Desktop 节点/助手设置页统一承载两级权限模式：
+1. 节点设置页各引擎行（内置 `dsh`、Codex、Claude Code、Antigravity 与自定义 ACP）统一提供行内默认权限模式选择器，热更新 `PATCH /im/v1/nodes/:node_id/runtime-settings` 的 `runtime_default_modes` 并推送 `node.capabilities.updated`。
+2. 助手创建页与设置页在模型区域下方统一展示 `RuntimeModePicker`（默认跟随所属电脑设置，可选该引擎全部合法模式；DSH 仅展示 `手动确认` / `智能守护（推荐）` / `本地全自动`，隐藏 `auto-cc` 与 `auto-dsh`；外部引擎展示原生模式名与风险级别）；切往高权限档位（`elevated`）前弹出确认弹窗（团队/项目共享助手附带共享范围提醒），降级零弹窗。
+3. 跨主引擎切换时自动重置 `runtime_mode = null`；继续拒绝通过已停用的 `approval_mode` 字段写入 `cc` 或改写旧策略（返回 `422 approval_mode_locked`）；非法或节点不支持的 `runtime_mode` 返回 `422` 与 `supported_modes`。
+4. 助手摘要（`GET /im/v1/agents`）、配置详情与 `agent.config.updated` 实时事件携带 `runtime_mode`、`effective_runtime_mode`、`effective_runtime_mode_label`、`effective_runtime_mode_risk` 与 `mode_apply_timing`；所有权限模式字段仅对助手主人返回，不暴露给非主人成员。
+
+#### Scenario: 升级至高权限档位触发确认，降级零摩擦
+- **GIVEN** 主人在助手设置页编辑一个 `collaboration_scope = 'team'` 的内置助手（当前 `smart`）
+- **WHEN** 主人选择 `本地全自动（full-auto）`
+- **THEN** 界面弹出高权限确认弹窗并显式提醒该助手对团队共享及产品安全红线保持独立；确认后才写入；随后从 `full-auto` 降回 `smart` 或 `ask` 无需弹窗确认

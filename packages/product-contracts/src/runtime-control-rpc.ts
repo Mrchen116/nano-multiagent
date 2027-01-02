@@ -23,10 +23,10 @@ const knowledge = z.object({enabled:bool.optional(),globalSkillRoot:text.optiona
   dreaming:z.object({nightlyHour:count.optional(),intervalMs:z.number().optional(),quietMs:z.number().optional(),
     maxInputTokens:count.optional(),minSourceTokens:count.optional(),maxDeferDays:count.optional()}).optional()});
 // Native inspection and startup accept per-agent approval overrides independently.
-const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
+const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),localFullAuto:bool,dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
-const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),sharedToolsRoot:text.optional(),
+const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),runtimeMode:text.nullish(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),sharedToolsRoot:text.optional(),
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:workerRuntimeSchema.optional(),workerRuntimes:z.array(workerRuntimeSchema).optional(),
   executionMode:z.enum(['native','super']).optional(),workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared','computer_use']).optional()})).optional(),
@@ -101,7 +101,7 @@ export const hostControl = {
   'configuration.release':rpc(input({...operation,...agent}),z.object({released:bool})),
   'configuration.restrictChat':rpc(input({...agent,operationId:id.optional(),changes:z.array(z.object({sessionId:id,inputId:id.optional(),toolCallId:id.optional(),content:z.array(z.object({type:z.literal('text'),text})).optional(),retainImageIndices:z.array(count).optional(),delivered:bool.optional()}))}),withdrawn),
   'configuration.apply':rpc(agentConfig.extend({operationId:id.optional(),fingerprint:id.optional(),initialRole:text.optional()}),
-    z.object({effective:bool,revision:id.optional(),error_code:id.optional(),message:text.optional(),blocks:z.array(capabilityBlock).optional()})),
+    z.object({effective:bool,revision:id.optional(),mode_apply_timing:z.enum(['immediate','next_turn']).optional(),error_code:id.optional(),message:text.optional(),blocks:z.array(capabilityBlock).optional()})),
   'plugins.manage':rpc(input({...agent,action:z.enum(['list_bundles','set_bundle','remove_bundle']),target:id.optional(),enabled:bool.optional()}),
     z.object({entries:z.array(named)})),
   'knowledge.usage':rpc(input(agent),z.object({skills:z.array(named),health:dataObject})),

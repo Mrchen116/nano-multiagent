@@ -430,6 +430,19 @@ struct ConversationView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let conv = conversation,
+                   conv.type == "direct",
+                   conv.is_observer != true,
+                   conv.can_write != false,
+                   let peer = conv.peerAgent,
+                   peer.is_deleted != true {
+                    ChatPermissionModeButton(
+                        client: store.client,
+                        agentID: peer.id,
+                        variant: .pill,
+                        isPersonal: peer.role == "personal"
+                    )
+                }
                 if supportsConversationTasks {
                     Button { showConversationTasks = true } label: { Image(systemName: "checklist") }
                         .tint(NanoTheme.ink)

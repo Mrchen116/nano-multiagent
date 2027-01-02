@@ -1,4 +1,41 @@
 import {z} from 'zod';
+import {
+  CLAUDE_MODE_PRESETS,
+  CODEX_MODE_PRESETS,
+  DSH_MODE_PRESETS,
+  MAX_CUSTOM_ACP_MODES,
+  MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
+  customAcpModeOptionSchema,
+  defaultModeForBuiltinRuntime,
+  inferRuntimeModeRiskTier,
+  normalizeRuntimeMode,
+  resolveRuntimeModeOption,
+  runtimeModeOptionSchema,
+  runtimeModeRiskTierSchema,
+  runtimeModeRiskTiers,
+  type CustomAcpModeOption,
+  type RuntimeModeOption,
+  type RuntimeModeRiskTier,
+} from './runtime-modes.js';
+
+export {
+  CLAUDE_MODE_PRESETS,
+  CODEX_MODE_PRESETS,
+  DSH_MODE_PRESETS,
+  MAX_CUSTOM_ACP_MODES,
+  MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
+  customAcpModeOptionSchema,
+  defaultModeForBuiltinRuntime,
+  inferRuntimeModeRiskTier,
+  normalizeRuntimeMode,
+  resolveRuntimeModeOption,
+  runtimeModeOptionSchema,
+  runtimeModeRiskTierSchema,
+  runtimeModeRiskTiers,
+  type CustomAcpModeOption,
+  type RuntimeModeOption,
+  type RuntimeModeRiskTier,
+};
 
 /** Built-in local CLI adapters covered by the shared worker conformance tests. */
 export const builtinCliWorkerRuntimes = ['codex', 'claude', 'antigravity'] as const;
@@ -52,15 +89,21 @@ export const externalCliWorkerRuntimeSchema: z.ZodType<ExternalCliWorkerRuntime>
   customAcpWorkerRuntimeSchema,
 ]);
 
-export const MAX_CUSTOM_ACP_MODES = 32;
-export const MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS = 240;
-
-export const customAcpModeOptionSchema = z.object({
-  id: z.string().min(1).max(80),
-  name: z.string().max(120).optional(),
-  description: z.string().max(MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS).optional(),
-});
-export type CustomAcpModeOption = z.output<typeof customAcpModeOptionSchema>;
+/** Validate and normalize node-level per-runtime default mode overrides. */
+export function normalizeRuntimeDefaultModes(raw: unknown): Partial<Record<WorkerRuntime, string | null>> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid runtime_default_modes');
+  }
+  const result: Partial<Record<WorkerRuntime, string | null>> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isWorkerRuntime(key)) {
+      throw new Error(`Unsupported runtime in runtime_default_modes: ${key}`);
+    }
+    result[key] = normalizeRuntimeMode(value);
+  }
+  return result;
+}
 
 export const customAcpWorkerMetadataSchema = z.object({
   command: z.string().min(1),
@@ -149,6 +192,8 @@ export const workerRuntimeCatalogItemSchema = z.object({
   model_probe_status: z.enum(workerModelProbeStatuses),
   default_model: z.string().nullable(),
   models: z.array(workerModelOptionSchema),
+  available_modes: z.array(runtimeModeOptionSchema).optional(),
+  default_mode: z.string().nullable().optional(),
   checked_at: z.string().nullable(),
   auth_status: cliAuthStatusSchema.optional(),
   ready_for_main: z.boolean().optional(),

@@ -91,7 +91,7 @@ export class WorkerApprovals {
       : {
           workerId: request.sessionId,
           label: agentCfg?.displayName ?? agentId,
-          runtime: (agentCfg?.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? agentCfg.mainRuntime : 'codex'),
+          runtime: agentCfg?.mainRuntime ?? 'dsh',
           ...(runtimeDisplayName ? { runtime_display_name: runtimeDisplayName } : {}),
           ...(request.isMainAgent ? { isMainAgent: true } : {}),
         };

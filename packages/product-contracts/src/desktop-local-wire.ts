@@ -13,6 +13,7 @@ import {
 
 const str = z.string(), bool = z.boolean(), int = z.number().int();
 const strings = z.array(str);
+const nullableStrMap = z.object({}).catchall(str.nullable());
 const proxyInspect = z.object({
   enabled: bool,
   url: str,
@@ -75,13 +76,14 @@ const inspect = z.object({
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
   state_conflict:stateConflict.optional(), diagnostics:diagnostics.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
+  runtime_default_modes:nullableStrMap.optional(),
   proxy:proxyInspect.optional(), tool_approval_model:str.nullable().optional(),
   guardrail:guardrailStatusSchema.nullish(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
 const config = z.object({
-  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput.optional(), tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
+  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), runtime_default_modes:nullableStrMap.optional(), proxy:proxyInput.optional(), tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
 });
 const empty = z.object({});
 const ok = z.literal(true);
@@ -248,7 +250,7 @@ export const desktopBridgeRequests = {
   holdLanMove:localRequest('local.lan.hold', {ownerId:str.min(1)}),
   refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {
-    ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish(), environment:environment.optional(),
+    ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish(), runtime_default_modes:nullableStrMap.optional(), environment:environment.optional(),
   }),
   probeAcpWorker:localRequest('local.acp_workers.probe', {ownerId:str, ...customAcpWorkerProbeInputSchema.shape}),
   upsertAcpWorker:localRequest('local.acp_workers.upsert', {ownerId:str, ...acpWorkerUpsert.shape}),
@@ -284,7 +286,7 @@ export const desktopBridgeReplies = {
   ping:localPingReply,
   inspect:z.object({id, ok, result:inspect}),
   refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog, workers:z.array(worker).optional()})}),
-  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable(), guardrail:guardrailStatusSchema.nullish()})}),
+  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable(), guardrail:guardrailStatusSchema.nullish(), runtime_default_modes:nullableStrMap.optional()})}),
   probeAcpWorker:z.object({id, ok, result:z.object({probe:customAcpWorkerProbeResultSchema})}),
   upsertAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema, workers:z.array(worker).optional()})}),
   deleteAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, workers:z.array(worker).optional()})}),

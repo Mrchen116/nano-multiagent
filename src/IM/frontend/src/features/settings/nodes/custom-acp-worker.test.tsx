@@ -392,6 +392,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     // Invalid custom ACP row shows red error detail, NOT a duplicate mode pill
     expect(await screen.findByTestId("node-runtime-row-acp:broken")).toHaveTextContent("--bad-flag");
     expect(screen.queryByTestId("acp-mode-pill-acp:broken")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("node-default-mode-pill-acp:broken")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("add-custom-acp-btn"));
     await user.click(screen.getByTestId("acp-preset-card-opencode"));
@@ -409,7 +410,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     );
     expect(upsertSpy.mock.calls[0][2]).not.toHaveProperty("env_updates");
     expect(await screen.findByTestId("node-runtime-row-acp:opencode")).toHaveTextContent("OpenCode");
-    expect(screen.getByTestId("acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
+    expect(screen.getByTestId("node-default-mode-pill-acp:opencode")).toHaveTextContent("默认：Auto");
 
     await user.click(screen.getByTestId("delete-acp-acp:opencode"));
     await user.click(screen.getByTestId("confirm-delete-acp-acp:opencode"));

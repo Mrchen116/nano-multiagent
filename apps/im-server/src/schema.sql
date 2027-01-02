@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS agent_profiles (
     profile_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT, worker_policy_json TEXT, execution_mode TEXT NOT NULL DEFAULT 'super', main_runtime TEXT NOT NULL DEFAULT 'dsh');
+, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT, worker_policy_json TEXT, execution_mode TEXT NOT NULL DEFAULT 'super', main_runtime TEXT NOT NULL DEFAULT 'dsh', runtime_mode TEXT);
 CREATE TABLE IF NOT EXISTS agent_create_operations (
     operation_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -689,7 +689,7 @@ BEGIN
     CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
       THEN json_extract(m.system_notice_json,'$.actor.type')='agent' AND json_extract(m.system_notice_json,'$.actor.id')=b.agent_id
       ELSE u.username='agent:'||b.agent_id END)
- AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed','inbound_media_rejected'))
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed','inbound_media_rejected','agent_permission_mode_changed'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
    OR EXISTS (

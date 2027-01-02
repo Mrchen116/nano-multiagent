@@ -1,4 +1,4 @@
-import {agentWorkerPolicySchema, workerRuntimeCatalogItemSchema, workerRuntimeSchema} from './worker-runtimes.js';
+import {agentWorkerPolicySchema, runtimeModeRiskTierSchema, workerRuntimeCatalogItemSchema, workerRuntimeSchema} from './worker-runtimes.js';
 import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {agentHealthSummarySchema} from './agent-health.js';
@@ -28,6 +28,11 @@ const summary = z.looseObject({
   agent_id:text,user_id:text.nullish(),owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
   execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
+  runtime_mode:text.nullish(),
+  effective_runtime_mode:text.nullish(),
+  effective_runtime_mode_label:text.nullish(),
+  effective_runtime_mode_risk:runtimeModeRiskTierSchema.nullish(),
+  mode_apply_timing:z.enum(['immediate','next_turn']).optional(),
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
   health:agentHealthSummarySchema.nullish(),
@@ -51,6 +56,7 @@ const write = z.object({
   signature_mode:z.enum(['manual','auto']).optional(),
   execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
+  runtime_mode:text.nullish(),
   worker_policy:agentWorkerPolicySchema.nullish(),
   display_name:text,description:text.optional(),workspace_root:text.nullish(),skills:strings.optional(),
   skills_selection_mode:selection.nullish(),tool_allowlist:strings.optional(),collaboration_scope:scope.optional(),
@@ -91,6 +97,10 @@ const savedModel = model.pick({name:true,display_name:true,provider_display_name
 const display = z.looseObject({
   execution_mode:z.enum(['native','super']).optional(),
   main_runtime:workerRuntimeSchema.optional(),
+  runtime_mode:text.nullish(),
+  effective_runtime_mode:text.nullish(),
+  effective_runtime_mode_label:text.nullish(),
+  effective_runtime_mode_risk:runtimeModeRiskTierSchema.nullish(),
   worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(workerRuntimeSchema).optional(),
   profile_version:z.int(),derived_current:flag,models:z.array(savedModel),
   reasoning:z.object({value:text,source:z.enum(['explicit','inherited'])}).nullable(),

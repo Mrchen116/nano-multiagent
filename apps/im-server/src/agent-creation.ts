@@ -284,10 +284,26 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       ? {main_runtime:b.main_runtime ?? stored.main_runtime ?? 'dsh', default_model:b.default_model ?? stored.default_model}
       : requireMainRuntime(await readNodeCapabilitiesRaw(ctx,id,owner), b.main_runtime, b.default_model, b.execution_mode === 'super');
     const mainRuntime = choice.main_runtime;
+    if (!stored && b.runtime_mode != null) {
+      const caps = await readNodeCapabilitiesRaw(ctx, id, owner);
+      const runtimesList = (Array.isArray(caps.main_runtimes) ? caps.main_runtimes : caps.worker_runtimes) as import('@nano/product-contracts').WorkerRuntimeCatalogItem[] | undefined;
+      const runtimeItem = runtimesList?.find(item => item.runtime === mainRuntime);
+      const probedReady = runtimeItem && (runtimeItem.model_probe_status === 'ready' || runtimeItem.model_probe_status === 'cached');
+      if (runtimeItem?.available_modes && (runtimeItem.available_modes.length > 0 || probedReady) && !runtimeItem.available_modes.some(m => m.id === b.runtime_mode)) {
+        fail(422, {
+          code: 'unsupported_runtime_mode',
+          message: `Unsupported runtime_mode "${b.runtime_mode}" for ${mainRuntime}`,
+          runtime: mainRuntime,
+          requested_mode: b.runtime_mode,
+          supported_modes: runtimeItem.available_modes.map(m => m.id),
+        });
+      }
+    }
     let c: ConfigurationCandidate = {
       agent_id: b.agent_id,
       runtime_verification: b.runtime_verification,
       main_runtime: mainRuntime,
+      runtime_mode: b.runtime_mode ?? null,
       owner_id: owner,
       display_name: b.display_name,
       ...(b.avatar_variant === undefined ? {} : {avatar_variant:b.avatar_variant}),

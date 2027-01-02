@@ -88,12 +88,19 @@ export function useMembershipCache() {
       if (applyRealtimeStatusEvent(client, event, { isDisposed: () => disposed })) {
         return;
       }
-      if (event.eventType === "agent.config.updated" && event.payload.status === "committed"
-          && Array.isArray(event.payload.changed_keys) && event.payload.changed_keys.includes("profile")) {
-        // A deferred rename can settle after the PA's reply. The open pane reads its own detail cache.
-        void client.invalidateQueries({ queryKey: ["chat", "conversation-detail"] });
-        void client.invalidateQueries({ queryKey: ["chat", "conversations"] });
-        void client.invalidateQueries({ queryKey: ["personal-agent"] });
+      if (event.eventType === "node.capabilities.updated") {
+        void client.invalidateQueries({ queryKey: ["settings", "node-capabilities"] });
+        void client.invalidateQueries({ queryKey: ["settings", "agents"] });
+        return;
+      }
+      if (event.eventType === "agent.config.updated" && event.payload.status === "committed") {
+        void client.invalidateQueries({ queryKey: ["settings", "agents"] });
+        if (Array.isArray(event.payload.changed_keys) && event.payload.changed_keys.includes("profile")) {
+          // A deferred rename can settle after the PA's reply. The open pane reads its own detail cache.
+          void client.invalidateQueries({ queryKey: ["chat", "conversation-detail"] });
+          void client.invalidateQueries({ queryKey: ["chat", "conversations"] });
+          void client.invalidateQueries({ queryKey: ["personal-agent"] });
+        }
         return;
       }
       if (event.eventType === "conversation.preference_updated") {

@@ -86,6 +86,36 @@ export class ConfigurationScopes extends Service {
     for (const config of configs) { config.revision = next.revision; config.collaborationScope = collaborationScope; }
     return true;
   }
+  /** Apply pure approval/runtimeMode changes without waiting for idle or disposing skills.
+   *
+   * Args:
+   *   next: Current requested configuration.
+   * Returns:
+   *   Whether every live/template scope matched except approval/runtimeMode/revision/collaborationScope,
+   *   and whether any live scope is currently running a turn.
+   */
+  applyApprovalOnly(next: AgentConfiguration): { applied: boolean; busy: boolean } {
+    const configs = [...this.allConfigurations()].filter(config => config.agentId === next.agentId);
+    const { revision: _, collaborationScope, approval: _approval, runtimeMode: _runtimeMode, ...execution } = next;
+    if (!configs.length || configs.some(({ revision: _revision, collaborationScope: _scope, approval: _a, runtimeMode: _m, ...current }) => !isDeepStrictEqual(current, execution))) {
+      return { applied: false, busy: false };
+    }
+    for (const config of configs) {
+      config.revision = next.revision;
+      config.collaborationScope = collaborationScope;
+      config.runtimeMode = next.runtimeMode;
+      config.approval = next.approval ? { ...next.approval } : undefined;
+    }
+    const liveScopes = [...this.agents.values()].filter(scope => scope.config.agentId === next.agentId);
+    const busy = liveScopes.some(scope => scope.agent.status === 'running');
+    if (!busy) {
+      const approvalService = this.host.get('nanoApproval');
+      for (const scope of liveScopes) {
+        approvalService?.syncSessionPreset(scope.agent, scope.config);
+      }
+    }
+    return { applied: true, busy };
+  }
   /** Exclude the root being recovered without weakening the idle barrier for other scopes. */
   busyOutsideRoot(agentId:string, root:string):boolean {
     return [...this.agents.values()].some(scope => scope.config.agentId === agentId &&
@@ -437,7 +467,9 @@ Other Agents in Crewden IM may run on different nodes. A local path shared by an
       for (const key of Object.keys(config)) delete (config as unknown as Record<string, unknown>)[key];
       Object.assign(config, next);
     }
+    const approvalService = this.host.get('nanoApproval');
     for (const scope of this.agents.values()) if (scope.config.agentId === next.agentId) {
+      approvalService?.syncSessionPreset(scope.agent, scope.config);
       if (scope.delegation) await this.mountDelegation(scope);
       const isInternalChild = isOrdinaryChild(scope.agent) || globalWorkRole(scope.agent, scope.config) === 'worker-fork';
       await scope.skills?.dispose(); scope.skills = scope.agent.ctx.plugin(Skills, {config: scope.config, isWorkWorker: scope.isWorkWorker, isInternalChild}); await scope.skills.await();

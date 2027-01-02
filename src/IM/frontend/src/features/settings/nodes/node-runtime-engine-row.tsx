@@ -1,11 +1,22 @@
 import {
   isCustomAcpWorkerRuntime,
+  resolveRuntimeModeOption,
   type CustomAcpWorkerRuntime,
+  type RuntimeModeRiskTier,
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
+import { ChevronDown } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { bindAnchoredPopover } from "../../chat/components/bind-anchored-popover";
 import type { ModelOption } from "../agents/im-agent-config-api";
 import { RuntimeBrandTile } from "../shared/brand-logo";
+import {
+  RiskTierIcon,
+  RuntimeModePicker,
+  resolveModeOptionsForRuntime,
+} from "../shared/runtime-mode-picker";
 import {
   consumerRuntimeDisplayName,
   formatCleanEngineDefaultModel,
@@ -25,6 +36,7 @@ export interface NodeRuntimeEngineRowProps {
   guardrailDisplayName?: string | null;
   zh: boolean;
   onToggle: (rt: WorkerRuntime) => void;
+  onChangeDefaultMode?: (rt: WorkerRuntime, mode: string | null) => void;
   onEditCustom: (entry: WorkerRuntimeCatalogItem) => void;
   onRequestDeleteCustom: (rt: CustomAcpWorkerRuntime) => void;
   onCancelDeleteCustom: () => void;
@@ -45,12 +57,31 @@ export function NodeRuntimeEngineRow({
   guardrailDisplayName,
   zh,
   onToggle,
+  onChangeDefaultMode,
   onEditCustom,
   onRequestDeleteCustom,
   onCancelDeleteCustom,
   onConfirmDeleteCustom,
 }: NodeRuntimeEngineRowProps) {
   const text = (cn: string, en: string) => (zh ? cn : en);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeTriggerRef = useRef<HTMLButtonElement>(null);
+  const modePanelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!modeMenuOpen || !modeTriggerRef.current) return;
+    return bindAnchoredPopover(
+      modePanelRef,
+      modeTriggerRef.current,
+      (ev) => {
+        const target = ev.target;
+        if (target instanceof HTMLElement && target.closest('[data-testid="elevated-mode-confirm-dialog"]')) return;
+        setModeMenuOpen(false);
+      },
+      undefined,
+      undefined,
+      "below-start",
+    );
+  }, [modeMenuOpen]);
   const isCustom = isCustomAcpWorkerRuntime(rt);
   const available = rt === "dsh" ? true : Boolean(entry?.available);
   const isUnverifiedCustomDraft = isCustom && !available && !checked;
@@ -104,15 +135,19 @@ export function NodeRuntimeEngineRow({
               )
           : text("尚未探测模型列表（可点击右上角刷新模型）", "Models not probed yet (click Refresh models)");
 
-  const customModeBadge =
-    isCustom && available && entry?.acp?.mode?.trim()
-      ? (() => {
-          const modeId = entry.acp.mode.trim();
-          const matched = entry.acp.available_modes?.find((m) => m.id === modeId);
-          const label = matched?.name && matched.name !== matched.id ? `${matched.name} (${matched.id})` : modeId;
-          return text(`模式: ${label}`, `Mode: ${label}`);
-        })()
-      : null;
+  const { modes: runtimeModes, defaultMode: effectiveDefaultMode } = resolveModeOptionsForRuntime(rt, entry);
+  const canEditDefaultMode = Boolean(onChangeDefaultMode && available && (runtimeModes.length > 0 || rt === "dsh"));
+  const effectiveDefaultOpt = effectiveDefaultMode
+    ? resolveRuntimeModeOption(rt, effectiveDefaultMode, runtimeModes)
+    : null;
+  const effectiveDefaultLabel = effectiveDefaultOpt
+    ? effectiveDefaultOpt.name || effectiveDefaultOpt.id
+    : text("引擎默认", "Default");
+  const effectiveDefaultRisk: RuntimeModeRiskTier = effectiveDefaultOpt?.risk_tier ?? "balanced";
+  const currentStoredNodeMode =
+    isCustom
+      ? (entry?.acp?.mode?.trim() || null)
+      : (entry?.default_mode ?? null);
   const customCommandMeta =
     isCustom && entry?.acp
       ? `${entry.acp.command}${entry.acp.args.length ? ` ${entry.acp.args.join(" ")}` : ""}${
@@ -143,9 +178,61 @@ export function NodeRuntimeEngineRow({
           <div className="nodes-engine-top">
             <span className="nodes-engine-name">{labelText}</span>
             <span className={`nodes-chip ${statusPill.tone}`}>{statusPill.label}</span>
-            {customModeBadge && (
-              <span className="node-runtime-mode-pill" data-testid={`acp-mode-pill-${rt}`}>
-                {customModeBadge}
+            {canEditDefaultMode && (
+              <span className="rt-mode-pill-wrap">
+                <button
+                  ref={modeTriggerRef}
+                  type="button"
+                  disabled={busy}
+                  className={`rt-mode-pill rt-mode-pill-compact ${effectiveDefaultRisk}`}
+                  data-testid={`node-default-mode-pill-${rt}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={modeMenuOpen}
+                  onClick={() => setModeMenuOpen((open) => !open)}
+                >
+                  <RiskTierIcon tier={effectiveDefaultRisk} size={12} />
+                  <span className="rt-mode-pill-label">
+                    {text(`默认：${effectiveDefaultLabel}`, `Default: ${effectiveDefaultLabel}`)}
+                  </span>
+                  <ChevronDown size={11} aria-hidden="true" />
+                </button>
+                {modeMenuOpen &&
+                  createPortal(
+                    <div
+                      ref={modePanelRef}
+                      className="rt-mode-popover"
+                      role="dialog"
+                      tabIndex={-1}
+                      aria-label={text(`${labelText} 默认权限模式`, `${labelText} default permission mode`)}
+                      data-testid={`node-default-mode-popover-${rt}`}
+                    >
+                      <div className="rt-mode-popover-head">
+                        <span className="rt-mode-popover-title">
+                          {text(`${labelText} · 电脑默认权限模式`, `${labelText} · Default permission mode`)}
+                        </span>
+                      </div>
+                      <p className="rt-mode-popover-sub">
+                        {text(
+                          "所有未单独指定权限模式的该引擎助手都将自动跟随此设置。",
+                          "Assistants using this engine without a per-agent override inherit this mode.",
+                        )}
+                      </p>
+                      <RuntimeModePicker
+                        scope="node"
+                        runtime={rt}
+                        runtimeDisplayName={labelText}
+                        catalogItem={entry}
+                        value={currentStoredNodeMode}
+                        zh={zh}
+                        disabled={busy}
+                        onChange={(nextMode) => {
+                          setModeMenuOpen(false);
+                          onChangeDefaultMode?.(rt, nextMode);
+                        }}
+                      />
+                    </div>,
+                    document.body,
+                  )}
               </span>
             )}
             {isLastEnabled && (

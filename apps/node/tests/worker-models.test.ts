@@ -182,22 +182,38 @@ describe('zero-token worker model discovery, caching, and node configuration val
       probeExternalCliModels('antigravity', agyBin, process.env, 5000),
     ]);
 
-    expect(codex).toEqual({
+    expect(codex).toMatchObject({
       default_model: 'gpt-5.4',
+      default_mode: 'auto-review',
       models: [
         { id: 'gpt-5.4', display_name: 'GPT-5.4', is_default: true, reasoning_efforts: ['low', 'high'], default_reasoning_effort: 'high' },
         { id: 'o4-mini' },
       ],
     });
-    expect(claude).toEqual({
+    expect(codex?.available_modes?.map(m => m.id)).toEqual([
+      'read-only',
+      'on-request',
+      'auto-review',
+      'workspace-full-auto',
+      'danger-full-access',
+    ]);
+    expect(claude).toMatchObject({
       default_model: 'claude-sonnet-4-6',
+      default_mode: 'auto',
       models: [
         { id: 'claude-sonnet-4-6', display_name: 'Sonnet 4.6', is_default: true, reasoning_efforts: ['low', 'medium', 'high'] },
         { id: 'claude-opus-4-6', display_name: 'Opus 4.6' },
       ],
     });
+    expect(claude?.available_modes?.map(m => m.id)).toEqual([
+      'default',
+      'acceptEdits',
+      'auto',
+      'bypassPermissions',
+    ]);
     expect(agy).toEqual({
       default_model: 'gemini-3-pro',
+      default_mode: null,
       models: [
         { id: 'gemini-3-pro', display_name: 'Gemini 3 Pro', is_default: true, reasoning_efforts: ['low', 'high', 'xhigh'], default_reasoning_effort: 'high' },
         { id: 'gemini-3-flash', display_name: 'Gemini 3 Flash', reasoning_efforts: ['low', 'high', 'xhigh'], default_reasoning_effort: 'high' },

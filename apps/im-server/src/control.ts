@@ -5,7 +5,7 @@ import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {canonicalAgentConfiguration, isAbsoluteWorkspacePath, normalizeAgentWorkerPolicy, normalizeSkillDenylist, normalizeWorkspacePathForMatch, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
+import {canonicalAgentConfiguration, defaultModeForBuiltinRuntime, inferRuntimeModeRiskTier, isAbsoluteWorkspacePath, normalizeAgentWorkerPolicy, normalizeSkillDenylist, normalizeWorkspacePathForMatch, parseAgentConfigurationFields, resolveRuntimeModeOption, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime, type RuntimeModeRiskTier, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
 import { clearNonBlockingFailedDeletion, hasBlockingAgentDeletion } from './agent-deletion-guard.js';
 import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, normalizeLegacyScheduleTools, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
@@ -26,8 +26,28 @@ export interface AgentConfigUpdatedEvent {
   operationId: string;
   status: 'committed' | 'rejected';
   changedKeys?: string[];
+  mainRuntime?: MainAgentRuntime;
+  runtimeMode?: string | null;
+  effectiveRuntimeMode?: string | null;
+  effectiveRuntimeModeLabel?: string | null;
+  effectiveRuntimeModeRisk?: RuntimeModeRiskTier | null;
+  modeApplyTiming?: 'immediate' | 'next_turn';
   errorCode?: string;
   message?: string;
+}
+
+export interface PermissionModeNoticeEvent {
+  ownerId: string;
+  agentId: string;
+  agentDisplayName: string;
+  runtime: MainAgentRuntime;
+  runtimeDisplayName?: string;
+  previousRuntimeMode: string | null;
+  previousRuntimeModeLabel: string | null;
+  runtimeMode: string | null;
+  runtimeModeLabel: string | null;
+  runtimeModeRisk: RuntimeModeRiskTier | null;
+  modeApplyTiming?: 'immediate' | 'next_turn';
 }
 
 export interface ConfigurationDependencies {
@@ -41,6 +61,8 @@ export interface ConfigurationDependencies {
   queueTaskNotice?(message:ChatMessage): void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
   publishConfigUpdated?(event: AgentConfigUpdatedEvent): void;
+  publishPermissionModeNotice?(event: PermissionModeNoticeEvent): void;
+  resolveRuntimeCatalogItem?(nodeId: string | null, runtime: MainAgentRuntime): WorkerRuntimeCatalogItem | undefined;
 }
 export const optionalText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
 export const stringList = (v: unknown) =>
@@ -77,6 +99,7 @@ function heartbeat(v: unknown): string | null {
 export const gatewayKeys: (keyof AgentConfigurationFields)[] = [
   "agent_id",
   "main_runtime",
+  "runtime_mode",
   "display_name",
   "skills",
   "skills_selection_mode",
@@ -102,6 +125,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
   const p: AgentConfigurationFields & {agent_id: string} = {
     agent_id: optionalText(c.agent_id) ?? "",
     main_runtime: mainRuntime,
+    runtime_mode: optionalText(c.runtime_mode),
     display_name: optionalText(c.display_name) ?? c.agent_id,
     tool_allowlist: normalizeLegacyScheduleTools(stringList(c.tool_allowlist)),
     collaboration_scope: c.collaboration_scope ?? "team",
@@ -138,6 +162,7 @@ export function candidateFingerprint(c: AgentConfigurationFields): string {
   const keys = gatewayKeys.filter(
     k =>
       (k !== "main_runtime" || (p.main_runtime ?? "dsh") !== "dsh") &&
+      (k !== "runtime_mode" || p.runtime_mode !== null) &&
       (k !== "approval_mode" || p.approval_mode !== null) &&
       (k !== "execution_mode" || p.execution_mode === 'native') &&
       (k !== "worker_policy" || p.worker_policy !== null),
@@ -164,8 +189,9 @@ export function normalizeMainRuntimeTransition(
   },
 ): ConfigurationCandidate {
   const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
+  const runtimeSwitched = options.previousRuntime !== target;
   if (target === 'dsh') {
-    if (options.previousRuntime !== 'dsh') {
+    if (runtimeSwitched) {
       const enablePluginManagement =
         !options.explicitPluginManagement && candidate.features?.plugin_management === undefined;
       const nextFeatures = enablePluginManagement
@@ -180,6 +206,8 @@ export function normalizeMainRuntimeTransition(
       return {
         ...candidate,
         main_runtime: 'dsh',
+        runtime_mode: null,
+        approval_mode: null,
         features: nextFeatures,
         tool_allowlist: [...restoredTools],
       };
@@ -210,11 +238,64 @@ export function normalizeMainRuntimeTransition(
   return {
     ...candidate,
     main_runtime: target,
+    ...(runtimeSwitched ? { runtime_mode: null } : {}),
     model_fallbacks: [],
     approval_mode: null,
     worker_policy: nextWorkerPolicy,
     features: nextFeatures,
     tool_allowlist: nextTools,
+  };
+}
+
+/** Resolve effective runtime permission mode, display label, and risk tier for an Agent profile. */
+export function resolveEffectiveRuntimeModeMeta(
+  mainRuntime: MainAgentRuntime,
+  runtimeMode: string | null | undefined,
+  approvalMode: string | null | undefined,
+  catalogItem?: Pick<WorkerRuntimeCatalogItem, 'available_modes' | 'default_mode'>,
+): {
+  effective_runtime_mode: string | null;
+  effective_runtime_mode_label: string | null;
+  effective_runtime_mode_risk: RuntimeModeRiskTier | null;
+} {
+  const explicit = optionalText(runtimeMode);
+  if (explicit) {
+    const opt = resolveRuntimeModeOption(mainRuntime, explicit, catalogItem?.available_modes);
+    return {
+      effective_runtime_mode: explicit,
+      effective_runtime_mode_label: opt?.name ?? explicit,
+      effective_runtime_mode_risk: opt?.risk_tier ?? inferRuntimeModeRiskTier(explicit),
+    };
+  }
+  if (mainRuntime === 'dsh') {
+    if (approvalMode === 'cc') {
+      return {
+        effective_runtime_mode: 'cc',
+        effective_runtime_mode_label: '跟随节点配置（历史兼容）',
+        effective_runtime_mode_risk: 'balanced',
+      };
+    }
+    const inherited = optionalText(catalogItem?.default_mode) ?? 'smart';
+    const opt = resolveRuntimeModeOption('dsh', inherited, catalogItem?.available_modes);
+    return {
+      effective_runtime_mode: inherited,
+      effective_runtime_mode_label: opt?.name ?? inherited,
+      effective_runtime_mode_risk: opt?.risk_tier ?? inferRuntimeModeRiskTier(inherited),
+    };
+  }
+  const inherited = optionalText(catalogItem?.default_mode) ?? defaultModeForBuiltinRuntime(mainRuntime);
+  if (!inherited) {
+    return {
+      effective_runtime_mode: null,
+      effective_runtime_mode_label: null,
+      effective_runtime_mode_risk: null,
+    };
+  }
+  const opt = resolveRuntimeModeOption(mainRuntime, inherited, catalogItem?.available_modes);
+  return {
+    effective_runtime_mode: inherited,
+    effective_runtime_mode_label: opt?.name ?? inherited,
+    effective_runtime_mode_risk: opt?.risk_tier ?? inferRuntimeModeRiskTier(inherited),
   };
 }
 type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "display_name" | "description" |
@@ -223,6 +304,11 @@ export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_
   space_id: string;
   node_id: string | null;
   main_runtime: MainAgentRuntime;
+  runtime_mode: string | null;
+  effective_runtime_mode: string | null;
+  effective_runtime_mode_label: string | null;
+  effective_runtime_mode_risk: RuntimeModeRiskTier | null;
+  mode_apply_timing?: 'immediate' | 'next_turn';
   collaboration_scope: import('@nano/product-contracts').CollaborationScope;
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
@@ -247,13 +333,22 @@ function storedFeatures(json: string): Record<string, boolean> {
   return Object.fromEntries(Object.entries(fields.features!).filter(([key]) => !['memory_curation','skill_creation'].includes(key)));
 }
 /** Project public fields once; callers never expose the SQLite JSON columns. */
-export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentProfileView {
+export function profileResponse(
+  p: AgentProfileRecord,
+  _mirror = false,
+  catalogItem?: Pick<WorkerRuntimeCatalogItem, 'available_modes' | 'default_mode'>,
+): AgentProfileView {
   const rawSkills: unknown = JSON.parse(p.skills_json);
   const skills = rawSkills === null ? null : storedStrings(p.skills_json);
   const skillMode = requireDenylistMode(p.skills_selection_mode, `agent_profiles(${p.agent_id})`);
+  const mainRuntime = (p.main_runtime ?? 'dsh') as MainAgentRuntime;
+  const runtimeMode = optionalText(p.runtime_mode);
+  const effectiveMeta = resolveEffectiveRuntimeModeMeta(mainRuntime, runtimeMode, p.approval_mode, catalogItem);
   return {
     agent_id:p.agent_id, owner_id:p.owner_id, space_id:p.space_id, node_id:p.node_id,
-    main_runtime: (p.main_runtime ?? 'dsh') as MainAgentRuntime,
+    main_runtime: mainRuntime,
+    runtime_mode: runtimeMode,
+    ...effectiveMeta,
     ...(p.avatar_variant == null ? {} : {avatar_variant:p.avatar_variant}),
     display_name:p.display_name, description:p.description, collaboration_scope:p.collaboration_scope,
     default_model:p.default_model, reasoning_effort:p.reasoning_effort, approval_mode:p.approval_mode,
@@ -267,8 +362,8 @@ export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentPr
   };
 }
 /** Reconstruct the existing complete candidate without carrying display freshness into intent. */
-export function fromProfile(p: AgentProfileRecord): Omit<AgentProfileView, 'node_id' | 'workspace_is_default' | 'profile_version' | 'updated_at'> {
-  const {node_id,workspace_is_default,profile_version,updated_at,...candidate} = profileResponse(p, true);
+export function fromProfile(p: AgentProfileRecord): Omit<AgentProfileView, 'node_id' | 'workspace_is_default' | 'profile_version' | 'updated_at' | 'effective_runtime_mode' | 'effective_runtime_mode_label' | 'effective_runtime_mode_risk' | 'mode_apply_timing'> {
+  const {node_id,workspace_is_default,profile_version,updated_at,effective_runtime_mode,effective_runtime_mode_label,effective_runtime_mode_risk,mode_apply_timing,...candidate} = profileResponse(p, true);
   candidate.heartbeat_json = heartbeat(candidate.heartbeat_json);
   return candidate;
 }
@@ -414,7 +509,7 @@ export function convergeAgentProfileFromNode(
     const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [profile.agent_id] }) : undefined;
     const result = db
       .prepare(
-        'UPDATE agent_profiles SET display_name=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,workspace_root=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,execution_mode=?,profile_version=profile_version+1,updated_at=? WHERE agent_id=? AND profile_version=?',
+        'UPDATE agent_profiles SET display_name=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,workspace_root=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,runtime_mode=?,execution_mode=?,profile_version=profile_version+1,updated_at=? WHERE agent_id=? AND profile_version=?',
       )
       .run(
         converged.display_name || profile.agent_id,
@@ -431,6 +526,7 @@ export function convergeAgentProfileFromNode(
         converged.heartbeat_json,
         converged.worker_policy ? JSON.stringify(converged.worker_policy) : null,
         converged.main_runtime,
+        converged.runtime_mode ?? null,
         converged.execution_mode ?? 'super',
         now(),
         profile.agent_id,
@@ -850,26 +946,49 @@ export class ConfigOperations {
       throw error;
     }
   }
-  // Only fresh writes are locked. Recovery and compensation must replay their exact stored fingerprints.
-  private lockApproval(candidate: ConfigurationCandidate, previous?: AgentProfileRecord): ConfigurationCandidate {
-    if ((candidate.main_runtime ?? 'dsh') !== 'dsh') return candidate;
-    const existing = previous && (previous.main_runtime ?? 'dsh') === 'dsh';
-    const mode = existing ? previous.approval_mode : 'codex';
-    if (candidate.approval_mode !== undefined && candidate.approval_mode !== mode &&
-        (existing || candidate.approval_mode !== null)) {
-      fail(422, {code:'approval_mode_locked',message:'The approval strategy cannot be changed.'});
+  // Validate unified runtime_mode while blocking legacy approval_mode: 'cc' writes and preserving old rows.
+  private normalizeApprovalAndMode(candidate: ConfigurationCandidate, previous?: AgentProfileRecord): ConfigurationCandidate {
+    const mainRuntime: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
+    const nextRuntimeMode = optionalText(candidate.runtime_mode);
+    if (mainRuntime !== 'dsh') {
+      if (nextRuntimeMode !== null) {
+        if (mainRuntime === 'claude' && !['default', 'acceptEdits', 'auto', 'bypassPermissions'].includes(nextRuntimeMode)) {
+          fail(422, { code: 'invalid_runtime_mode', message: `Unsupported Claude runtime_mode "${nextRuntimeMode}".` });
+        }
+        if (mainRuntime === 'codex' && !['read-only', 'on-request', 'auto-review', 'workspace-full-auto', 'danger-full-access'].includes(nextRuntimeMode)) {
+          fail(422, { code: 'invalid_runtime_mode', message: `Unsupported Codex runtime_mode "${nextRuntimeMode}".` });
+        }
+      }
+      return { ...candidate, runtime_mode: nextRuntimeMode, approval_mode: null };
     }
-    return {...candidate,approval_mode:mode};
+    if (nextRuntimeMode !== null) {
+      if (!['ask', 'smart', 'full-auto'].includes(nextRuntimeMode)) {
+        fail(422, { code: 'invalid_runtime_mode', message: `Unsupported DSH runtime_mode "${nextRuntimeMode}"; expected ask, smart, or full-auto.` });
+      }
+      // Explicit runtime_mode enters the unified mode system and supersedes legacy approval_mode.
+      return { ...candidate, runtime_mode: nextRuntimeMode, approval_mode: null };
+    }
+    const existing = previous && (previous.main_runtime ?? 'dsh') === 'dsh';
+    const preservedApproval = existing ? previous.approval_mode : null;
+    if (candidate.approval_mode !== undefined && candidate.approval_mode !== preservedApproval) {
+      if (candidate.approval_mode === 'cc') {
+        fail(422, { code: 'approval_mode_locked', message: 'Legacy approval_mode "cc" is retired; choose a permission mode via runtime_mode.' });
+      }
+      if (existing) {
+        fail(422, { code: 'approval_mode_locked', message: 'The approval strategy cannot be changed via approval_mode; use runtime_mode.' });
+      }
+    }
+    return { ...candidate, runtime_mode: null, approval_mode: candidate.approval_mode === undefined ? preservedApproval : candidate.approval_mode };
   }
   async create(candidate: ConfigurationCandidate, owner: string, node: string, operationId?: string) {
     if (readAgentProfile(this.dependencies.db, candidate.agent_id))
       fail(409, "agent_id already exists");
-    return this.submit(() => this.insert(this.lockApproval(candidate), owner, node, {kind: "create", id: operationId}));
+    return this.submit(() => this.insert(this.normalizeApprovalAndMode(candidate), owner, node, {kind: "create", id: operationId}));
   }
   async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string, operationId?: string) {
     if (!profile.node_id) fail(404, "agent_id not found");
     const node = profile.node_id;
-    return this.submit(() => this.insert(this.lockApproval(candidate,profile), owner, node, {
+    return this.submit(() => this.insert(this.normalizeApprovalAndMode(candidate, profile), owner, node, {
       kind: "apply", id: operationId, previous: fromProfile(profile), version: profile.profile_version,
     }));
   }
@@ -998,6 +1117,7 @@ export class ConfigOperations {
         c.heartbeat_json ?? null,
         c.worker_policy ? JSON.stringify(normalizeAgentWorkerPolicy(c.worker_policy)) : null,
         c.main_runtime ?? "dsh",
+        optionalText(c.runtime_mode),
         c.execution_mode ?? "super",
       ];
       if (existing) {
@@ -1005,7 +1125,7 @@ export class ConfigOperations {
         const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [op.agent_id] }) : undefined;
         const changed = db
           .prepare(
-            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,execution_mode=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
+            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,runtime_mode=?,execution_mode=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
           )
           .run(...vals, now(), op.agent_id, existing.profile_version);
         if (!changed.changes) fail(409, "profile_version conflict");
@@ -1023,7 +1143,7 @@ export class ConfigOperations {
         }
       } else
         db.prepare(
-          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,main_runtime,execution_mode,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,main_runtime,runtime_mode,execution_mode,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
         ).run(...vals, op.agent_id, op.owner_id, op.node_id, now(), now(), defaultSpace(ownerAccount(db, op.owner_id)!));
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",
@@ -1049,6 +1169,10 @@ export class ConfigOperations {
     this.dependencies.deliverLifecycle(op.agent_id);
     this.dependencies.observeCommitted?.(op.agent_id, op.operation_kind === "create",op.created_at);
     const committedProfile = readAgentProfile(db, op.agent_id)!;
+    const nextMainRuntime = (committedProfile.main_runtime ?? 'dsh') as MainAgentRuntime;
+    const nextCatalogItem = this.dependencies.resolveRuntimeCatalogItem?.(committedProfile.node_id, nextMainRuntime);
+    const responseView = profileResponse(committedProfile, false, nextCatalogItem);
+    const modeApplyTiming = result.mode_apply_timing;
     if (op.operation_kind !== "create") {
       const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
       this.dependencies.publishConfigUpdated?.({
@@ -1058,9 +1182,42 @@ export class ConfigOperations {
         profileVersion: committedProfile.profile_version,
         operationId: op.operation_id,
         status: 'committed',
+        mainRuntime: nextMainRuntime,
+        runtimeMode: responseView.runtime_mode,
+        effectiveRuntimeMode: responseView.effective_runtime_mode,
+        effectiveRuntimeModeLabel: responseView.effective_runtime_mode_label,
+        effectiveRuntimeModeRisk: responseView.effective_runtime_mode_risk,
+        ...(modeApplyTiming ? { modeApplyTiming } : {}),
         ...(changedKeys.length ? { changedKeys } : {}),
       });
+      if (existing) {
+        const prevMainRuntime = (existing.main_runtime ?? 'dsh') as MainAgentRuntime;
+        const prevCatalogItem = this.dependencies.resolveRuntimeCatalogItem?.(existing.node_id, prevMainRuntime);
+        const prevMeta = resolveEffectiveRuntimeModeMeta(prevMainRuntime, existing.runtime_mode, existing.approval_mode, prevCatalogItem);
+        const modeOrRuntimeChanged =
+          prevMainRuntime !== nextMainRuntime
+          || prevMeta.effective_runtime_mode !== responseView.effective_runtime_mode
+          || optionalText(existing.runtime_mode) !== responseView.runtime_mode;
+        if (modeOrRuntimeChanged && prevMeta.effective_runtime_mode !== responseView.effective_runtime_mode) {
+          this.dependencies.publishPermissionModeNotice?.({
+            ownerId: op.owner_id,
+            agentId: op.agent_id,
+            agentDisplayName: committedProfile.display_name,
+            runtime: nextMainRuntime,
+            runtimeDisplayName: nextCatalogItem?.display_name,
+            previousRuntimeMode: prevMeta.effective_runtime_mode,
+            previousRuntimeModeLabel: prevMeta.effective_runtime_mode_label,
+            runtimeMode: responseView.effective_runtime_mode,
+            runtimeModeLabel: responseView.effective_runtime_mode_label,
+            runtimeModeRisk: responseView.effective_runtime_mode_risk,
+            ...(modeApplyTiming ? { modeApplyTiming } : {}),
+          });
+        }
+      }
     }
-    return profileResponse(committedProfile);
+    return {
+      ...responseView,
+      ...(modeApplyTiming ? { mode_apply_timing: modeApplyTiming } : {}),
+    };
   }
 }

@@ -1,6 +1,7 @@
 import { lifecycle } from './agent-lifecycle.js';
 import { activeTaskCount } from './task-graphs.js';
 import { previewAgentDeletion, submitAgentDeletion } from './agent-deletion.js';
+import { catalogReads, hydrateOnlineNodeWorkerRuntimes } from './catalog-reads.js';
 import { readAgentProfile } from './configuration-records.js';
 import { all, fail, type Row } from './context.js';
 import { profileResponse } from './control.js';
@@ -10,7 +11,7 @@ import type { PersonalAgents } from './personal-agent.js';
 import { managementNeedsApproval, parsePartialAgentChanges, PersonalAgentManagement, reconnectAttempt } from './personal-agent-management.js';
 
 export const agentOperationGuide: Record<string, string> = {
-  'agent.update': 'Change collaboration or sensitive capabilities. Use agent_id, expected_profile_version and changes from agent_management. Owner approval required for expansion.',
+  'agent.update': 'Change collaboration, runtime_mode (permission mode), or sensitive capabilities. Use agent_id, expected_profile_version and changes from agent_management. Owner approval required for permission mode changes or expansion.',
   'agent.update_role': 'Rewrite or clear duties with agent_id, expected_role_version and content. Clearing or irreversible replacement needs approval.',
   'agent.restore_role': 'Restore previous duties with agent_id and expected_role_version of the rewrite. Earlier effects are unchanged.',
   'agent.reconnect': 'Retry after uncertain verification only with agent_id and a new explicit owner message. Owner approval required.',
@@ -25,11 +26,20 @@ export const agentOperationGuide: Record<string, string> = {
 export async function queryPaProfile(pa: PersonalAgents, b: Row): Promise<Row> {
   const profile = readAgentProfile(pa.db, b.agent_id, b.owner_id);
   if (!profile) fail(404, 'agent_not_found');
-  const current = profileResponse(profile);
+  const mainRuntime = (profile.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+  if (profile.node_id) await hydrateOnlineNodeWorkerRuntimes(pa.ctx, [profile.node_id]);
+  const conn = profile.node_id ? pa.ctx.gateway.nodes.get(profile.node_id) : undefined;
+  const catalogItem = conn && profile.node_id
+    ? catalogReads(pa.ctx).peekWorkerRuntimes(profile.node_id, conn)?.find(item => item.runtime === mainRuntime)
+    : undefined;
+  const current = profileResponse(profile, false, catalogItem);
   const manager = new PersonalAgentManagement(pa, () => fail(403, 'read_only'));
   const role = await manager.executeRoleRpc(profile).catch(() => ({ status: 'unavailable' }));
   return { agent_id: current.agent_id, display_name: current.display_name, description: current.description,
-    profile_version: current.profile_version, main_runtime: current.main_runtime, default_model: current.default_model,
+    profile_version: current.profile_version, main_runtime: current.main_runtime, runtime_mode: current.runtime_mode,
+    runtime_mode_inherited: current.runtime_mode == null, effective_runtime_mode: current.effective_runtime_mode,
+    effective_runtime_mode_label: current.effective_runtime_mode_label, effective_runtime_mode_risk: current.effective_runtime_mode_risk,
+    default_model: current.default_model,
     reasoning_effort: current.reasoning_effort, model_fallbacks: current.model_fallbacks, heartbeat_json: current.heartbeat_json, role };
 }
 
@@ -107,10 +117,15 @@ export async function planAgentOperation(
     requiresConfirmation = managementNeedsApproval(profile, changes) || self && Object.keys(changes).some(key =>
       ['main_runtime', 'default_model', 'model_fallbacks', 'reasoning_effort'].includes(key));
     title = '修改助手设置';
+    const hasRuntimeModeChange = Object.hasOwn(changes, 'runtime_mode');
+    const sharedAgentWarning = hasRuntimeModeChange && profile.collaboration_scope !== 'owner_only'
+      ? ' 注意：该助手当前为共享/团队可见助手，放宽本地工具权限会影响其在共享会话中响应他人消息时的工具审批。'
+      : '';
     impact = self && requiresConfirmation ? '更换模型或主引擎可能中断当前服务并开启新上下文。' :
+      hasRuntimeModeChange ? `将修改该助手的本地工具权限模式（不影响 PA 入站/出站安全审核与凭据红线）。${sharedAgentWarning}` :
       requiresConfirmation ? '将扩大助手可协作的范围或可使用的敏感能力。' : '保存指定设置。';
     const labels: Record<string, string> = {
-      display_name: '显示名', description: '私人简介', collaboration_scope: '协作范围', main_runtime: '主引擎',
+      display_name: '显示名', description: '私人简介', collaboration_scope: '协作范围', main_runtime: '主引擎', runtime_mode: '权限模式',
       default_model: '默认模型', model_fallbacks: '备用模型', reasoning_effort: '推理强度', tool_allowlist: '允许使用的工具',
       features: '功能', heartbeat: '心跳', skills: '禁用的技能', execution_mode: '执行架构', worker_policy: '后台引擎策略',
     };
@@ -118,7 +133,9 @@ export async function planAgentOperation(
       const scopeLabel = { owner_only: '仅主人', project: '项目成员', team: '团队公开' };
       const content = name === 'collaboration_scope' && changes.collaboration_scope
         ? scopeLabel[profile.collaboration_scope] + ' → ' + scopeLabel[changes.collaboration_scope]
-        : typeof value === 'string' ? value : JSON.stringify(value);
+        : name === 'runtime_mode'
+          ? (value === null ? '跟随引擎默认' : String(value))
+          : typeof value === 'string' ? value : JSON.stringify(value);
       details.push({ label: labels[name] ?? name, value: content });
     }
   } else if (action === 'update_role' || action === 'restore_role') {

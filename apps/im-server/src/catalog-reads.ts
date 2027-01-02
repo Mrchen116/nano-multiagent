@@ -1,4 +1,4 @@
-import {inspectionTimeouts} from '@nano/product-contracts';
+import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
 import type {WireLiveModels} from '@nano/product-contracts/im-control-http';
 import {randomUUID} from 'node:crypto';
 import type {ImContext} from './context.js';
@@ -49,6 +49,7 @@ const freshModels = (slot?: ModelsSlot) =>
 export class CatalogReads {
   private readonly slots = new Map<string, Slot>();
   private readonly modelSlots = new Map<string, ModelsSlot>();
+  private readonly lastWorkerRuntimes = new Map<string, { connection: object; items: WorkerRuntimeCatalogItem[] }>();
   private readonly modelRevisions = new WeakMap<object, string>();
   private active = 0;
 
@@ -62,6 +63,7 @@ export class CatalogReads {
   /** Invalidate delivered results and cancel waiters before a changed catalog can be read. */
   invalidateNode(nodeId: string): void {
     this.modelSlots.delete(nodeId);
+    this.lastWorkerRuntimes.delete(nodeId);
     for (const [key, slot] of this.slots) if (slot.scope.node_id === nodeId) {
       this.slots.delete(key);
       slot.abort?.abort(unavailable());
@@ -87,9 +89,27 @@ export class CatalogReads {
     return slot && slot.connection === connection ? freshModels(slot) : undefined;
   }
 
+  /** Read cached worker/main runtime catalog entries from model cache, fresh capability slots, or last-known connection snapshot. */
+  peekWorkerRuntimes(nodeId: string, connection: object): WorkerRuntimeCatalogItem[] | undefined {
+    const models = this.peekModels(nodeId, connection);
+    const fromModels = (models?.main_runtimes ?? models?.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+    if (fromModels && fromModels.length > 0) return fromModels;
+    for (const slot of this.slots.values()) {
+      if (slot.scope.node_id !== nodeId || slot.scope.connection !== connection) continue;
+      const fresh = freshResult(slot);
+      const list = (fresh?.capabilities.main_runtimes ?? fresh?.capabilities.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+      if (list && list.length > 0) return list;
+    }
+    const retained = this.lastWorkerRuntimes.get(nodeId);
+    if (retained && retained.connection === connection && retained.items.length > 0) return retained.items;
+    return fromModels;
+  }
+
   /** Record a fresh node model catalog snapshot observed from either `node.models.catalog` or a full catalog read. */
   recordModels(nodeId: string, connection: object, models: WireLiveModels): void {
     this.modelSlots.set(nodeId, { connection, result: models, capturedAt: Date.now() });
+    const list = (models.main_runtimes ?? models.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+    if (list && list.length > 0) this.lastWorkerRuntimes.set(nodeId, { connection, items: list });
   }
 
   /** Reuse or load the lightweight pure-memory node model catalog with a short 3-second deadline. */
@@ -112,6 +132,8 @@ export class CatalogReads {
       if (this.modelSlots.get(nodeId) === entry) {
         entry.result = models;
         entry.capturedAt = Date.now();
+        const list = (models.main_runtimes ?? models.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+        if (list && list.length > 0) this.lastWorkerRuntimes.set(nodeId, { connection, items: list });
       }
       return models;
     }).finally(() => {
@@ -179,6 +201,10 @@ export class CatalogReads {
       entry.capturedAt = Date.now();
       entry.failure = undefined;
       entry.result = {capabilities,captured_at:new Date(entry.capturedAt).toISOString(),current};
+      const capRuntimes = (capabilities.main_runtimes ?? capabilities.worker_runtimes) as WorkerRuntimeCatalogItem[] | undefined;
+      if (capRuntimes && capRuntimes.length > 0) {
+        this.lastWorkerRuntimes.set(scope.node_id, { connection: scope.connection, items: capRuntimes });
+      }
       this.metric('success',Date.now()-started,entry);
       return entry.result;
     }).catch(error => {
@@ -207,4 +233,35 @@ export function catalogReads(ctx: ImContext): CatalogReads {
   let reads = contexts.get(ctx);
   if (!reads) { reads = new CatalogReads(); contexts.set(ctx,reads); }
   return reads;
+}
+
+/** Hydrate cold/invalidated online node runtime catalogs once per node via pure-memory `node.models.catalog`. */
+export async function hydrateOnlineNodeWorkerRuntimes(
+  ctx: ImContext,
+  nodeIds: Iterable<string | null | undefined>,
+): Promise<void> {
+  const reads = catalogReads(ctx);
+  const coldNodeIds = new Set<string>();
+  for (const rawId of nodeIds) {
+    if (!rawId) continue;
+    const nodeId = String(rawId);
+    const conn = ctx.gateway.nodes.get(nodeId);
+    if (conn && !reads.peekWorkerRuntimes(nodeId, conn)) coldNodeIds.add(nodeId);
+  }
+  if (coldNodeIds.size === 0) return;
+  await Promise.allSettled([...coldNodeIds].map(async (nodeId) => {
+    const conn = ctx.gateway.nodes.get(nodeId);
+    if (!conn) return;
+    await reads.readModels(nodeId, conn, async () => {
+      const response = await ctx.gateway.request(nodeId, 'node.models.catalog', {});
+      if (!response || !Array.isArray(response.models)) throw new Error('Node model catalog is unavailable');
+      return {
+        platform_default_model: typeof response.platform_default_model === 'string' ? response.platform_default_model : null,
+        ...(response.tool_approval_model !== undefined ? { tool_approval_model: response.tool_approval_model } : {}),
+        ...(response.guardrail !== undefined ? { guardrail: response.guardrail } : {}),
+        models: response.models,
+        ...(Array.isArray(response.worker_runtimes) ? { worker_runtimes: response.worker_runtimes } : {}),
+      } as WireLiveModels;
+    });
+  }));
 }

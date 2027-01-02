@@ -843,3 +843,16 @@ iOS 原生客户端 SHALL 在聊天列表 trailing 左滑、长按菜单与私�
 - **WHEN** 主人在其他设备发起委托，在 iPhone 打开私聊、展开职责或选择确认、取消、核实后继续或停止余项
 - **THEN** 原生卡片清楚展示对象、影响与最新可用决定。其他设备处理后及时失效旧操作；重连或读到历史副本时以有效结果为准。离线、只读或过期副本不产生批准。
 - **AND** 需要密码、扫码或指定电脑的步骤使用受保护的适用入口，保留接续位置。
+
+
+### Requirement: iOS 原生支持全引擎统一权限模式配置与主人私聊快捷切换
+
+iOS 客户端与 Web / Desktop 保持权限模式模型与体验对等：
+1. 节点设置页（`NodeRuntimeSettingsView`）支持为各已就绪引擎调整默认权限模式并随 `PATCH /im/v1/nodes/:node_id/runtime-settings` 同步 `runtime_default_modes`。
+2. 助手新建页（`AgentCreateView`）与助手设置页（`AgentConfigView`）统一提供原生 `RuntimeModePickerRow` 与选择 Sheet（DSH 仅暴露 `ask`/`smart`/`full-auto`，外部引擎保留原生模式名，升级至 `elevated` 弹出原生 `.alert` 确认且对共享助手附带提醒，降级零弹窗；切换主运行引擎自动重置 `runtime_mode`）。
+3. 主人 1:1 私聊顶栏（`ConversationView` toolbar）常驻主人专属权限模式胶囊，待审批权限卡（`ChatPermissionCard`）底部提供次级快捷调整入口，均在确认切换后直连更新配置并在 `mode_apply_timing == "next_turn"` 时提示下一轮生效；时间线静默居中渲染 `agent_permission_mode_changed` 系统提示；非主人无法看到胶囊、入口或系统提示。
+
+#### Scenario: iPhone 端跨引擎切换重置权限模式并在 1:1 私聊无损切换
+- **GIVEN** 主人在 iPhone 端打开自有助手的设置页与 1:1 私聊
+- **WHEN** 主人在设置页切换主引擎，或在 1:1 私聊顶栏胶囊同引擎切换权限模式
+- **THEN** 跨引擎切换时 `AgentDraft.runtime_mode` 自动清空为跟随新引擎默认；同引擎切换后通过 `PATCH /im/v1/agents/:agent_id/config` 无损更新并同步展示最新模式与风险状态

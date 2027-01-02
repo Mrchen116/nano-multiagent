@@ -172,13 +172,16 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     // Exercise the actual model-facing schema and loaded Skill, alongside IM's update tests.
     const patch = mgmtTool.input_schema.properties.changes.description;
     expect(patch).toMatch(/Allowed keys:[^.]*\bmain_runtime\b/);
-    expect(patch).toMatch(/approval strategy is read-only/i);
+    expect(patch).toMatch(/Allowed keys:[^.]*\bruntime_mode\b/);
+    expect(patch).toMatch(/approval_mode is retired\/read-only/i);
     const loaded = JSON.stringify(requests[1].messages);
     expect(loaded).toContain('changes.main_runtime');
-    expect(loaded).toMatch(/不可修改[^。]*approval_mode/);
+    expect(loaded).toContain('runtime_mode');
+    expect(loaded).toContain('不要再提交旧的 `approval_mode`');
+    expect(loaded).toContain('crewden');
     const handbook = await readFile(join(sharedSkillsDir, 'nanoassistant-docs/references/web-im-and-agents.md'), 'utf8');
     expect(handbook).toContain('可配置主引擎');
-    expect(handbook).toMatch(/审批策略，策略只读/);
+    expect(handbook).toContain('权限模式');
     expect(handbook).toContain('只可新建全局助手');
     const creation = await readFile(join(personalSkillsDir, 'nano-agent-creation/SKILL.md'), 'utf8');
     expect(creation).toContain('defaults.main_runtime=null');

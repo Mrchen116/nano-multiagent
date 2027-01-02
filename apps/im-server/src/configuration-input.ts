@@ -1,6 +1,6 @@
 import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
-import {isMainAgentRuntime, normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
+import {isMainAgentRuntime, normalizeAgentWorkerPolicy, normalizeRuntimeMode, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail,query} from './context.js';
 import {isRecord} from './node-rpc-values.js';
 
@@ -64,6 +64,9 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
     if (key in p && (!Array.isArray(field) || field.some(item => typeof item !== 'string'))) fail(422, `${key} must be a string list`);
   }
   if (p.approval_mode != null && p.approval_mode !== 'cc' && p.approval_mode !== 'codex') fail(422, 'invalid approval_mode');
+  if (p.runtime_mode != null) {
+    try { normalizeRuntimeMode(p.runtime_mode); } catch { fail(422, { code: 'invalid_runtime_mode', message: 'invalid runtime_mode' }); }
+  }
   if (p.main_runtime != null && !isMainAgentRuntime(p.main_runtime)) fail(422, 'invalid main_runtime');
   if (p.work_mode != null && p.work_mode !== 'single_thread' && p.work_mode !== 'global') fail(422, 'invalid work_mode');
   if ('execution_mode' in p && (p.work_mode === 'single_thread' || !['native','super'].includes(String(p.execution_mode)))) fail(422, 'invalid execution_mode');

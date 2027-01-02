@@ -1,6 +1,6 @@
 # Gateway - 工具审批
 
-> 对齐: feat-1218
+> 对齐: feat-1280
 > 上级: [Gateway Specification](spec.md)
 
 ## Purpose
@@ -40,11 +40,11 @@
 - **WHEN** 管理者通过节点运行设置将安全审核模型改为模型 D，或清空改回自动模式并保存
 - **THEN** 无需重启节点进程即热生效，后续工具自动分类、PA 协作审核与电脑操作审核立即采用最新解析结果；节点权限与安全状态快照同步刷新
 
-### Requirement: Auto默认采用Codex规则且可配置为CC或DSH规则
+### Requirement: 内置引擎默认采用智能守护规则并保留历史 CC/DSH 配置兼容
 
-#### Scenario: 默认审核规则
-- **WHEN** 用户未选择其他Auto规则
-- **THEN** 内置引擎工具权限审核采用 Codex 规则，保留可信来源、拒绝计数、人工审批和无人值守分流；已有显式 CC 或 DSH 配置保持有效。
+#### Scenario: 默认审核规则与历史兼容
+- **WHEN** 内置 DSH 助手处于默认「智能守护（推荐）」（`runtime_mode = "smart"` 或未设置 `runtime_mode` 且无旧 `approval_mode=cc` 覆盖）
+- **THEN** 内置引擎工具权限审核采用 Crewden 智能守护规则（技术上基于 Codex 审核引擎并结合主人身份、PA 委托与角色约定），保留可信来源、拒绝计数、人工审批和无人值守分流；产品常规 UI 不再暴露旧 `auto-cc` 或 `auto-dsh` 选项，但已有显式 `approval_mode=cc` 或节点 YAML 中旧 `DSH` 配置在用户主动迁移前保持读取兼容。
 
 #### Scenario: CC与DSH审核使用去重后的指令和来源明确的历史
 - **GIVEN** 当前使用 CC 或 DSH 审核规则
@@ -84,10 +84,10 @@
 - **WHEN** 该模型在已有重试后仍失败或无有效判定
 - **THEN** 不自动换回执行Agent模型复审；有人值守/无人值守分别走既有分流。
 
-#### Scenario: 逐Agent选择与节点继承
-- **WHEN** 用户为 Agent 明确选择 CC 或 Codex，或清空选择回到节点继承
-- **THEN** 明确选择优先于节点规则；空值沿用节点既有 Codex/CC/DSH 规则，节点未配置时采用 Codex，不改变 Auto 开关、工具权限、审核模型或其他 Agent。
-- **AND** Codex 的证据保留和预算恢复遵循“Codex Auto 按风险与授权进行独立、有界的审查”，不沿用 CC/DSH 的不裁剪超窗处理。
+#### Scenario: 逐助手权限模式与节点默认继承（及历史兼容）
+- **WHEN** 用户为内置 DSH 助手选择 `runtime_mode`（`ask` / `smart` / `full-auto`），或清空 `runtime_mode = null` 回到所属电脑该引擎默认
+- **THEN** 显式 `runtime_mode` 优先于节点默认 `gateway.runtime_default_modes.dsh`；空值沿用节点 `gateway.runtime_default_modes.dsh`（节点未配置时默认 `smart`），历史遗留 `approval_mode=cc` 在未设置 `runtime_mode` 时保留原只读兼容，不改变工具权限、审核模型或其他 Agent。
+- **AND** `smart` 模式的证据保留和预算恢复遵循“Codex Auto 按风险与授权进行独立、有界的审查”，不沿用历史 CC/DSH 的不裁剪超窗处理。
 
 #### Scenario: 下一轮切换保持进行中请求
 - **WHEN** 新策略经所属节点成功应用
@@ -163,7 +163,7 @@
 - **WHEN** 审查完成或失败
 - **THEN** 有效判定按既有策略的风险和授权规则决定放行/阻断；缺少单独明确授权本身不构成低／中风险默认放行的例外，拒绝需说明适用策略及具体禁止的影响；用户看清具体风险后明确再批准此前被拒的非 `critical` 精确动作时，按高授权重新评估并放行。
 - **AND** 当 Codex 模式工具审核首次给出终局拒绝判定时，宿主在不污染审核历史的前提下以相同上下文静默复核一次：若复核确认为放行则直接放行，若复核仍为拒绝或复核期间发生超时、错误或无效响应则保守维持原拒绝结论。
-- **AND** 有人值守且可升级的非 `high`/`critical` 拒绝达到既有拒绝阈值时继续升级人工审批卡；在不可升级场景（`global` 主会话、子 Agent、外部或内部 Worker、无人值守轮次，或任意模式下的 `high`/`critical` 拒绝）下，同一执行轮次或派工作用域内连续被拒 3 次或近 50 次窗口内累计被拒 10 次触发拒绝熔断，跳过重复模型审查并直接返回阻断与止损汇报指引；无有效判定进入既有失败分流，不冒充 allow，不计为安全拒绝，也不重置连续拒绝计数。
+- **AND** 有人值守且可升级的非 `high`/`critical` 拒绝达到既有拒绝阈值时继续升级人工审批卡（内置 DSH 助手在 `runtime_mode = "ask"` 下的主人直接交互轮次亦按 `ask` 契约向主人发起审批卡）；在其他不可升级场景（`smart` 等默认模式下的 `global` 主会话、子 Agent、外部或内部 Worker、无人值守轮次，或任意模式下的 `high`/`critical` 拒绝）下，同一执行轮次或派工作用域内连续被拒 3 次或近 50 次窗口内累计被拒 10 次触发拒绝熔断，跳过重复模型审查并直接返回阻断与止损汇报指引；无有效判定进入既有失败分流，不冒充 allow，不计为安全拒绝，也不重置连续拒绝计数。
 - **AND** 审计区分所选策略、快速放行、模型判定、轮次熔断与不可用，并记录可获得的耗时和模型用量；缓存命中不作保证。
 
 ### Requirement: Nano Auto 的指定查询与会话计划记录不依赖分类审核
@@ -222,7 +222,7 @@
 
 #### Scenario: 修改页面或窗口、扩展桌面动作与多轮语义延续
 - **WHEN** 内置引擎任务或所属节点已开启独立 AI 安全审核的外部引擎任务（含其绑定 Worker）打开或导航地址、启动原生应用（`launch_app`）、绑定窗口、点击（元素或截图坐标、右键/双击）、输入/设值、拖拽（`drag`）、发送编辑按键或安全快捷键、执行多步批处理（`run_steps`）、上传文件（含跨源重定向后对落地页面的写操作，以及在多轮对话中按同一会话上下文延续先前的网页或窗口操作），或显式请求 `delivery_mode: "foreground"` 的单步桌面操作
-- **THEN** 宿主先执行确定性硬边界校验（阻断浏览器/终端/IDE/脚本角色、禁止 `launch_app` 携带 `urls`/参数、封禁系统级破坏与切窗热键及组合键字符串、要求像素操作前已取得最新窗口截图、`run_steps` 禁止单步覆盖目标或开启自动前台回退），再采集当前页面或窗口的真实观察证据，结合会话历史与人类授权进行一次独立 AI 审核：未获自动放行、审核不可用或关闭自动审批时，`single_thread` 有人值守轮次发起 IM 人工审批卡，而 `global` 主会话与任意绑定 Worker（包括内置 DSH Worker 与外部 CLI Worker）均走同一宿主席位与单次审批判定，未自动放行时将阻断原因交回调用方 Agent（不额外弹出 Worker 审批卡，也不借无人值守 fallback 放行 `computer_use`）；外部 CLI Worker 对其他原生工具仍走其既有审批路径。拒绝、撤销或执行前目标已改变时不投递原动作，且审批审计与工作视图不保留页面私有正文或剪贴板内容。
+- **THEN** 宿主先执行确定性硬边界校验（阻断浏览器/终端/IDE/脚本角色、禁止 `launch_app` 携带 `urls`/参数、封禁系统级破坏与切窗热键及组合键字符串、要求像素操作前已取得最新窗口截图、`run_steps` 禁止单步覆盖目标或开启自动前台回退），再采集当前页面或窗口的真实观察证据，结合会话历史与人类授权进行一次独立 AI 审核：未获自动放行、审核不可用或关闭自动审批时，`single_thread` 有人值守轮次（以及内置 DSH `global` 助手处于 `runtime_mode = "ask"` 时的主人直接交互轮次）发起 IM 人工审批卡，而其他 `global` 主会话与任意绑定 Worker（包括内置 DSH Worker 与外部 CLI Worker）均走同一宿主席位与单次审批判定，未自动放行时将阻断原因交回调用方 Agent（不额外弹出 Worker 审批卡，也不借无人值守 fallback 放行 `computer_use`）；外部 CLI Worker 对其他原生工具仍走其既有审批路径。拒绝、撤销或执行前目标已改变时不投递原动作，且审批审计与工作视图不保留页面私有正文或剪贴板内容。
 - **AND** 对显式请求 `delivery_mode: "foreground"` 的单步桌面动作，宿主标记独立前台接管边界（`access: "foreground"`），额外核实当轮会话已具备主人明确同意前台接管的指示（未获明确同意时直接拒绝并提示向主人确认，绝不静默升级），单步执行结束后后续步骤自动回到默认后台模式。
 
 #### Scenario: 零 LLM API 节点下外部引擎的电脑写操作与普通工具拉平，同时严守系统剪贴板、前台接管与确定性硬边界
@@ -258,3 +258,22 @@ Gateway 对 `external_credential`、`dynamic_mcp` 与动态挂载的 `mcp__*` �
 - **GIVEN** 一个关闭 Auto 审批的普通 `single_thread` Agent，主人在私聊卡片完成高德 MCP 凭据验证并触发自动续办
 - **WHEN** 续办轮调用刚挂载的高德原生 MCP 工具或受控 CLI 命令
 - **THEN** 该调用按有人值守交互路由进入正常审批流程（而非按无人值守被静默拒绝），且保留原主人请求作为审核依据
+
+
+### Requirement: 内置 DSH 三档权限模式与产品安全红线解耦，支持轮次冻结与 Global/PA `ask` 主人私聊审批
+
+内置 DSH 主运行引擎统一通过 `runtime_mode`（`ask` 手动确认 / `smart` 智能守护（推荐） / `full-auto` 本地全自动）与节点级 `gateway.runtime_default_modes.dsh` 控制常规工作区工具审批：
+1. 常规 UI 隐藏旧版 `auto-cc` 与单人 `auto-dsh`，但节点加载与运行时继续向后兼容旧 YAML/DB 中的 `approval_mode: 'cc' | 'codex'`（未显式设置 `runtime_mode` 时保留兼容语义，设置 `runtime_mode` 后即切入统一体系）。
+2. `full-auto`（`localFullAuto: true`）仅对交互式正常轮次放行本地工作区常规文件与命令工具；PA 入站/出站安全审核、外部事件（`external_event`）写拦截、无人值守（`schedule`/`heartbeat`）保护、`external_credential`/`dynamic_mcp` 边界、`computer_use` 电脑操作审核、`thread_reply` 与非主人 `send_message` 审核仍保持完全独立、不可被权限模式放宽。
+3. DSH `ask` 模式下，当 Global 或 PA 主 Agent 正在处理主人直接交互轮次时，允许向主人内部 IM 私聊弹出主人专属工具审批卡（携带 `worker.runtime = 'dsh'` 与 `worker.isMainAgent = true`）；非主人同事、旁观输入、外部事件与子代理仍严格禁止向主人私聊弹卡。
+4. `turn/start` 时冻结当前轮次的有效审批快照 `turnApproval`；轮次进行中通过 `configuration.apply` 切换权限模式走轻量 `applyApprovalOnly`，不销毁 `scope.skills`、不中断当前轮次或已发出的旧审批卡，并返回 `mode_apply_timing: 'next_turn'`，新模式于下一轮生效。
+
+#### Scenario: `full-auto` 放行工作区本地命令但坚守 5 层产品安全红线
+- **GIVEN** 某 DSH Agent 配置 `runtime_mode: 'full-auto'`（`localFullAuto: true`）
+- **WHEN** 主人交互轮次调用本地 `bash`，或同 Agent 在外部事件/定时轮次调用 `bash`，或调用 `computer_use` / 非主人 `send_message`
+- **THEN** 主人交互轮次的本地 `bash` 免弹窗放行；而外部事件、无人值守、`computer_use` 与非主人 `send_message` 仍按原安全红线拦截或进入独立审核
+
+#### Scenario: 轮次进行中切换权限模式不影响当前轮次，下一轮生效
+- **GIVEN** 某 DSH Agent 正在执行当前轮次（处于 `smart`）
+- **WHEN** 主人将 `runtime_mode` 切换为 `full-auto`
+- **THEN** `configuration.apply` 返回 `mode_apply_timing: 'next_turn'`；当前轮次保持冻结的 `smart` 快照继续完成，下一轮自动生效 `full-auto`

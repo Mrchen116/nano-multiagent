@@ -26,7 +26,7 @@ description: "仅主 PA。查创建选项、创建长期助手、核对创建结
    - 目标电脑有 API 模型时优先用内置引擎，保存 `defaults.default_model` 中的具体模型，主人指定时改选目录中的对应模型。没有 API 模型时采用 `ready_for_main=true` 的本机引擎（含自定义 ACP）。`defaults.main_runtime=null` 时先停止，提示接入 API、登录或检查本机引擎，也可请主人选另一台电脑。明确指定的引擎不可用时不要代换。
    - `description` 仅作私人简述。默认省略 `signature_mode`，所有主引擎按名字和已保存的 ROLE 自动更新公开签名，手写或清空后停止自动更新。只有主人明确给出公开签名时才传 `signature_mode="manual"`，此时 `description` 只填获准公开的原文，清空传空串。不要将私人简述当签名。
    - 暂时只能创建全局助手。主人明确要求单线程（single_thread）时，说明暂不可用，不擅自创建全局助手。
-   - 内置助手默认采用 Codex 审批规则。审批策略不可选择，不传 `approval_mode`。
+   - **权限模式（`runtime_mode`）**：默认省略或传 `null` 以跟随所属电脑该引擎的默认权限模式（内置引擎默认 `smart`「智能守护（推荐）」；外部引擎跟随该引擎在电脑上的默认权限模式）。如需在创建时显式指定权限模式，从 `options.capabilities.main_runtimes[].available_modes` 核对目标引擎支持的合法模式（内置引擎为 `ask` / `smart` / `full-auto`，外部引擎保持各 CLI 原生模式名）；明确要求指定非默认权限模式（尤其高权限模式）时，使用 `crewden` 的 `agent.create` 交主人点卡确认，不传已停用的 `approval_mode`。
    - 选用外部 CLI 作为 `main_runtime` 时，不设置 `model_fallbacks`、`approval_mode`、`plugin_management` 或 `dsh` 后台 Worker，并了解Super 架构的外部 CLI 主 Agent 禁用原生 Subagent（长任务统一通过 `delegate_worker` 派工）且不支持原生 DSH 轨迹与工作区插件；
    - 只在主人主动指定，或从使用场景明显看出默认项不合理时调整并简要说明（例如明确需要定时提醒但默认未开 Cron、私密个人用途不应默认团队公开、需长期沉淀跨会话资料时开启对应记忆能力）；
    - 不要为了“更稳妥”擅自裁剪默认工具组，不要把主人明确提出的需求降级成缩水验证版；主人已经拍板的方向（例如坚持共享、不拆多个助手）尊重决定，不反复劝退。

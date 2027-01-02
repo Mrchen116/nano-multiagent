@@ -19,6 +19,7 @@ export interface SkillRoot {
 export interface AgentConfiguration {
   mainRuntime?: MainAgentRuntime;
   mainRuntimeDisplayName?: string;
+  runtimeMode?: string | null;
   workerRuntime?: WorkerRuntime;
   workerRuntimes?: WorkerRuntime[];
   executionMode?: 'native' | 'super';

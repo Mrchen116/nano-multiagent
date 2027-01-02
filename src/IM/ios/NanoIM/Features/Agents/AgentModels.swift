@@ -15,6 +15,7 @@ struct AgentWorkerPolicy: Codable, Sendable, Equatable {
 struct NodeRuntimeSettingsDraft: Equatable, Sendable {
     var worker_runtimes: [String] = ["dsh"]
     var tool_approval_model: String = ""
+    var runtime_default_modes: [String: String?] = [:]
 
     var validationError: String? {
         if worker_runtimes.isEmpty {
@@ -26,10 +27,22 @@ struct NodeRuntimeSettingsDraft: Equatable, Sendable {
     func payload() -> [String: JSONValue] {
         let ordered = WorkerRuntimeOrder.ordered(worker_runtimes)
         let trimmedApproval = tool_approval_model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return [
+        var body: [String: JSONValue] = [
             "worker_runtimes": .array(ordered.map(JSONValue.string)),
             "tool_approval_model": trimmedApproval.isEmpty ? .null : .string(trimmedApproval),
         ]
+        if !runtime_default_modes.isEmpty {
+            var modesObj: [String: JSONValue] = [:]
+            for (rt, val) in runtime_default_modes {
+                if let trimmed = val?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                    modesObj[rt] = .string(trimmed)
+                } else {
+                    modesObj[rt] = .null
+                }
+            }
+            body["runtime_default_modes"] = .object(modesObj)
+        }
+        return body
     }
 }
 
@@ -129,6 +142,11 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var lifecycle_disabled: Bool? = nil
     var lifecycle_stopping: Bool? = nil
     var runtime_unavailable: Bool? = nil
+    var runtime_mode: String? = nil
+    var effective_runtime_mode: String? = nil
+    var effective_runtime_mode_label: String? = nil
+    var effective_runtime_mode_risk: String? = nil
+    var mode_apply_timing: String? = nil
 
     func matchesSignature(of draft: AgentDraft) -> Bool {
         switch draft.signatureIntent {
@@ -146,6 +164,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
         value.skills_selection_mode = "explicit_denylist"
         value.tool_allowlist = tool_allowlist; value.collaboration_scope = collaboration_scope
         value.main_runtime = main_runtime ?? "dsh"
+        value.runtime_mode = runtime_mode ?? ""
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
         value.execution_mode = execution_mode ?? .super
@@ -185,6 +204,7 @@ struct AgentDraft: Equatable, Sendable {
     }
 
     var main_runtime = "dsh"
+    var runtime_mode = ""
     var default_model = ""
     var model_fallbacks: [String] = []
     var reasoning_effort = ""
@@ -221,6 +241,7 @@ struct AgentDraft: Equatable, Sendable {
         if execution_mode == previous.execution_mode { execution_mode = latest.execution_mode }
         if main_runtime == previous.main_runtime {
             main_runtime = latest.main_runtime
+            if runtime_mode == previous.runtime_mode { runtime_mode = latest.runtime_mode }
             if default_model == previous.default_model { default_model = latest.default_model }
             if reasoning_effort == previous.reasoning_effort { reasoning_effort = latest.reasoning_effort }
             if model_fallbacks == previous.model_fallbacks { model_fallbacks = latest.model_fallbacks }
@@ -261,6 +282,7 @@ struct AgentDraft: Equatable, Sendable {
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }
         main_runtime = next
+        runtime_mode = ""
         default_model = ""
         reasoning_effort = ""
         if next != "dsh" {
@@ -280,6 +302,7 @@ struct AgentDraft: Equatable, Sendable {
             "display_name": .string(display_name.trimmingCharacters(in: .whitespacesAndNewlines)),
             "description": .string(description),
             "main_runtime": .string(main_runtime),
+            "runtime_mode": runtime_mode.isEmpty ? .null : .string(runtime_mode),
             "default_model": default_model.isEmpty ? .null : .string(default_model),
             "model_fallbacks": .array((isExternalCli ? [] : model_fallbacks).map(JSONValue.string)),
             "reasoning_effort": reasoning_effort.isEmpty ? .null : .string(reasoning_effort),

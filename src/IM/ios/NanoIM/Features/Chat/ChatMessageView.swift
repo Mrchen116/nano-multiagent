@@ -214,6 +214,21 @@ struct ChatMessageView: View {
                         return .handled
                     })
             }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6)
+        } else if message.system_notice?["kind"].stringValue == "agent_permission_mode_changed" {
+            let rtName = message.system_notice?["runtime_display_name"].stringValue
+                ?? message.system_notice?["runtime"].stringValue ?? ""
+            let modeLabel = message.system_notice?["runtime_mode_label"].stringValue
+                ?? message.system_notice?["runtime_mode"].stringValue ?? ""
+            let nextTurn = message.system_notice?["mode_apply_timing"].stringValue == "next_turn"
+            let combined = rtName.isEmpty ? modeLabel : "\(rtName) · \(modeLabel)"
+            let noticeText: String = modeLabel.isEmpty
+                ? message.content
+                : (nextTurn
+                    ? L("权限模式已切换为「\(combined)」（当前轮次结束后生效）", "Permission mode switched to \"\(combined)\" (takes effect next turn)")
+                    : L("权限模式已切换为「\(combined)」", "Permission mode switched to \"\(combined)\""))
+            Text(noticeText)
+                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else if message.system_notice?["kind"].stringValue == "agent_processing_failed" {
             AgentProcessingFailedNoticeView(chat: chat, message: message, showName: showSenderName)
                 .frame(maxWidth: .infinity)
@@ -1055,6 +1070,10 @@ struct ChatPermissionCard: View {
                         .buttonStyle(.plain)
                         .disabled(busy)
                     }
+                }
+                if let agentID = permission.agent_id, !agentID.isEmpty {
+                    Divider()
+                    ChatPermissionModeButton(client: client, agentID: agentID, variant: .cardLink)
                 }
             } else if !isLocallyExpired {
                 Text(L("当前会话只读，无法处理审批", "Read-only conversation; approval unavailable"))

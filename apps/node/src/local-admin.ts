@@ -826,6 +826,7 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
     ...(live && rawState ? { pid: rawState.pid, ...(rawState.runtime_pid ? { runtime_pid: rawState.runtime_pid } : {}) } : {}),
     worker_runtime: workerRuntimesList[0] ?? 'dsh',
     worker_runtimes: workerRuntimesList,
+    runtime_default_modes: config.runtimeDefaultModes(),
     ...(workers !== undefined ? { workers } : {}),
     ...(browser !== undefined ? { browser } : {}),
     proxy,
@@ -1149,6 +1150,7 @@ export async function updateLocalNodeConfig(input: {
       {
         worker_runtimes: normalizedWorkerRuntimes,
         tool_approval_model: nextLlm.tool_approval_model ?? null,
+        ...(input.update.runtime_default_modes !== undefined ? { runtime_default_modes: input.update.runtime_default_modes } : {}),
       },
       input.bridgeTimeoutMs,
     );

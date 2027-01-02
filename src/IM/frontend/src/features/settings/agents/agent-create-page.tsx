@@ -44,6 +44,8 @@ import { AgentSignatureField, supportsSignatureGeneration, invalidSignature } fr
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
+import { RuntimeModePicker } from "../shared/runtime-mode-picker";
+import { consumerRuntimeDisplayName } from "../nodes/node-runtime-status";
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -984,6 +986,33 @@ export function AgentCreatePage() {
                   value={draft.execution_mode ?? "native"}
                   onChange={execution_mode => editDraft({execution_mode})}
                 />}
+                {(() => {
+                  const activeRuntime = draft.main_runtime ?? "dsh";
+                  const activeCatalog = mainRuntimes.find((item) => item.runtime === activeRuntime);
+                  const rtLabel = consumerRuntimeDisplayName(activeRuntime, zh, activeCatalog?.display_name);
+                  return (
+                    <div className="im-agent-field rt-mode-field-full" data-testid="create-agent-runtime-mode-section">
+                      <div className="rt-mode-field-head">
+                        <span className="rt-mode-field-label">{zh ? "权限模式" : "Permission mode"}</span>
+                        <span className="rt-mode-field-hint">
+                          {zh ? "默认跟随所属电脑设置，同引擎可随时无损切换" : "Inherits computer default; switch anytime without resetting context"}
+                        </span>
+                      </div>
+                      <RuntimeModePicker
+                        scope="agent"
+                        runtime={activeRuntime}
+                        runtimeDisplayName={rtLabel}
+                        agentDisplayName={draft.display_name}
+                        catalogItem={activeCatalog}
+                        value={draft.runtime_mode ?? null}
+                        collaborationScope={draft.collaboration_scope}
+                        zh={zh}
+                        disabled={!isNodeOnline}
+                        onChange={(runtime_mode) => editDraft({ runtime_mode })}
+                      />
+                    </div>
+                  );
+                })()}
                 {draft.work_mode === "global" && draft.execution_mode !== "native" && <WorkerPolicyField compact
                   workMode={draft.work_mode ?? "global"}
                   mainRuntime={draft.main_runtime ?? "dsh"}

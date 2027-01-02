@@ -13,6 +13,18 @@ struct WorkerModelOption: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+struct RuntimeModeOption: Codable, Sendable, Equatable, Identifiable {
+    var id: String
+    var name: String? = nil
+    var description: String? = nil
+    var risk_tier: String? = nil
+
+    var displayLabel: String {
+        if let name, !name.isEmpty { return name }
+        return id
+    }
+}
+
 struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
     var runtime: String
     var display_name: String? = nil
@@ -30,6 +42,8 @@ struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
     var default_model: String? = nil
     var models: [WorkerModelOption] = []
     var checked_at: String? = nil
+    var available_modes: [RuntimeModeOption]? = nil
+    var default_mode: String? = nil
     var id: String { runtime }
 }
 
@@ -60,6 +74,7 @@ struct NodeRuntimeSettingsResponse: Decodable, Sendable, Equatable {
     var worker_runtimes: [WorkerRuntimeCatalogItem]
     var tool_approval_model: String? = nil
     var guardrail: GuardrailStatus? = nil
+    var runtime_default_modes: [String: String?]? = nil
 }
 
 extension NodeWorkersRefreshResponse: IMHTTPReply {

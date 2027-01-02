@@ -566,7 +566,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         ...next,
         operationId: intent.operation_id,
         fingerprint: intent.candidate_fingerprint,
-      })) as { effective: boolean; message?: string };
+      })) as { effective: boolean; message?: string; mode_apply_timing?: 'immediate' | 'next_turn' };
       if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
       if (transition && !runtimeSwitch) {
         const id = next.agentId;
@@ -678,6 +678,9 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
       // never fail or roll back the agent configuration save if the helper cannot start.
       if (isSupportedDesktopPlatform() && next.features?.computer_use === true && previous?.features?.computer_use !== true) {
         await ensureDesktopDriverRunning(AbortSignal.timeout(3_000), { timeoutMs: 2_500 }).catch(reportError);
+      }
+      if (applied.mode_apply_timing) {
+        return { mode_apply_timing: applied.mode_apply_timing };
       }
     },
   });

@@ -24,6 +24,18 @@ function publicSnapshot(json: string | null): InteractionSnapshot | null {
   return parsed.success ? parsed.data ?? null : null;
 }
 
+/** Return true when a message is an owner-only system notice that must stay hidden from other viewers. */
+export function isHiddenOwnerOnlySystemNotice(
+  message: { system_notice?: unknown },
+  viewerId: string,
+): boolean {
+  const notice = (message.system_notice && typeof message.system_notice === 'object'
+    ? message.system_notice
+    : null) as { kind?: unknown; owner_user_id?: unknown } | null;
+  if (!notice || notice.kind !== 'agent_permission_mode_changed') return false;
+  return Boolean(typeof notice.owner_user_id === 'string' && notice.owner_user_id && notice.owner_user_id !== viewerId);
+}
+
 /** Fixed SQLite columns are distinct from the public JSON projection. */
 export interface MessageRecord {
   id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null;
@@ -55,6 +67,8 @@ export interface MessageMetadata {
   task_cards?:TaskCardRef[];
   thread_root_id?:string;
   skipThreadDelivery?: boolean;
+  skipPreviewUpdate?: boolean;
+  skipUnread?: boolean;
   trackReceipts?: boolean;
   pendingRelayAgents?: string[];
   provider_facts?: ProviderFacts;
@@ -436,7 +450,9 @@ export class MessageRecords {
     const receipts = this.receiptsByMessage(messages
       .filter(m => m.sender_user_id === viewerId && m.receipts_requested)
       .map(m => m.id));
-    return messages.map(m => this.senderView(m,viewerId,receipts.get(m.id) ?? []));
+    return messages
+      .filter(m => !isHiddenOwnerOnlySystemNotice(m, viewerId))
+      .map(m => this.senderView(m,viewerId,receipts.get(m.id) ?? []));
   }
   private loadHistory(conversationId:string, ids:string[], summary:boolean):ChatHistoryMessage[] {
     if (!ids.length) return [];
@@ -736,7 +752,7 @@ export class MessageRecords {
     }
     const isInternalThread = Boolean(extra.thread_root_id && !convRow?.external_source);
     const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
-    if (!extra.thread_root_id) {
+    if (!extra.thread_root_id && !extra.skipPreviewUpdate) {
       const sanitizedPreview = this.ports.sanitizePreview ? this.ports.sanitizePreview(content) : content.trim();
       const stickerPreview = extra.sticker ? formatStickerPreview(extra.sticker, 'zh') : '';
       this.db
@@ -749,7 +765,7 @@ export class MessageRecords {
     if (extra.task_cards?.length) {
       this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
     }
-    if (!isInternalThread && !extra.skipThreadDelivery) {
+    if (!isInternalThread && !extra.skipThreadDelivery && !extra.skipUnread) {
       const externalPeer = isExternalPeerInboundMessage(
         this.db,
         convRow,
@@ -782,7 +798,7 @@ export class MessageRecords {
     } else if (extra.attachment_annotation) {
       this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotation),id);
     }
-    if (!extra.interactive) {
+    if (!extra.interactive && extra.system_notice?.kind !== 'agent_permission_mode_changed') {
       syncMessageFts(this.db, id);
     }
     if (extra.thread_root_id) {

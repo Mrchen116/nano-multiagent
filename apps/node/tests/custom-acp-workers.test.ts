@@ -347,9 +347,9 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     expect(ready.outcome).toBe('ready');
     expect(ready.default_mode).toBe('default');
     expect(ready.available_modes).toEqual([
-      { id: 'default', name: 'Default', description: 'Standard approval before edits and commands.' },
-      { id: 'auto', name: 'Auto', description: 'Classifier approves routine safe actions.' },
-      { id: 'plan' },
+      { id: 'default', name: 'Default', description: 'Standard approval before edits and commands.', risk_tier: 'conservative' },
+      { id: 'auto', name: 'Auto', description: 'Classifier approves routine safe actions.', risk_tier: 'balanced' },
+      { id: 'plan', risk_tier: 'conservative' },
     ]);
 
     // 2. no_models branch also returns available_modes & default_mode

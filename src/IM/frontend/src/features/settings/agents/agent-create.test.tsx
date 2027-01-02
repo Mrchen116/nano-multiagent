@@ -366,6 +366,7 @@ describe("agent create page", () => {
         tool_allowlist: ["read"],
         collaboration_scope: "owner_only",
         main_runtime: "dsh",
+        runtime_mode: null,
         default_model: "codex_oauth:gpt-5.5",
         model_fallbacks: [],
         reasoning_effort: "max",

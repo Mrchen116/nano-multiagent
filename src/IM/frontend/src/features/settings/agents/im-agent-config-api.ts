@@ -10,6 +10,7 @@ import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
 import type {
   AgentWorkerPolicy,
   MainAgentRuntime,
+  RuntimeModeRiskTier,
   WorkerModelOption,
   WorkerModelProbeStatus,
   WorkerRuntime,
@@ -22,6 +23,7 @@ import { readHttpError } from "../../auth/http-error";
 export type {
   AgentWorkerPolicy,
   MainAgentRuntime,
+  RuntimeModeRiskTier,
   WorkerModelOption,
   WorkerModelProbeStatus,
   WorkerRuntime,
@@ -38,6 +40,11 @@ type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "displa
 interface AgentRow extends ProfileFields {
   avatar_variant?: number;
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
+  effective_runtime_mode?: string | null;
+  effective_runtime_mode_label?: string | null;
+  effective_runtime_mode_risk?: RuntimeModeRiskTier | null;
+  mode_apply_timing?: "immediate" | "next_turn";
   node_id?: string | null;
   node_name?: string | null;
   node_status?: string | null;
@@ -212,6 +219,7 @@ export interface NodeAgentCreateRequest {
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
   default_model: string | null;
   model_fallbacks?: string[];
   reasoning_effort: string | null;
@@ -244,6 +252,7 @@ export interface UpdateAgentConfigRequest {
   collaboration_scope: "team" | "project" | "owner_only";
   confirm_scope_widen?: boolean;
   main_runtime?: MainAgentRuntime;
+  runtime_mode?: string | null;
   default_model: string | null;
   model_fallbacks?: string[];
   reasoning_effort: string | null;
@@ -605,6 +614,11 @@ export function normalizeAgentConfigResponse(config: WireAgentConfig): AgentConf
     skills_selection_mode: "explicit_denylist",
     heartbeat,
     approval_mode: config.approval_mode === "cc" || config.approval_mode === "codex" ? config.approval_mode : null,
+    runtime_mode: typeof config.runtime_mode === "string" && config.runtime_mode.trim() ? config.runtime_mode.trim() : null,
+    effective_runtime_mode: typeof config.effective_runtime_mode === "string" ? config.effective_runtime_mode : null,
+    effective_runtime_mode_label: typeof config.effective_runtime_mode_label === "string" ? config.effective_runtime_mode_label : null,
+    effective_runtime_mode_risk: config.effective_runtime_mode_risk ?? null,
+    ...(config.mode_apply_timing ? { mode_apply_timing: config.mode_apply_timing } : {}),
     worker_policy: config.worker_policy ?? null,
     model_fallbacks: Array.isArray(config.model_fallbacks)
       ? config.model_fallbacks.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
@@ -808,6 +822,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       collaboration_scope: next.collaboration_scope,
       ...(next.confirm_scope_widen ? { confirm_scope_widen: true } : {}),
       ...(next.main_runtime !== undefined ? { main_runtime: next.main_runtime } : {}),
+      ...(next.runtime_mode !== undefined ? { runtime_mode: next.runtime_mode } : {}),
       default_model: next.default_model,
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
