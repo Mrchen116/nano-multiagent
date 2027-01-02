@@ -76,6 +76,10 @@
   - `apps/node/tests/device-pairing.test.ts` 与 `packages/cli-runtime/tests/computer-desktop.test.ts`：分别在 Git Bash 测试桩中提供 `uname()` 模拟并在 macOS 测试中显式传入 `{ platform: 'darwin' }`，保留全部断言覆盖。
   - 9 个 POSIX 专属 Python 测试文件（`tests/contract/test_mini_*.py` 7 个、`tests/integration/test_e2e_preview.py`、`tests/unit/test_dolphinbench_runner.py`）：按 `docs/development/testing.md` §5 在顶层补充 `pytest.importorskip("fcntl"|"pwd")`；`tests/unit/test_desktop_packaging.py` 对 pnpm NTFS junction 改用 `.resolve()`；`tests/contract/test_client_contract_parity.py` 使用 `shutil.which("pnpm") or "pnpm"`；`tests/contract/test_ios_palette_contract.py`、`tests/contract/test_release_parallel.py`、`tests/contract/test_ci_change_scope_contract.py`、`tests/contract/test_mini_candidate.py` 补齐 `encoding="utf-8"`；`tests/contract/test_ci_change_scope_contract.py` 增加相对导入与直接依赖缓存消除 Windows `os.stat` 超时；`tests/e2e/critical_paths/_wire_check.py` 与 `_im_client.py` 对回环地址关闭 `httpx` 系统代理（`trust_env=False`）。
 
+- Commit `66c76e9c8` (`fix(bugfix-1281): check startup job release error and add Windows JobRunner race regressions`)：
+  - `packaging/windows-host/WindowsJobRunner.cs`：响应 PR #1092 独立 review，在 `AssignProcessToJobObject(hJob, hChildProcess)` 之后显式校验 `SetInformationJobObject(hStartupJob, ...)` 解除 `KILL_ON_JOB_CLOSE` 的返回值；失败时先 `TerminateAndDrainJob(hJob, 1, JOB_DRAIN_TIMEOUT_MS)` 并抛出带 Win32 错误码的 `Win32Exception`，确保 stderr 诊断在 `finally` 关闭句柄前落盘。
+  - `tests/integration/windows-job-runner.test.mjs`：新增两条 Windows 原生持续回归用例（自动针对 CI 新编译的 `packages/cli-runtime/lib/WindowsJobRunner.exe` 运行）：15 次交错 `0–50ms` 启动/关停竞态回归（断言 `CliProcess.close()` 无超时且无残留子 PID），以及外层嵌套 `KILL_ON_JOB_CLOSE` Job 拓扑回归（模拟 `GatewayHost.exe`，同时验证正常退出码 `0` 保留有意拉起的脱离孙进程与强杀外层 Job 回收整棵进程树并关闭 stdio 管道）。
+
 ## 验证
 
 在 Windows x64（worktree `c:\Repos\nano-multiagent\.worktrees\bugfix-1281-windows-compat-and-tests`，Node `v24.22.1`，pnpm `11.7.0`，Python `3.12.10`）执行并全部通过：
@@ -84,9 +88,9 @@
    - `pnpm build`、`pnpm typecheck`、`pnpm check:client-contracts`、`pnpm check:ios-runtime`、`pnpm inventory:contracts`（267/267 IM 操作、0 边界错误）全部通过。
    - `./tests/integration/windows/build-helpers.ps1` 编译 `GatewayHost.exe`、`DesktopGatewayHost.exe`、`WindowsJobRunner.exe` 通过。
    - `python scripts/docs_check.py`（260 Markdown、77 路由）、`python scripts/change_unit_ids.py check`（928 unit）、`python scripts/check_source_size.py`（0 阻断）、`git diff --check` 全部通过。
-2. **P0-2 `WindowsJobRunner.exe` 并发关停压测**：
+2. **P0-2 `WindowsJobRunner.exe` 并发关停压测与原生回归**：
    - 修前：连续 5 次 `new CliProcess(process.execPath, ['-e', 'process.exit(0)'], tmpdir(), { closeTimeoutMs: 2500 }).close()` 4/5 超时并泄漏 4 个挂起 `node.exe`。
-   - 修后：连续 15 次压测 `STRESS_RESULT: 15 runs, fails=0`，`packages/cli-runtime/tests/windows-ipc-spawn-and-vault.test.ts` 12/12 通过。
+   - 修后：连续 15 次压测 `STRESS_RESULT: 15 runs, fails=0`，`packages/cli-runtime/tests/windows-ipc-spawn-and-vault.test.ts` 12/12 通过；基于新版 `WindowsJobRunner.exe` 运行 `node --test tests/integration/windows-job-runner.test.mjs` **5/5 通过（7.6s）**（含 Sweep 1/2/3、Clean Exit 0、15 次启动/关停竞态、嵌套外层 Job 拓扑）。
 3. **Rust Desktop**：
    - `cargo test --locked --manifest-path apps/desktop/Cargo.toml stop_receipts` 编译 0 lib warning，2/2 通过（含新增 Windows 大小写/分隔符/verbatim 规范化单测）。
 4. **Vitest 定向回归**：

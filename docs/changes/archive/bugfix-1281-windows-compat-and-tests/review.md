@@ -3,8 +3,8 @@
 ## 范围与版本
 
 - 本次问题与需求/设计位置：`docs/changes/archive/bugfix-1281-windows-compat-and-tests/fix.md`
-- 实际 `executed_base` / `validated_at`：`8f013da7588854c0e7a53f30f634b2d4fce7799b` / `429fec97705c3e6cc9ee7d4881a98356f6780611`
-- 最终 `effective_base` / `effective_through` 与保留依据：`8f013da7588854c0e7a53f30f634b2d4fce7799b` / `429fec97705c3e6cc9ee7d4881a98356f6780611`（归档提交仅更新 `fix.md` 摘要、新增本 `review.md` 并移动目录至 `archive/`，无产品代码或测试代码增量，沿用独立审查在 `429fec97705c3e6cc9ee7d4881a98356f6780611` 的最终结论）
+- 实际 `executed_base` / `validated_at`：`8f013da7588854c0e7a53f30f634b2d4fce7799b` / `66c76e9c8c7baa0298aea92941cf406a6dc324c2`
+- 最终 `effective_base` / `effective_through` 与保留依据：`8f013da7588854c0e7a53f30f634b2d4fce7799b` / `66c76e9c8c7baa0298aea92941cf406a6dc324c2`（本轮收口提交仅更新 `fix.md` 与 `review.md` 记录，无产品代码或测试代码增量，沿用独立审查在 `66c76e9c8c7baa0298aea92941cf406a6dc324c2` 的最终结论）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -32,6 +32,10 @@
 - **PF1（Blocking / Medium，CONFIRMED）**：`packages/personal-assistant/src/external.ts:35` — 复审 `f94bc8941` 时发现 `WINDOWS_UNC_SHARE_RE` 仅匹配单个分隔符，活体 Windows 管道测试显示重复分隔符（`\\localhost\\pipe\<name>`、`\\127.0.0.1///pipe/<name>`）仍可绕过。
   - **Resolution**：提交 `429fec977` 将 `WINDOWS_UNC_SHARE_RE` 收紧为 `[\\/]+` 并补充回归用例，`external.test.ts` 16/16 通过。
   - **独立关闭依据**：独立审查者在 `429fec977` 上复核 diff、构建产物 `packages/personal-assistant/lib/external.js` 与活体探针，标记 PF1 为 `closed`，给出最终裁决 `Approved`，无存活 findings。
+
+- **PR #1092 外部独立 Review 收口（`da6f3974e..66c76e9c8`）**：
+  - 针对外部独立审查提出的 `WindowsJobRunner.cs` 解除 `hStartupJob` 未检查 Win32 返回值、以及缺少启动/关停竞态与嵌套父 Job 自动化回归两点意见，提交 `66c76e9c8` 补齐显式 `SetInformationJobObject` 校验/报错与 `tests/integration/windows-job-runner.test.mjs` 两条原生回归测试（5/5 通过，7.6s）。
+  - **独立关闭依据**：独立审查者 `2b0c95d6-e6f2-4c20-8b90-b83f7e399a6d` 审查 `da6f3974e..66c76e9c8` 补丁并独立编译 `WindowsJobRunner.cs`（0 warnings），确认两点均 `closed`，维持最终裁决 `Approved`，无存活 findings。
 
 ## 流程收口
 
