@@ -1,6 +1,6 @@
 # 1270 给主 PA 的操作清单与调用方式
 
-以 PR [#1075](https://github.com/Mrchen116/nano-multiagent/pull/1075) 的 `7d51c2b07` 为准。这里的 PA 指与主人绑定的主个人助手。普通助手、子 Agent 和后台 Worker 不因此获得主人的代办权限。
+以 PR [#1075](https://github.com/Mrchen116/nano-multiagent/pull/1075) 的 `1a96b42de` 为准。这里的 PA 指与主人绑定的主个人助手。普通助手、子 Agent 和后台 Worker 不因此获得主人的代办权限。
 
 **`crewden` 这一个工具共登记 106 个不同的业务操作名。** 其中 37 项查信息，56 项可由 PA 在满足条件后执行，13 项只把主人带到需要亲自完成的步骤。另有 4 个专用管理工具共 20 个动作入口，与这 106 项有交集。日常读消息、发消息、建任务等还沿用原工具。
 
@@ -46,11 +46,20 @@
 
 | `action` | 用途 | 关键输入与结果 |
 |---|---|---|
-| `describe` | 发现当前可见操作 | 可指定一个 `operation`。返回操作说明和查询名列表 `queries`，不是最终授权结果 |
+| `describe` | 发现当前可见操作 | 优先用 `operation` 传领域名（如 `chat`）或完整操作名。留空返回完整可见目录。`queries` 只含本次范围内的查询。执行时再核权 |
 | `query` | 读取业务事实 | `operation` 和对应的 `args`。例如查团队成员、公开群、正在运行的轮次 |
 | `request` | 提交一个明确受托的动作 | `operation`、`args`、主人原话的 `source_message_id`、该动作稳定的 `request_key`。可用 `wait_for_decision` 等待决定，它不授予权限 |
 | `status` | 找回原请求结果 | 用 `operation_ref`，或原始 `source_message_id` 加 `request_key`。不重新提交业务动作 |
 | `cancel` | 按主人新的叫停指示取消可取消的请求 | 原 `operation_ref` 加新的主人消息 `source_message_id`。不自动回滚已完成部分 |
+
+**平时怎样减少上下文占用**。日常写作无需先列操作。若要处理群聊，先用 `{"action":"describe","operation":"chat"}` 只取群聊相关说明。已知动作名时，传 `chat.set_preferences` 只取该项。完整目录仍可按需取得。用同一管理员目录的紧凑 JSON 按 `o200k_base` 估算，各次调用的结果如下，不含协议封装和其他消息。
+
+| 查询范围 | 操作名数 | 结果约占 tokens |
+|---|---:|---:|
+| 全目录 | 102 | 3,288 |
+| `chat` | 22 | 509 |
+| `team` | 11 | 426 |
+| `chat.set_preferences` | 1 | 26 |
 
 例如主人说“把项目群置顶”，PA 先消除同名歧义，再提交下面的参数。示例中的引用须替换为实际取得的值。
 
