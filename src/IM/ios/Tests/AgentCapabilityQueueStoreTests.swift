@@ -705,11 +705,13 @@ struct AgentCapabilityQueueStoreTests {
             #expect(patchContinuation != nil)
             store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "dreaming", enabled: false)])
             // Allow busyRevealTask to mark both .applying and .queued items as showBusy = true.
-            for _ in 0..<40 where !store.items(for: "zen-ios").allSatisfy(\.showBusy) {
+            for _ in 0..<40 where !store.items(for: "zen-ios").allSatisfy({ $0.showBusy }) {
                 try await Task.sleep(for: .milliseconds(5))
             }
-            #expect(store.items(for: "zen-ios").count == 2)
-            #expect(store.items(for: "zen-ios").allSatisfy(\.showBusy))
+            let queuedItems = store.items(for: "zen-ios")
+            let allBusy = queuedItems.allSatisfy { $0.showBusy }
+            #expect(queuedItems.count == 2)
+            #expect(allBusy)
 
             // Same-generation request invalidation cancels the in-flight PATCH without incrementing sessionGeneration.
             let changesBeforeCancel = stateChangedVersions.count
