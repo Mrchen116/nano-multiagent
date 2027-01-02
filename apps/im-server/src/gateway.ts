@@ -168,6 +168,7 @@ export class Gateway {
         for (const row of all(ctx.db, 'SELECT agent_id,node_id FROM agent_profiles WHERE is_stale=0'))
           if (change.agent_ids.includes(row.agent_id))
             this.send(row.node_id, { type: 'task.execution.changed', payload: { ...change, agent_id: row.agent_id } });
+        if (change.agent_ids.length) this.ctx.personal?.productSignals.onTasksChanged(change.agent_ids);
       },
     });
     for (const state of all(ctx.db, "SELECT * FROM agent_lifecycle WHERE desired='disabled'"))
@@ -298,6 +299,9 @@ export class Gateway {
       data: { node_id: connection.node_id, status, ...extra },
     });
     this.events.sendAgentStatuses({ kind: 'node', nodeId: connection.node_id, ownerId: connection.owner_id, status });
+    this.ctx.personal?.productSignals.recordNodeStatus(connection.owner_id, connection.node_id, status, {
+      reason: typeof extra.last_error === 'string' ? extra.last_error : undefined,
+    });
   }
   publishAgentHealth(agentId: string, nodeId: string, health: AgentHealthSummary) {
     this.events.sendAgentStatuses({ kind: 'health', agentId, nodeId, health });

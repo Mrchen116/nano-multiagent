@@ -8,12 +8,18 @@ import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownl
 import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
-import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
+import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext, ProductSignalsReadResult } from '@nano/product-contracts';
 import { chatAttachments, chatTaskCards, classifyAgentFailure, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
 import { InboxStore } from './inbox.js';
+import { formatZonedIso, resolveEffectiveTimeZone } from './proactive-coordinator.js';
+import {
+  renderProductEventClues,
+  type ProductClueDeliveryMode,
+  type ProductSignalReceipt,
+} from './product-signals.js';
 import { matchDelegatedStopPhrase, type ThreadDelegationEndReason, type ThreadDelegationRecord } from './thread-delegations.js';
 import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } from './event-inbox.js';
 import type { ManagedEventSources } from './event-sources.js';
@@ -149,6 +155,7 @@ export class GlobalAgent {
   private readonly authorities = new Set<string>();
   private authorityEpoch?:number;
   private readonly accepting = new Map<string,Promise<void>>();
+  private readonly productSignalWaking = new Set<string>();
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
     const relay=options.relay,runtime=options.runtime;
@@ -203,6 +210,7 @@ export class GlobalAgent {
         this.wake(config, binding).catch(options.onError);
         this.wakeExternalEvents(config).catch(options.onError);
         this.wakeEventSourceDiagnostics(config).catch(options.onError);
+        if (config.personal) this.wakeProductSignals(config).catch(options.onError);
         this.reconcileRoot(binding).catch(options.onError);
       }
     });
@@ -426,8 +434,8 @@ export class GlobalAgent {
   /** Pending Inbox wakes and local reconciliation/delivery block a safe update. */
   get busy(): boolean {
     const now = this.clockNow();
-    return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
-      this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now) || (this.eventSources?.pendingFailureAlerts?.(agent.agentId).length ?? 0) > 0));
+    return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.productSignalWaking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
+      this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && (this.options.inbox.reviews.duePending(agent.agentId, now) || this.options.store.productSignals.pendingUrgent(agent.agentId, now).length > 0)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now) || (this.eventSources?.pendingFailureAlerts?.(agent.agentId).length ?? 0) > 0));
   }
   /** Reuse or create the global root without initiating a model turn. */
   binding(config: AgentConfiguration): SessionBinding {
@@ -1001,15 +1009,149 @@ export class GlobalAgent {
       .finally(() => { this.waking.delete(config.agentId); this.armBackground(); });
     this.waking.set(config.agentId, task); return task;
   }
+  /** Pull live permission-verified internal product signals from IM into local durable state. */
+  async syncProductSignals(config: AgentConfiguration): Promise<void> {
+    if (!config.personal || this.stopped || this.options.relay.ready === false) return;
+    if (!this.options.store.lifecycle.allowed(config.agentId)) return;
+    const raw = await this.personal.request(config, 'pa.product_signals.read', {});
+    const result = raw as unknown as ProductSignalsReadResult;
+    this.options.store.productSignals.applyReadResult(config.agentId, result, this.clockNow());
+    this.armBackground();
+  }
+
+  /** Collect pending `<product-event-clues>` for piggyback injection without mutating Inbox caches. */
+  async collectProductClues(
+    config: AgentConfiguration,
+    delivery: Exclude<ProductClueDeliveryMode, 'urgent_wake'>,
+  ): Promise<{ text: string; receipts: ProductSignalReceipt[] } | undefined> {
+    if (!config.personal || this.stopped || !this.options.store.lifecycle.allowed(config.agentId)) return undefined;
+    try {
+      await this.syncProductSignals(config);
+    } catch (error) {
+      this.options.onError(error);
+    }
+    const nowMs = this.clockNow();
+    const pending = this.options.store.productSignals.pendingPiggyback(config.agentId, nowMs);
+    if (!pending.length) return undefined;
+    const timeZone = resolveEffectiveTimeZone(this.options.store.ownerTimezone);
+    const text = renderProductEventClues({
+      signals: pending,
+      delivery,
+      localTime: formatZonedIso(nowMs, timeZone),
+      timeZone,
+      toolAllowlist: config.toolAllowlist,
+    });
+    const receipts: ProductSignalReceipt[] = pending.map(signal => ({
+      object_key: signal.object_key,
+      signal_version: signal.signal_version,
+    }));
+    return { text, receipts };
+  }
+
+  /** Monotonically mark delivered product clues locally and on IM after durable turn admission. */
+  async ackProductClues(
+    config: AgentConfiguration,
+    receipts: readonly ProductSignalReceipt[],
+    wokenEpisodes?: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    if (!config.personal || !receipts.length) return;
+    this.options.store.productSignals.markDelivered(config.agentId, receipts, wokenEpisodes);
+    if (this.options.relay.ready === false) return;
+    await this.personal.request(config, 'pa.product_signals.ack', { receipts });
+  }
+
+  /** Submit at most one idle urgent wake per offline episode after live IM re-verification. */
+  async wakeProductSignals(config: AgentConfiguration): Promise<void> {
+    if (!config.personal || this.stopped || this.recoveryHolds.has(config.agentId)) return;
+    if (!this.options.store.lifecycle.allowed(config.agentId) || this.productSignalWaking.has(config.agentId)) return;
+    this.productSignalWaking.add(config.agentId);
+    try {
+      await this.options.store.lifecycle.run(config.agentId, undefined, async () => {
+        if (this.stopped || this.recoveryHolds.has(config.agentId)) return;
+        await this.syncProductSignals(config);
+        const nowMs = this.clockNow();
+        const dueUrgent = this.options.store.productSignals.pendingUrgent(config.agentId, nowMs);
+        if (!dueUrgent.length) return;
+        const primary = dueUrgent[0]!;
+        const inputId = `product-signal:${config.agentId}:${primary.object_key}:${primary.episode_id}`;
+        const binding = await this.main(config);
+        const receipts: ProductSignalReceipt[] = dueUrgent.map(signal => ({
+          object_key: signal.object_key,
+          signal_version: signal.signal_version,
+        }));
+        const wokenEpisodes = new Map(dueUrgent.map(signal => [signal.object_key, signal.episode_id]));
+        const prior = await this.options.runtime.request('session.lookup', { sessionId: binding.sessionId, inputId });
+        if (prior.accepted) {
+          await this.ackProductClues(config, receipts, wokenEpisodes).catch(this.options.onError);
+          return;
+        }
+        const timeZone = resolveEffectiveTimeZone(this.options.store.ownerTimezone);
+        const ownerTarget = `user:${this.options.store.toolReferences.userRef(config.agentId, config.personal!.ownerId)}`;
+        const text = renderProductEventClues({
+          signals: dueUrgent,
+          delivery: 'urgent_wake',
+          localTime: formatZonedIso(nowMs, timeZone),
+          timeZone,
+          ownerTarget,
+          toolAllowlist: config.toolAllowlist,
+        });
+        const submitted = await this.options.runtime.request('session.submit', {
+          sessionId: binding.sessionId,
+          inputId,
+          mode: 'followup',
+          onlyIfIdle: true,
+          content: [{ type: 'text', text }],
+          source: { kind: 'system', actorId: config.agentId, channel: 'product-signal', messageId: inputId },
+        });
+        if (submitted.accepted && submitted.durable) {
+          await this.ackProductClues(config, receipts, wokenEpisodes).catch(this.options.onError);
+        }
+      });
+    } finally {
+      this.productSignalWaking.delete(config.agentId);
+      this.armBackground();
+    }
+  }
+
+  /** Drain due urgent product signals across enabled PA agents (used by logical-clock ticks). */
+  async tickProductSignals(): Promise<void> {
+    if (this.stopped) return;
+    const now = this.clockNow();
+    for (const config of this.options.agents) {
+      if (!config.personal || !this.options.store.lifecycle.allowed(config.agentId)) continue;
+      if (this.recoveryHolds.has(config.agentId) || this.agentRetry.has(config.agentId)) continue;
+      const nextAt = this.options.store.productSignals.nextEligibleAt(config.agentId);
+      const hasDue = (nextAt !== undefined && nextAt <= now)
+        || this.options.store.productSignals.pendingUrgent(config.agentId, now).length > 0;
+      if (!hasDue) continue;
+      try {
+        await this.wakeProductSignals(config);
+      } catch (error) {
+        this.options.onError(error);
+      }
+    }
+  }
+
   private async submitWake(config: AgentConfiguration,binding: SessionBinding,inputId: string,watermark?:number) {
     await this.checkInbox(config,binding);
     if(this.recoveryHolds.has(config.agentId) || this.options.store.taskContextRetired(binding.sessionId))return {accepted:false};
     if(watermark!==undefined && this.options.inbox.wakePending(config.agentId)!==watermark)return {accepted:false};
     const summary=this.options.inbox.notification(config.agentId,binding.sessionId,inputId,
       snapshot=>this.renderNotice(config,snapshot),!!config.personal,this.options.store.ownerTimezone,watermark);
+    const clues = config.personal
+      ? await this.collectProductClues(config, 'piggyback_inbox').catch(error => {
+        this.options.onError(error);
+        return undefined;
+      })
+      : undefined;
+    const content: { type: 'text'; text: string }[] = [{ type: 'text', text: summary }];
+    if (clues) content.push({ type: 'text', text: clues.text });
     const result=await this.options.runtime.request('session.submit',{sessionId:binding.sessionId,inputId,mode:'steer',
-      content:[{type:'text',text:summary}],source:{kind:'system',actorId:config.agentId,channel:'inbox',messageId:inputId}});
+      content,source:{kind:'system',actorId:config.agentId,channel:'inbox',messageId:inputId}});
     if(result.accepted===false || !result.durable)throw new Error('Inbox notification has no durable admission ACK');
+    if (clues?.receipts.length) {
+      await this.ackProductClues(config, clues.receipts).catch(this.options.onError);
+    }
     return result;
   }
   private async checkInbox(config: AgentConfiguration, binding: SessionBinding) {
@@ -1064,6 +1206,9 @@ export class GlobalAgent {
     if (this.eventSources && (this.eventSources.pendingFailureAlerts?.(config.agentId).length ?? 0) > 0) {
       await this.wakeEventSourceDiagnostics(config);
     }
+    if (config.personal) {
+      await this.wakeProductSignals(config);
+    }
     if(isExternalCliMainRuntime(config) || this.options.inbox.unreadAttention(config.agentId)===undefined)return;
     const watermark=this.options.inbox.admittedWake(config.agentId);
     if(!watermark)return;
@@ -1086,10 +1231,12 @@ export class GlobalAgent {
     const deadlines=eligible.flatMap(agent=>{
       const batch=this.options.inbox.background(agent.agentId);
       const reviewDue=agent.personal?this.options.inbox.reviews.nextDueAt(agent.agentId):undefined;
+      const productDue=agent.personal?this.options.store.productSignals.nextEligibleAt(agent.agentId):undefined;
       const fallbackDue=this.options.store.threadDelegations.nextFallbackDeadline(agent.agentId);
       const candidates=[
         ...(batch?[batch.dueAt]:[]),
         ...(reviewDue!==undefined?[reviewDue]:[]),
+        ...(productDue!==undefined?[productDue]:[]),
         ...(fallbackDue!==undefined?[fallbackDue]:[]),
       ];
       return candidates.length?[Math.min(...candidates)]:[];
@@ -1111,8 +1258,10 @@ export class GlobalAgent {
       for(const config of eligible) {
         const now = this.clockNow();
         const hasDueReview=!!config.personal && this.options.inbox.reviews.duePending(config.agentId, now);
+        const productNextDue=config.personal?this.options.store.productSignals.nextEligibleAt(config.agentId):undefined;
+        const hasDueProduct=!!config.personal && ((productNextDue!==undefined && productNextDue<=now) || this.options.store.productSignals.pendingUrgent(config.agentId, now).length>0);
         const hasDueFallback=this.options.store.threadDelegations.hasDueFallback(config.agentId, now);
-        if(this.options.inbox.wakePending(config.agentId)===undefined && !hasDueReview && !hasDueFallback)continue;
+        if(this.options.inbox.wakePending(config.agentId)===undefined && !hasDueReview && !hasDueProduct && !hasDueFallback)continue;
         try {
           if (hasDueFallback) {
             await this.processDueThreadFallbacks(config);
@@ -1124,6 +1273,7 @@ export class GlobalAgent {
             }
           }
           if(this.options.inbox.wakePending(config.agentId)!==undefined)await this.wake(config,await this.main(config));
+          if(hasDueProduct)await this.wakeProductSignals(config);
         } catch(error){this.scheduleAgentRecovery(config.agentId);this.options.onError(error);}
       }
     })().finally(()=>{this.backgroundDrain=undefined;this.armBackground();});
@@ -1301,6 +1451,7 @@ export class GlobalAgent {
     await this.recoverInterruptedWake(config,binding,true);
     await this.wake(config,binding);
     await this.wakeEventSourceDiagnostics(config);
+    if (config.personal) await this.wakeProductSignals(config);
   }
   private recoverRoot(binding: SessionBinding): Promise<void> {
     const id = binding.sessionId;
@@ -1453,6 +1604,8 @@ export class GlobalAgent {
           await this.submitPersonalEvent(config,await this.main(config),id,{kind:'security.incident',payload:incident});
         }
         if (this.options.inbox.wakePending(config.agentId)!==undefined) await this.wake(config,await this.main(config));
+        await this.syncProductSignals(config).catch(this.options.onError);
+        await this.wakeProductSignals(config).catch(this.options.onError);
         });
         } catch(error) { this.options.onError(error); }
       }

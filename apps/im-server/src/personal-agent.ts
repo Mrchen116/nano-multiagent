@@ -1,6 +1,7 @@
 import {approvedDeliveries} from './pa-publication.js';
 import {registerDesktopOperations} from './pa-desktop-operations.js';
 import {PaOperations,requirePaTool} from './pa-operations.js';
+import {PaProductSignals} from './pa-product-signals.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { captureContactChanges, markContactsChanged } from './contact-changes.js';
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
@@ -154,8 +155,12 @@ interface GuardCacheEntry {
 /** Personal authority and source access are resolved from the authenticated node. */
 export class PersonalAgents {
   readonly actions: PersonalActions;
+  readonly productSignals: PaProductSignals;
   private readonly guardCache = new Map<string, GuardCacheEntry>();
-  constructor(readonly ctx: ImContext) { this.actions = new PersonalActions(this); }
+  constructor(readonly ctx: ImContext) {
+    this.actions = new PersonalActions(this);
+    this.productSignals = new PaProductSignals(this);
+  }
   get db() { return this.ctx.db; }
 
   /** Match the original accepted write, never another edit to the same assistant. */
@@ -680,7 +685,9 @@ export class PersonalAgents {
   /** Retry a readable pending observation on the owner's current connection. */
   retryObservations(principal:Row):void {
     const b=this.activeBinding(principal);
-    if(b && (this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length||approvedDeliveries(this,b).length))this.wake(b);
+    if(b && (this.pendingObservationIds(b,this.policy(b.binding_id).excluded_conversation_ids,1).length
+      || approvedDeliveries(this,b).length
+      || this.productSignals.hasPendingUrgentWake(b)))this.wake(b);
   }
   observations(principal: Row,args:Row) {
     const b=this.authority(principal,args), policy=this.policy(b.binding_id);
@@ -1157,6 +1164,8 @@ export class PersonalAgents {
       case 'pa.source.admit': return this.admitSource(principal,args);
       case 'pa.observations.read': return this.observations(principal,args);
       case 'pa.observations.ack': return this.acknowledge(principal,args);
+      case 'pa.product_signals.read': return this.productSignals.read(principal,args);
+      case 'pa.product_signals.ack': return this.productSignals.ack(principal,args);
       case 'pa.incident.report': return this.incident(principal,args);
       case 'pa.incident.receipt': return this.incidentReceipt(principal,args);
       case 'pa.action.status': return this.actions.status(b,args);

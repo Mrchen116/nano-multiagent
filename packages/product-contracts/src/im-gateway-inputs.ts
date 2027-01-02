@@ -31,6 +31,8 @@ export const personalGatewayInputs = {
   'pa.runtime.status':personal.extend({available:z.boolean()}),
   'pa.observations.read':personal.extend({limit:number.optional()}),
   'pa.observations.ack':personal.extend({event_ids:z.array(number),stage:z.enum(['received','processed'])}),
+  'pa.product_signals.read':personal,
+  'pa.product_signals.ack':personal.extend({receipts:z.array(z.object({object_key:id,signal_version:number.positive()})).max(100)}),
   'pa.sources':z.discriminatedUnion('action',[
     personal.extend({action:z.literal('list')}),
     personal.extend({action:z.enum(['exclude','include']),...source,...conversation,expected_revision:number}),

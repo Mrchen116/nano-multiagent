@@ -1,4 +1,4 @@
-import { paManagementGuidance, crewdenGuidance } from '@nano/product-contracts/capabilities';
+import { paManagementGuidance, crewdenGuidance, productEventCluesGuidance } from '@nano/product-contracts/capabilities';
 import { globalInteraction } from './global-interaction.js';
 import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
@@ -141,6 +141,7 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
       ...(enabledTools.includes('crewden')
         ? [`- ${crewdenGuidance}`]
         : []),
+      `- ${productEventCluesGuidance}`,
     );
   }
   sections.push(boundaryLines.join('\n'));

@@ -579,8 +579,18 @@ export default class NanoRuntime {
             }) as Promise<ProactiveSyncObservationsResult>,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('sync_observations_timeout')), 5000); timer.unref(); }),
           ]);
-          if (synced?.unread_conversations?.length) {
+          if (synced?.unread_conversations?.length || synced?.product_clues) {
             const msgId = MessageId(`schedule-observation-sync:${agent.id}:${turn}`);
+            const content: { type: 'text'; text: string }[] = [];
+            if (synced.unread_conversations?.length) {
+              content.push({
+                type: 'text',
+                text: `Fresh observation sync completed before this scheduled check. Unread conversations in your Inbox (read relevant targets with inbox(action="read", target=...) before sending any reminder or follow-up):\n${JSON.stringify(synced.unread_conversations)}`,
+              });
+            }
+            if (synced.product_clues) {
+              content.push({ type: 'text', text: synced.product_clues });
+            }
             messages.push(freezeMessage({
               id: msgId,
               role: 'user',
@@ -591,10 +601,7 @@ export default class NanoRuntime {
                 messageId: msgId,
                 lifecycle_revision: lifecycle.current(binding.agentId).revision,
               },
-              content: [{
-                type: 'text',
-                text: `Fresh observation sync completed before this scheduled check. Unread conversations in your Inbox (read relevant targets with inbox(action="read", target=...) before sending any reminder or follow-up):\n${JSON.stringify(synced.unread_conversations)}`,
-              }],
+              content,
             }));
           }
         } catch {

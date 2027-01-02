@@ -11,6 +11,7 @@ import {
 } from '@nano/product-contracts';
 import type { NodeStore } from './store.js';
 import type { InboxStore } from './inbox.js';
+import type { ProductSignalReceipt } from './product-signals.js';
 
 export const DEFAULT_PROACTIVE_REVIEW_QUIET_MS = 12 * 60_000;
 export const DEFAULT_PROACTIVE_NIGHTLY_QUIET_MS = 30 * 60_000;
@@ -26,6 +27,11 @@ export interface ProactiveCoordinatorOptions {
   binding(agent: AgentConfiguration): Promise<SessionBinding>;
   available(agentId: string): boolean;
   syncObservations(agent: AgentConfiguration, binding: SessionBinding): Promise<void>;
+  collectProductClues?(
+    agent: AgentConfiguration,
+    mode: 'piggyback_proactive_review' | 'piggyback_proactive_nightly' | 'piggyback_schedule',
+  ): Promise<{ text: string; receipts: ProductSignalReceipt[] } | undefined>;
+  ackProductClues?(agent: AgentConfiguration, receipts: readonly ProductSignalReceipt[]): Promise<void>;
   onError(error: unknown): void;
   reviewQuietMs?: number;
   nightlyQuietMs?: number;
@@ -271,6 +277,12 @@ export class ProactiveCoordinator {
 
       if (inNightWindow && state.lastNightlyCycle !== cycleKey && state.lastActivitySeq > state.lastNightlySeq) {
         if (quietMs < this.nightlyQuietMs) return;
+        const clues = config.personal && this.options.collectProductClues
+          ? await this.options.collectProductClues(config, 'piggyback_proactive_nightly').catch(error => {
+            this.options.onError(error);
+            return undefined;
+          })
+          : undefined;
         await this.submitWake(config, {
           channel: 'proactive_nightly',
           inputId: `proactive-nightly:${config.agentId}:${cycleKey}:${state.lastActivitySeq}`,
@@ -282,16 +294,26 @@ export class ProactiveCoordinator {
             mainRuntime: config.mainRuntime,
             agentHome: config.agentHome,
           }),
+          extraText: clues?.text,
+          clueReceipts: clues?.receipts,
           onAccepted: () => this.options.store.advanceProactiveNightly(config.agentId, state.lastActivitySeq, cycleKey),
         });
         return;
       }
 
       if (state.lastActivitySeq > state.lastReviewedSeq && quietMs >= this.reviewQuietMs) {
+        const clues = config.personal && this.options.collectProductClues
+          ? await this.options.collectProductClues(config, 'piggyback_proactive_review').catch(error => {
+            this.options.onError(error);
+            return undefined;
+          })
+          : undefined;
         await this.submitWake(config, {
           channel: 'proactive_review',
           inputId: `proactive-review:${config.agentId}:${state.lastActivitySeq}`,
           text: renderProactiveReviewWake({ localTime, quietMinutes, quietHours, personal: Boolean(config.personal) }),
+          extraText: clues?.text,
+          clueReceipts: clues?.receipts,
           onAccepted: () => this.options.store.advanceProactiveReviewed(config.agentId, state.lastActivitySeq),
         });
       }
@@ -304,7 +326,14 @@ export class ProactiveCoordinator {
 
   private async submitWake(
     config: AgentConfiguration,
-    wake: { channel: 'proactive_review' | 'proactive_nightly'; inputId: string; text: string; onAccepted: () => void },
+    wake: {
+      channel: 'proactive_review' | 'proactive_nightly';
+      inputId: string;
+      text: string;
+      extraText?: string;
+      clueReceipts?: ProductSignalReceipt[];
+      onAccepted: () => void;
+    },
   ): Promise<void> {
     this.inFlight.add(config.agentId);
     try {
@@ -316,15 +345,22 @@ export class ProactiveCoordinator {
           wake.onAccepted();
           return;
         }
+        const content = [{ type: 'text' as const, text: wake.text }];
+        if (wake.extraText) content.push({ type: 'text' as const, text: wake.extraText });
         const submitted = await this.options.runtime.request('session.submit', {
           sessionId: binding.sessionId,
           inputId: wake.inputId,
           mode: 'followup',
           onlyIfIdle: true,
-          content: [{ type: 'text', text: wake.text }],
+          content,
           source: { kind: 'system', actorId: config.agentId, channel: wake.channel, messageId: wake.inputId },
         });
-        if (submitted.accepted) wake.onAccepted();
+        if (submitted.accepted && (submitted as { durable?: boolean }).durable !== false) {
+          wake.onAccepted();
+          if (wake.clueReceipts?.length && this.options.ackProductClues) {
+            await this.options.ackProductClues(config, wake.clueReceipts).catch(this.options.onError);
+          }
+        }
       });
     } finally {
       this.inFlight.delete(config.agentId);
@@ -347,9 +383,23 @@ export class ProactiveCoordinator {
       title: source.name,
       count: source.unread,
     }));
+    let productCluesText: string | undefined;
+    if (config.personal && this.options.collectProductClues) {
+      const clues = await this.options.collectProductClues(config, 'piggyback_schedule').catch(error => {
+        this.options.onError(error);
+        return undefined;
+      });
+      if (clues) {
+        productCluesText = clues.text;
+        if (clues.receipts.length && this.options.ackProductClues) {
+          await this.options.ackProductClues(config, clues.receipts).catch(this.options.onError);
+        }
+      }
+    }
     return {
       synced_count: Math.max(0, after - before),
       unread_conversations,
+      ...(productCluesText ? { product_clues: productCluesText } : {}),
     };
   }
 }
