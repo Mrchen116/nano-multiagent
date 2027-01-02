@@ -345,6 +345,7 @@ export function createNodeCommands(services: CommandServices) {
           operationId: input.operation_id,
           actor: { kind: 'user', id: input.actor_user_id },
         }));
+      if (job && result?.deleted === true) paRuntime.managedSchedules.handleHumanScheduleDeleted(agentId, job.id);
       return { deleted: result?.deleted === true };
     },
     'node.setup.request': (input) =>

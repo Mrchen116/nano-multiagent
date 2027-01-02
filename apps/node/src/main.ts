@@ -548,10 +548,11 @@ function changeBusy(): boolean {
   );
 }
 async function recoverAfterChange() {
-  if (relay.ready)
-    await tasks.recoverStops(
-      agents.filter((agent) => runtime.availableFor(agent.agentId)).map((agent) => agent.agentId),
-    );
+  if (relay.ready) {
+    const availableIds = agents.filter((agent) => runtime.availableFor(agent.agentId)).map((agent) => agent.agentId);
+    await tasks.recoverStops(availableIds);
+    await paRuntime.reconcileManagedSchedules(availableIds);
+  }
   await external.recover();
   await product.recover(!relay.ready);
   await globalProduct.recover();

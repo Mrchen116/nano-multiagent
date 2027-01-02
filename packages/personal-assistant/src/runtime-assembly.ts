@@ -10,6 +10,7 @@ import type { AttachmentDownloader, AttachmentUploader, ScreenshotUploader } fro
 import type { NodeStore } from './store.js';
 import { TaskContext } from './task-context.js';
 import { TaskExecution } from './task-execution.js';
+import { TaskManagedSchedules } from './task-managed-schedules.js';
 
 export interface PersonalAssistantRelayPort {
   readonly ready?: boolean;
@@ -75,6 +76,7 @@ export interface PersonalAssistantRuntime<
   readonly globalAgent: GlobalAgent;
   readonly taskContext: TaskContext;
   readonly tasks: TaskExecution;
+  readonly managedSchedules: TaskManagedSchedules;
   readonly proactive: TProactive;
   /** Switch GlobalAgent, TaskExecution, and ProactiveCoordinator onto the same logical clock atomically. */
   useClock(now: () => number): void;
@@ -91,6 +93,8 @@ export interface PersonalAssistantRuntime<
   stop(): Promise<void>;
   /** Invalidate task state for existing sessions. */
   handleTaskExecutionChanged(agentId: string): Promise<void>;
+  /** Reconcile persisted task-managed schedules against IM after startup or reconnect. */
+  reconcileManagedSchedules(agentIds?: readonly string[]): Promise<void>;
   /** Validate a schedule-backed task wait through TaskExecution. */
   validateTaskWait(input: { agent_id: string; conversation_id: string; schedule_id: string; bound_session_id?: string }): Promise<TaskWaitInspection>;
   /** Build gateway frame and wait-validation hooks for offline EvaluationChat hosts. */
@@ -132,6 +136,16 @@ export function assemblePersonalAssistantRuntime(
   let tasks!: TaskExecution;
   let taskContext!: TaskContext;
 
+  const managedSchedules = new TaskManagedSchedules({
+    nodeId: options.nodeId,
+    agents: options.agents,
+    store: options.store,
+    runtime: options.runtime,
+    relay: options.relay,
+    clockNow: () => readClockNow(),
+    onError: options.onError,
+  });
+
   const globalAgent = new GlobalAgent({
     nodeId: options.nodeId,
     ownerId: options.ownerId,
@@ -153,6 +167,7 @@ export function assemblePersonalAssistantRuntime(
     onProactiveActivity: agentId => proactive?.recordActivity(agentId),
     clockNow: () => readClockNow(),
     taskStop: (binding, input) => tasks.stop(binding, input),
+    managedSchedules,
   });
 
   taskContext = new TaskContext({
@@ -189,6 +204,7 @@ export function assemblePersonalAssistantRuntime(
       ownerId: binding.ownerId,
     }),
     drain: options.drain ?? (async () => {}),
+    reconcileManagedSchedules: agentId => managedSchedules.reconcileAgent(agentId),
   });
 
   if (options.proactive !== false) {
@@ -227,11 +243,13 @@ export function assemblePersonalAssistantRuntime(
     globalAgent,
     taskContext,
     tasks,
+    managedSchedules,
     proactive,
     useClock(now: () => number): void {
       readClockNow = now;
       options.inbox.useClock(now);
       tasks.useClock(now);
+      managedSchedules.useClock(now);
       proactive?.useClock(now);
     },
     async tickLogicalClock(
@@ -265,6 +283,7 @@ export function assemblePersonalAssistantRuntime(
       await globalAgent.stop();
     },
     handleTaskExecutionChanged,
+    reconcileManagedSchedules: (agentIds?: readonly string[]) => managedSchedules.reconcileAll(agentIds),
     validateTaskWait,
     evaluationGatewayHooks(hookOptions?: {
       defaultAgentId?: string;

@@ -191,6 +191,7 @@ export async function taskGraphCommand(gateway: TaskGateway, c: Connection, p: R
           },
           p.action,
           p.args ?? {},
+          Array.isArray(p.force_wait_inspect_node_ids) ? p.force_wait_inspect_node_ids : undefined,
         ),
       },
     };

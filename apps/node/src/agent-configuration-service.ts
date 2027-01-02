@@ -562,13 +562,21 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
         }
         if (next.mode === 'global') {
           const primary = main ?? rotated[0];
-          if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+          if (primary) {
+            hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+            store.rebindAgentManagedSchedules(next.agentId, primary.newBinding.sessionId);
+          }
         } else {
           for (const { oldBinding, newBinding, retiredResetSessionIds } of rotated) {
             hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, oldBinding.sessionId);
             for (const resetSessionId of retiredResetSessionIds) {
               hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, resetSessionId);
             }
+            store.rebindManagedSchedules(
+              next.agentId,
+              [oldBinding.sessionId, ...retiredResetSessionIds],
+              newBinding.sessionId,
+            );
           }
         }
       }
@@ -609,6 +617,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
             next.mainRuntimeDisplayName,
           );
           hostScheduler.rebindAgentSessions(id, current.sessionId);
+          store.rebindAgentManagedSchedules(id, current.sessionId);
         }
       }
       if (previous) {

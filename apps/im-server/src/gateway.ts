@@ -26,7 +26,7 @@ import nodeProcess from 'node:process';
 import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
 import { all, one, fail, type Row, type ImContext } from './context.js';
-import { TaskGraphService } from './task-graphs.js';
+import { TaskGraphError, TaskGraphService } from './task-graphs.js';
 import { Work } from './work.js';
 import { TrajectoryObservers } from './trajectory.js';
 import { UserEvents } from './gateway-user-events.js';
@@ -519,9 +519,11 @@ export class Gateway {
       } catch (error) {
         const e = error as any;
         const structured =
-          isRecord(e.detail) && typeof e.detail.code === 'string'
-            ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
-            : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
+          error instanceof TaskGraphError
+            ? error.asDict()
+            : isRecord(e.detail) && typeof e.detail.code === 'string'
+              ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+              : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
         return { type: `${type}.result`, payload: { request_id: p.request_id, ok: false, error: structured } };
       }
     }

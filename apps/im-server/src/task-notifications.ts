@@ -47,6 +47,22 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
       if (old?.status === 'doing' && assignmentChanged) add(old.assignee);
       if (statusChanged || assignmentChanged || old.description !== n.description) add(n.assignee);
     }
+    if (n?.status === 'waiting') {
+      const waitSubstantiveChanged = Boolean(
+        old && old.status === 'waiting' && (
+          old.description !== n.description ||
+          (old.wait?.reason ?? '') !== (n.wait?.reason ?? '') ||
+          (old.wait?.condition ?? null) !== (n.wait?.condition ?? null) ||
+          (old.wait?.expires_at ?? null) !== (n.wait?.expires_at ?? null)
+        ),
+      );
+      if (old?.status === 'waiting' && assignmentChanged) {
+        add(old.assignee);
+        add(n.assignee);
+      } else if (waitSubstantiveChanged) {
+        add(n.assignee);
+      }
+    }
     if (statusChanged && n?.status === 'paused' && ['doing','waiting'].includes(old?.status)) add(old.assignee);
     if ((!n || n.status === 'closed') && ['doing','waiting'].includes(old?.status) && old.assignee?.type === 'agent') add(old.assignee);
     if (statusChanged && ['done','in_review'].includes(n?.status)) {
