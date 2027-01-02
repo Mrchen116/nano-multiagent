@@ -991,7 +991,7 @@ export function AgentCreatePage() {
                   const activeCatalog = mainRuntimes.find((item) => item.runtime === activeRuntime);
                   const rtLabel = consumerRuntimeDisplayName(activeRuntime, zh, activeCatalog?.display_name);
                   return (
-                    <div className="im-agent-field" data-testid="create-agent-runtime-mode-section">
+                    <div className="im-agent-field rt-mode-field-full" data-testid="create-agent-runtime-mode-section">
                       <div className="rt-mode-field-head">
                         <span className="rt-mode-field-label">{zh ? "权限模式" : "Permission mode"}</span>
                         <span className="rt-mode-field-hint">
@@ -1002,6 +1002,7 @@ export function AgentCreatePage() {
                         scope="agent"
                         runtime={activeRuntime}
                         runtimeDisplayName={rtLabel}
+                        agentDisplayName={draft.display_name}
                         catalogItem={activeCatalog}
                         value={draft.runtime_mode ?? null}
                         collaborationScope={draft.collaboration_scope}

@@ -68,7 +68,7 @@ function AgentPermissionModeTriggerInner({
   const detailQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "detail-state"],
     queryFn: ({ signal }) => getAgentDetailState(agentId, signal),
-    enabled: Boolean(open && ownedAgent),
+    enabled: Boolean((open || ownedAgent?.effective_runtime_mode == null) && ownedAgent),
     staleTime: 10_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -175,14 +175,14 @@ function AgentPermissionModeTriggerInner({
         );
       });
       setOpen(false);
-      const nextLabel =
-        updated.effective_runtime_mode_label
-        ?? (nextMode ? resolveRuntimeModeOption(mainRuntime, nextMode, catalogItem?.available_modes)?.name ?? nextMode : text("电脑默认", "computer default"));
-      setToast(
-        updated.mode_apply_timing === "next_turn"
-          ? text(`已切换为「${nextLabel}」，当前轮次结束后生效`, `Switched to "${nextLabel}" (takes effect next turn)`)
-          : text(`权限模式已切换为「${nextLabel}」`, `Permission mode switched to "${nextLabel}"`),
-      );
+      if (updated.mode_apply_timing === "next_turn") {
+        const nextLabel =
+          updated.effective_runtime_mode_label
+          ?? (nextMode ? resolveRuntimeModeOption(mainRuntime, nextMode, catalogItem?.available_modes)?.name ?? nextMode : text("电脑默认", "computer default"));
+        setToast(
+          text(`已切换为「${nextLabel}」，当前轮次结束后生效`, `Switched to "${nextLabel}" (takes effect next turn)`),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ["settings", "agents"] });
       void queryClient.invalidateQueries({ queryKey: ["settings", "agents", agentId] });
     } catch (err) {
@@ -273,6 +273,11 @@ function AgentPermissionModeTriggerInner({
                 {text("助手所在电脑当前离线或已停用，恢复在线后可切换权限模式。", "Computer is offline or assistant is disabled; reconnect to change mode.")}
               </div>
             )}
+            {saving && (
+              <div className="rt-mode-saving-note" role="status" aria-live="polite" data-testid="chat-permission-mode-saving">
+                {text("正在应用权限模式…", "Applying permission mode…")}
+              </div>
+            )}
             {detailQuery.isLoading && !detailQuery.data ? (
               <p className="rt-mode-field-hint">{text("正在读取可用权限模式…", "Loading available modes…")}</p>
             ) : (
@@ -280,6 +285,7 @@ function AgentPermissionModeTriggerInner({
                 scope="agent"
                 runtime={mainRuntime}
                 runtimeDisplayName={runtimeName}
+                agentDisplayName={detailQuery.data?.config.display_name ?? ownedAgent.display_name}
                 catalogItem={catalogItem}
                 value={currentMode}
                 legacyApprovalMode={detailQuery.data?.config.approval_mode ?? null}

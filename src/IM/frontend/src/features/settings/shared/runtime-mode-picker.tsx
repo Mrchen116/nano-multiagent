@@ -65,6 +65,8 @@ export interface ElevatedModeConfirmDialogProps {
   targetLabel: string;
   targetId: string;
   runtimeLabel: string;
+  runtime?: WorkerRuntime;
+  agentDisplayName?: string;
   collaborationScope?: "team" | "project" | "owner_only";
   scope: "node" | "agent";
   onCancel: () => void;
@@ -78,13 +80,23 @@ export function ElevatedModeConfirmDialog({
   targetLabel,
   targetId,
   runtimeLabel,
+  runtime,
+  agentDisplayName,
   collaborationScope,
   scope,
   onCancel,
   onConfirm,
 }: ElevatedModeConfirmDialogProps) {
   const isShared = scope === "agent" && collaborationScope && collaborationScope !== "owner_only";
-  const displayMode = targetLabel !== targetId ? `${targetLabel} (${targetId})` : targetId;
+  const showRawId = runtime !== "dsh" && targetLabel !== targetId;
+  const displayMode = showRawId ? `${targetLabel} (${targetId})` : targetLabel;
+  const agentTargetName = agentDisplayName?.trim()
+    ? zh
+      ? `助手「${agentDisplayName.trim()}」（${runtimeLabel}）`
+      : `assistant "${agentDisplayName.trim()}" (${runtimeLabel})`
+    : zh
+      ? `当前助手（${runtimeLabel}）`
+      : `this assistant (${runtimeLabel})`;
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <Dialog.Portal>
@@ -100,8 +112,8 @@ export function ElevatedModeConfirmDialog({
                   ? `即将把此电脑「${runtimeLabel}」的默认权限模式设为「${displayMode}」，所有跟随电脑默认的该引擎助手都会受影响。`
                   : `This sets the default permission mode for "${runtimeLabel}" on this computer to "${displayMode}", affecting all inheriting assistants.`
                 : zh
-                  ? `即将把当前助手（${runtimeLabel}）切换至「${displayMode}」。切至高权限后，本助手在本机工作区执行常规文件修改与命令将不再逐次弹窗确认。`
-                  : `Switching this assistant (${runtimeLabel}) to "${displayMode}" lets it run local workspace edits and commands without per-action prompts.`}
+                  ? `即将把${agentTargetName}切换至「${displayMode}」。切至高权限后，本助手在本机工作区执行常规文件修改与命令将不再逐次弹窗确认。`
+                  : `Switching ${agentTargetName} to "${displayMode}" lets it run local workspace edits and commands without per-action prompts.`}
             </Dialog.Description>
           </header>
           <div className="chat-modal-body">
@@ -150,6 +162,7 @@ export interface RuntimeModePickerProps {
   scope: "node" | "agent";
   runtime: WorkerRuntime;
   runtimeDisplayName: string;
+  agentDisplayName?: string;
   catalogItem?: Pick<WorkerRuntimeCatalogItem, "available_modes" | "default_mode" | "acp">;
   /** Explicit saved mode ID, or null when inheriting computer/engine default. */
   value: string | null;
@@ -168,6 +181,7 @@ export function RuntimeModePicker({
   scope,
   runtime,
   runtimeDisplayName,
+  agentDisplayName,
   catalogItem,
   value,
   legacyApprovalMode,
@@ -304,6 +318,8 @@ export function RuntimeModePicker({
           targetLabel={pendingConfirm.option.name || pendingConfirm.option.id}
           targetId={pendingConfirm.option.id}
           runtimeLabel={runtimeDisplayName}
+          runtime={runtime}
+          agentDisplayName={agentDisplayName}
           collaborationScope={collaborationScope}
           scope={scope}
           onCancel={() => setPendingConfirm(null)}

@@ -6,6 +6,21 @@
   gap: 8px;
 }
 
+.rt-mode-field-full {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.rt-mode-saving-note {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--im-surface-2, #faf9f5);
+  border: 1px solid var(--im-border, rgba(20, 20, 19, 0.1));
+  color: var(--im-text-muted, #5d5b54);
+  font-size: 12px;
+}
+
 .rt-mode-field-head {
   display: flex;
   align-items: center;
@@ -279,8 +294,7 @@
 .rt-mode-toast {
   position: fixed;
   bottom: 84px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 24px;
   z-index: 75;
   padding: 8px 14px;
   border-radius: 999px;

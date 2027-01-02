@@ -257,7 +257,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   }});
   app.route({...jsonRouteOptions(controlHttp.agents), handler: async (req) => {
     const u = await user(req);
-    return all(
+    const rows = all(
       ctx.db,
       `SELECT p.*,${nodeStatusSql('n')} AS node_status,u.id AS user_id,
         ${lifecycleDisabledSql('l')} AS lifecycle_disabled,
@@ -273,7 +273,28 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       ORDER BY p.created_at,p.rowid`,
       u.owner_id,
       u.owner_id,
-    ).filter(p => canAccessSpace(u, p.space_id)).map((p) => {
+    ).filter(p => canAccessSpace(u, p.space_id));
+    // Hydrate cold/invalidated online node runtime catalogs once per node so inheriting agents never degrade to null.
+    const coldNodeIds = new Set<string>();
+    for (const p of rows) {
+      if (!p.node_id) continue;
+      const nodeId = String(p.node_id);
+      const conn = ctx.gateway.nodes.get(nodeId);
+      if (conn && !catalogs.peekWorkerRuntimes(nodeId, conn)) coldNodeIds.add(nodeId);
+    }
+    if (coldNodeIds.size > 0) {
+      await Promise.allSettled([...coldNodeIds].map(async (nodeId) => {
+        const conn = ctx.gateway.nodes.get(nodeId);
+        if (!conn) return;
+        await catalogs.readModels(nodeId, conn, async () => {
+          const response = await ctx.gateway.request(nodeId, 'node.models.catalog', {});
+          const projected = projectLiveModels(response);
+          if (!projected) throw new Error('Node model catalog is unavailable');
+          return projected;
+        });
+      }));
+    }
+    return rows.map((p) => {
       const mainRuntime = (p.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
       const conn = p.node_id ? ctx.gateway.nodes.get(String(p.node_id)) : undefined;
       const rtList = conn && p.node_id ? catalogs.peekWorkerRuntimes(String(p.node_id), conn) : undefined;
