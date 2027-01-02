@@ -105,7 +105,11 @@ interface Options {
   collaborationScope?(agentId: string): 'team' | 'project' | 'owner_only' | undefined;
   ownerOnly?(agentId: string): boolean;
   attention?(input: RelayInput): boolean;
-  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> };
+  relay: {
+    readonly ready: boolean;
+    waitUntilReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+    request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame>;
+  };
   im(path: string, options?: RequestInit): Promise<unknown>;
   receive(input: RelayInput): Promise<void>;
   permission(payload: Record<string, unknown>): Promise<void>;
@@ -145,6 +149,7 @@ export class ExternalChannels {
       ...options,
       relay: {
         get ready() { return relay.ready; },
+        ...(relay.waitUntilReady ? { waitUntilReady: (timeoutMs?: number, signal?: AbortSignal) => relay.waitUntilReady!(timeoutMs, signal) } : {}),
         request: (type, payload, requestOptions) => {
           const admitted = type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload);
           return requestOptions ? relay.request(type, admitted, requestOptions) : relay.request(type, admitted);
@@ -171,6 +176,10 @@ export class ExternalChannels {
   }
 
   get ready() { return this.options.relay.ready; }
+
+  waitUntilReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+    return this.options.relay.waitUntilReady ? this.options.relay.waitUntilReady(timeoutMs, signal) : Promise.resolve();
+  }
 
   add(agentId: string, connection: Connection, provider: ExternalProvider = 'feishu'): void {
     this.connections.set(connKey(provider, agentId), {

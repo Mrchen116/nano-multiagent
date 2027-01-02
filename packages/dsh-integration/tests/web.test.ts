@@ -203,3 +203,79 @@ it("keeps DuckDuckGo and Brave backend wire formats and propagates network failu
     vi.unstubAllGlobals();
   }
 });
+
+it("bypasses HTTP proxy for loopback, RFC1918, and Tailscale SEARXNG_URL hosts and includes host/route diagnostics on error", async () => {
+  const { vi } = await import("vitest");
+  const { isDirectPrivateHost, searchProviders } = await import("../lib/web.js");
+
+  expect(isDirectPrivateHost("localhost")).toBe(true);
+  expect(isDirectPrivateHost("127.0.0.1")).toBe(true);
+  expect(isDirectPrivateHost("[::1]")).toBe(true);
+  expect(isDirectPrivateHost("10.0.0.5")).toBe(true);
+  expect(isDirectPrivateHost("172.16.12.3")).toBe(true);
+  expect(isDirectPrivateHost("192.168.1.42")).toBe(true);
+  expect(isDirectPrivateHost("100.88.34.122")).toBe(true);
+  expect(isDirectPrivateHost("100.64.0.1")).toBe(true);
+  expect(isDirectPrivateHost("100.127.255.254")).toBe(true);
+  expect(isDirectPrivateHost("100.63.255.254")).toBe(false);
+  expect(isDirectPrivateHost("100.128.0.1")).toBe(false);
+  expect(isDirectPrivateHost("8.8.8.8")).toBe(false);
+  expect(isDirectPrivateHost("search.example.com")).toBe(false);
+
+  const server = createServer((req, res) => {
+    if (req.url?.includes("fail502")) {
+      res.statusCode = 502;
+      res.end("Bad Gateway");
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ results: [{ url: "https://example.com/ok", title: "Direct", content: "works", score: 1 }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const savedProxy = {
+    HTTP_PROXY: process.env.HTTP_PROXY,
+    http_proxy: process.env.http_proxy,
+    NO_PROXY: process.env.NO_PROXY,
+    no_proxy: process.env.no_proxy,
+    NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY,
+  };
+  try {
+    // Point proxy env to a closed port and intentionally omit target from NO_PROXY; SearXNG private host must still go direct.
+    process.env.HTTP_PROXY = "http://127.0.0.1:9";
+    process.env.http_proxy = "http://127.0.0.1:9";
+    process.env.NO_PROXY = "";
+    process.env.no_proxy = "";
+    delete process.env.NODE_USE_ENV_PROXY;
+
+    const providers = searchProviders({ SEARXNG_URL: `http://127.0.0.1:${port}` });
+    const searxng = providers.find((p) => p.id === "searxng")!;
+    const ok = await searxng.search({ query: "direct-check" });
+    expect(ok.sources[0]).toMatchObject({ url: "https://example.com/ok", title: "Direct" });
+
+    await expect(searxng.search({ query: "fail502" })).rejects.toThrow(
+      `Search backend returned HTTP 502 (host=127.0.0.1:${port}, route=direct)`,
+    );
+
+    // Also verify Tailscale 100.88.34.122 calls direct fetch rather than proxyFetch even with HTTP_PROXY configured.
+    const stubFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ results: [{ url: "https://example.com/ts", title: "Tailscale" }] }), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", stubFetch);
+    const tsProviders = searchProviders({ SEARXNG_URL: "http://100.88.34.122:8888" });
+    const tsResult = await tsProviders.find((p) => p.id === "searxng")!.search({ query: "ts-query" });
+    expect(tsResult.sources[0]).toMatchObject({ url: "https://example.com/ts", title: "Tailscale" });
+    expect(stubFetch).toHaveBeenCalledOnce();
+    expect(String(stubFetch.mock.calls[0]![0])).toContain("http://100.88.34.122:8888/search");
+  } finally {
+    vi.unstubAllGlobals();
+    for (const [k, v] of Object.entries(savedProxy)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

@@ -35,8 +35,22 @@ export async function reportUpdate(config: Pick<NodeConfigurationFile,"node" | "
     ...request.init, headers:{...request.init.headers,Authorization: `Bearer ${config.im_service.token}`},
     ...(config.im_service.lan_im_id ? {redirect:'error'} : {}), signal: AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]),
   });
-  if (!response.ok) throw new Error(`Update report rejected (${response.status})`);
-  return request.decode(await response.json());
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Update report rejected (${response.status})`);
+  }
+  const contentType = (response.headers.get('content-type') ?? '').trim().toLowerCase();
+  if (contentType && !contentType.includes('application/json') && !contentType.includes('+json')) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Update report returned non-JSON response (${response.status})`);
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error(`Update report returned invalid JSON (${response.status})`);
+  }
+  return request.decode(payload);
 }
 
 /** Own the local admission barrier; a detached worker exclusively owns the update journal. */

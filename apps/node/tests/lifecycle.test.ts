@@ -13,8 +13,11 @@ import {
   GATEWAY_CONFIG_MISMATCH_CODE,
   GATEWAY_CONFIG_MISMATCH_MESSAGE,
   GatewayConfigMismatchError,
+  applyGatewayEnvironment,
   inspectGatewayStateConflict,
+  isLocalOrPrivateHostname,
   manageGateway,
+  mergeNoProxyWithPrivateSearxng,
   processBirth,
 } from "../src/lifecycle.js";
 import type { NodeConfigurationFile } from "../src/configuration.js";
@@ -844,3 +847,59 @@ setInterval(() => {}, 1000);`,
     await rm(dir, { recursive: true, force: true });
   }
 }, 20000);
+
+it("preserves private and Tailscale SEARXNG_URL hostnames in NO_PROXY under Desktop-managed broker mode", () => {
+  expect(isLocalOrPrivateHostname("100.88.34.122")).toBe(true);
+  expect(isLocalOrPrivateHostname("192.168.1.50")).toBe(true);
+  expect(isLocalOrPrivateHostname("10.0.0.2")).toBe(true);
+  expect(isLocalOrPrivateHostname("172.20.1.5")).toBe(true);
+  expect(isLocalOrPrivateHostname("search.example.com")).toBe(false);
+  expect(mergeNoProxyWithPrivateSearxng("localhost,127.0.0.1,::1,[::1]", "http://127.0.0.1:8888")).toBe(
+    "localhost,127.0.0.1,::1,[::1]",
+  );
+  expect(mergeNoProxyWithPrivateSearxng("localhost,127.0.0.1,::1,[::1]", "https://search.example.com")).toBe(
+    "localhost,127.0.0.1,::1,[::1]",
+  );
+
+  const keys = [
+    "CREWDEN_DESKTOP_MANAGED",
+    "CREWDEN_DESKTOP_PROXY_BROKER_URL",
+    "NODE_USE_ENV_PROXY",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SEARXNG_URL",
+  ] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    process.env.CREWDEN_DESKTOP_MANAGED = "1";
+    process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL = "http://127.0.0.1:18080";
+    delete process.env.NO_PROXY;
+    delete process.env.no_proxy;
+    delete process.env.SEARXNG_URL;
+
+    applyGatewayEnvironment({
+      node: { node_id: "air", user_id: "owner", workspace_base: "/tmp" },
+      im_service: { url: "https://im.example.com", token: "tok" },
+      agents: [],
+      llm: { default_model: "", providers: [] },
+      gateway: {
+        environment: {
+          SEARXNG_URL: "http://100.88.34.122:8888",
+        },
+      },
+    });
+    expect(process.env.NO_PROXY).toBe("localhost,127.0.0.1,::1,[::1],100.88.34.122");
+    expect(process.env.no_proxy).toBe("localhost,127.0.0.1,::1,[::1],100.88.34.122");
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});

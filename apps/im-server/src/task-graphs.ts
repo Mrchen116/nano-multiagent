@@ -790,7 +790,7 @@ export class TaskGraphService {
       if (personal) this.readPersonal(actor,personal.ownerUserId,'get',{graph_id:args.graph_id,view:'all'},personal.sourceAllowed);
       else this.execute(actor,'get',{graph_id:args.graph_id,view:'all'});
       before=JSON.parse(this.row('SELECT document_json FROM task_graphs WHERE graph_id=?',args.graph_id)!.document_json);
-      if (before!.revision!==args.base_revision) throw new TaskGraphError('version_conflict','Read the current graph before adjusting this change',{current_revision:before!.revision});
+      if (before!.revision!==args.base_revision) throw new TaskGraphError('version_conflict',`Revision conflict (passed base_revision=${args.base_revision}, current_revision=${before!.revision}): read the current graph before adjusting this change`,{current_revision:before!.revision});
       next=applyOperations(before!,args.operations,actor.id,nowIso,text(args.change_note,'change_note',8000,true),identity).document;
     } else {
       const chat = text(args.conversation_id, 'conversation_id');
@@ -1078,7 +1078,7 @@ export class TaskGraphService {
       if (args.base_revision !== doc.revision)
         throw new TaskGraphError(
           "version_conflict",
-          "Read the current graph before adjusting this change",
+          `Revision conflict (passed base_revision=${args.base_revision}, current_revision=${doc.revision}): read the current graph before adjusting this change`,
           { current_revision: doc.revision },
         );
       if (action === "delete") {

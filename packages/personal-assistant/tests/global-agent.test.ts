@@ -973,3 +973,63 @@ it.each(['relay-first','sync-first'])('keeps only the minimal access-loss contro
     expect(inbox.prepareSystemContext('a','main')).toEqual([]);
   } finally {await product.stop();inbox.close();store.close();}
 });
+
+it('stops recoverPublications cleanly when relay disconnects and waits via waitUntilReady on send_message', async () => {
+  const { RelayDeliveryError } = await import('@nano/channels');
+  const { store, inbox, binding } = agentSessionStores();
+  inbox.preparePublication('main:p1', 'c', 'hello 1', 'a');
+  inbox.settlePublication('main:p1', 'unknown');
+  inbox.preparePublication('main:p2', 'c', 'hello 2', 'a');
+  inbox.settlePublication('main:p2', 'unknown');
+
+  let ready = true;
+  const statusCalls: string[] = [];
+  const errors: unknown[] = [];
+  const product = createGlobalAgent({
+    agents: [testAgent('global')],
+    store,
+    inbox,
+    runtime: { request: async () => ({ events: [], durable: true, status: 'idle' }) },
+    relay: {
+      get ready() { return ready; },
+      waitUntilReady: async () => { ready = true; },
+      request: async (type, payload) => {
+        if (type === 'agent.message.status') {
+          statusCalls.push(String(payload.operation_id));
+          ready = false;
+          throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+        }
+        if (type === 'agent.message') {
+          if (!ready) throw new RelayDeliveryError('Relay is not ready', 'not-sent');
+          return { type: 'ack', payload: { message_id: 'm-recovered', conversation_id: 'c' } };
+        }
+        return { type: `${type}.result`, payload: { ok: true, result: { target: 'c', type: 'direct', channel: 'web' } } };
+      },
+    },
+    onError: (err) => errors.push(err),
+  });
+  try {
+    await product.recoverForAgent('a');
+    expect(statusCalls).toEqual(['main:p1']);
+    expect(errors).toEqual([]);
+
+    // Now relay starts disconnected; send_message awaits waitUntilReady and delivers cleanly.
+    ready = false;
+    const sent = await product.call({
+      method: 'send_message',
+      args: { target: 'conversation:c', text: 'after brief reconnect' },
+      operationId: 'main:waited',
+      callId: 'waited',
+      sessionId: binding.sessionId,
+      rootSessionId: binding.sessionId,
+      agentId: 'a',
+      ownerId: 'owner',
+    });
+    expect(sent).toMatchObject({ status: 'sent', message_id: store.toolReferences.messageRef('a', 'm-recovered') });
+    expect(inbox.publication('main:waited')?.state).toBe('confirmed');
+  } finally {
+    await product.stop();
+    inbox.close();
+    store.close();
+  }
+});

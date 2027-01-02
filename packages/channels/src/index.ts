@@ -94,12 +94,59 @@ export class WebRelayConnection {
   private currentState: RelayState = 'stopped';
   private currentRegistration?: RegistrationAck;
   private registrationPayload: Record<string, unknown> = {};
+  private readonly readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void; cleanup: () => void }>();
   constructor(private readonly options: WebRelayOptions) {}
   get state(): RelayState { return this.currentState; }
   get ready(): boolean { return this.state === 'ready'; }
   get registration(): RegistrationAck | undefined { return this.currentRegistration; }
   /** Estimated local-minus-server wall clock skew in ms observed during the latest registration. */
   get clockSkewMs(): number { return this.observedClockSkewMs; }
+
+  /** Wait briefly for a transient reconnect (`connecting`/`registering`/`reconnecting`) to reach `ready`.
+   *
+   * Args:
+   *   timeoutMs: Maximum milliseconds to wait before failing with a deterministic `not-sent` error.
+   *   signal: Optional caller abort signal.
+   * Returns:
+   *   Resolves once the relay enters `ready`.
+   * Raises:
+   *   RelayDeliveryError: Rejected immediately on terminal states (`stopped`, `revoked`, `upgrade_required`),
+   *   caller abort, or timeout, always with `delivery='not-sent'`.
+   */
+  waitUntilReady(timeoutMs = 3_000, signal?: AbortSignal): Promise<void> {
+    if (this.ready) return Promise.resolve();
+    if (signal?.aborted) {
+      return Promise.reject(new RelayDeliveryError('Relay wait aborted before sending', 'not-sent'));
+    }
+    if (this.currentState !== 'connecting' && this.currentState !== 'registering' && this.currentState !== 'reconnecting') {
+      return Promise.reject(new RelayDeliveryError(`Relay is not ready for this business request (${this.currentState})`, 'not-sent'));
+    }
+    if (timeoutMs <= 0) {
+      return Promise.reject(new RelayDeliveryError('Relay is not ready for this business request', 'not-sent'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        this.readyWaiters.delete(waiter);
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new RelayDeliveryError('Relay wait aborted before sending', 'not-sent'));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new RelayDeliveryError('Relay is not ready for this business request', 'not-sent'));
+      }, timeoutMs);
+      const waiter = {
+        resolve: () => { cleanup(); resolve(); },
+        reject: (error: Error) => { cleanup(); reject(error); },
+        cleanup,
+      };
+      this.readyWaiters.add(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
 
   /** Connects and resolves after the first registration ACK. Repeated calls share startup. */
   start(): Promise<RegistrationAck> {
@@ -411,6 +458,12 @@ export class WebRelayConnection {
   }
   private setState(state: RelayState): void {
     this.currentState = state;
+    if (state === 'ready') {
+      for (const waiter of [...this.readyWaiters]) waiter.resolve();
+    } else if (state === 'stopped' || state === 'revoked' || state === 'upgrade_required') {
+      const error = new RelayDeliveryError(`Relay is not ready for this business request (${state})`, 'not-sent');
+      for (const waiter of [...this.readyWaiters]) waiter.reject(error);
+    }
     void Promise.resolve().then(() => this.options.onState?.(state)).catch(() => this.report(new Error('IM state callback failed')));
   }
   private report(error: Error): void {

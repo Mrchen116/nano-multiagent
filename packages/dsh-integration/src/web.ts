@@ -21,12 +21,44 @@ import {
   DEEPSEEK_WEB_API_BASE_URL,
   mapSearchResponse,
 } from "@deepseek-ai/dsh-web-deepseek-api";
-import { fetch as proxyFetch } from "undici";
+import { Agent, fetch as proxyFetch } from "undici";
 import type {} from "./model-policy.js";
 import { withStandaloneRetry } from "./standalone-model-retry.js";
 import { isOfficialDeepSeekEndpoint } from "./provider-profiles.js";
 
 const DEEPSEEK_SEARCH_ENDPOINT = `${DEEPSEEK_WEB_API_BASE_URL.replace(/\/+$/, "")}/search`;
+let directSearchAgent: Agent | undefined;
+function getDirectSearchAgent(): Agent {
+  return (directSearchAgent ??= new Agent());
+}
+
+/** Check whether a search host targets loopback, RFC1918 private LAN, or Tailscale CGNAT (`100.64.0.0/10`).
+ *
+ * Args:
+ *   hostname: Normalized hostname (or bracketed IPv6 literal) from `URL.hostname`.
+ * Returns:
+ *   True when requests to this host must connect directly without passing through an HTTP proxy.
+ */
+export function isDirectPrivateHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!normalized) return false;
+  if (normalized === "localhost" || normalized === "::1") return true;
+  if (normalized.startsWith("::ffff:")) return isDirectPrivateHost(normalized.slice("::ffff:".length));
+  if (normalized.includes(":")) {
+    return /^f[cd][0-9a-f]{2}:/.test(normalized) || /^fe[89ab][0-9a-f]:/.test(normalized);
+  }
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) return false;
+  const octets = normalized.split(".").map(Number);
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = octets as [number, number, number, number];
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
 
 export function isOfficialDeepSeekRoute(provider: string, profile: PiAiProviderProfile): boolean {
   const raw = profile.baseURL?.trim();
@@ -79,12 +111,34 @@ export function searchProviders(
     }
   };
 
-  const get = async (url: URL, signal?: AbortSignal, headers?: Record<string, string>) => {
-    const route = proxyRouteFor(url);
+  const get = async (
+    url: URL,
+    signal?: AbortSignal,
+    headers?: Record<string, string>,
+    requestOptions?: { bypassProxy?: boolean },
+  ) => {
+    const bypassProxy = requestOptions?.bypassProxy === true;
+    const route = bypassProxy ? { proxied: false as const } : proxyRouteFor(url);
+    const hasEnvProxy = Boolean(
+      process.env.NODE_USE_ENV_PROXY === "1" &&
+        (process.env.HTTP_PROXY ||
+          process.env.http_proxy ||
+          process.env.HTTPS_PROXY ||
+          process.env.https_proxy ||
+          process.env.ALL_PROXY ||
+          process.env.all_proxy),
+    );
     const response = route.proxied
       ? await proxyFetch(url, { signal, headers, dispatcher: route.dispatcher })
-      : await fetch(url, { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) });
-    if (!response.ok) throw new WebError("Search backend returned HTTP " + response.status, "WEB_SEARCH_HTTP_ERROR");
+      : bypassProxy && hasEnvProxy
+        ? await proxyFetch(url, { signal, headers, dispatcher: getDirectSearchAgent() })
+        : await fetch(url, { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) });
+    if (!response.ok) {
+      throw new WebError(
+        `Search backend returned HTTP ${response.status} (host=${url.host}, route=${route.proxied ? "proxied" : "direct"})`,
+        "WEB_SEARCH_HTTP_ERROR",
+      );
+    }
     return response;
   };
 
@@ -123,7 +177,7 @@ export function searchProviders(
           format: "json",
           pageno: "1",
         }).toString();
-        const data = (await (await get(url, signal)).json()) as {
+        const data = (await (await get(url, signal, undefined, { bypassProxy: isDirectPrivateHost(url.hostname) })).json()) as {
           results: {
             url: string;
             title?: string;

@@ -135,4 +135,51 @@ it('projects computer operations to Work without private input or result content
     expect(projected).toMatchObject({ name: 'computer_use', input: { surface: 'desktop', action: 'type' } });
     expect(JSON.stringify(projected)).not.toContain('PRIVATE_');
   }
+
+  const listCall = {
+    type: 'tool/call',
+    seq: 3,
+    time: 30,
+    data: {
+      name: 'computer_use',
+      callId: 'list-call',
+      arguments: JSON.stringify({ surface: 'desktop', action: 'list_windows', input: { app: 'PRIVATE_APP' } }),
+    },
+  };
+  const failedFromContent = {
+    type: 'tool/result',
+    seq: 4,
+    time: 45,
+    data: {
+      message: {
+        toolCallId: 'list-call',
+        isError: true,
+        content: [{ type: 'text', text: 'Accessibility permission is required to list windows\nsecond line' }],
+      },
+    },
+  };
+  const projectedFail = toolPresentation(failedFromContent, [listCall, failedFromContent]);
+  expect(projectedFail).toMatchObject({
+    name: 'computer_use',
+    status: 'failed',
+    input: { surface: 'desktop', action: 'list_windows' },
+    output: 'desktop list_windows (failed: Accessibility permission is required to list windows)',
+    duration_ms: 15,
+  });
+  expect(JSON.stringify(projectedFail)).not.toContain('PRIVATE_APP');
+
+  const deniedResult = {
+    type: 'tool/result',
+    seq: 5,
+    time: 50,
+    data: {
+      error: { name: 'NanoApprovalDenied', message: 'Owner denied foreground takeover' },
+      message: { toolCallId: 'list-call', isError: true, content: [] },
+    },
+  };
+  expect(toolPresentation(deniedResult, [listCall, deniedResult])).toMatchObject({
+    status: 'failed',
+    reason: 'denied',
+    output: 'desktop list_windows (failed: Owner denied foreground takeover)',
+  });
 });

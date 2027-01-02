@@ -23,7 +23,11 @@ import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & {
+    readonly ready?: boolean;
+    waitUntilReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+    request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>;
+  };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -152,7 +156,11 @@ export class GlobalAgent {
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
     const relay=options.relay,runtime=options.runtime;
-    options={...options,relay:{get ready(){return 'ready' in relay ? relay.ready as boolean : true;},request:(type,payload,reqOptions)=>reqOptions?relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload),reqOptions):relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload))},
+    options={...options,relay:{
+      get ready(){return 'ready' in relay ? relay.ready as boolean : true;},
+      ...(relay.waitUntilReady ? { waitUntilReady: (timeoutMs?: number, signal?: AbortSignal) => relay.waitUntilReady!(timeoutMs, signal) } : {}),
+      request:(type,payload,reqOptions)=>reqOptions?relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload),reqOptions):relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload)),
+    },
       runtime:{onNotification:runtime.onNotification.bind(runtime),request:(method,params)=>runtime.request(method,options.store.executionPayload(params))}};
     this.options=options;
     options.inbox.attachToolReferences(options.store.toolReferences);
@@ -1238,7 +1246,12 @@ export class GlobalAgent {
       const failure=results.find(result=>result.status==='rejected');
       if(failure)throw failure.reason;
       clearTimeout(this.agentRetry.get(agentId));this.agentRetry.delete(agentId);this.agentBackoff.delete(agentId);
-    }).catch(error=>{this.scheduleAgentRecovery(agentId);this.options.onError(error);})
+    }).catch(error=>{
+      this.scheduleAgentRecovery(agentId);
+      if (!(error instanceof RelayDeliveryError && error.delivery === 'not-sent' && !this.options.relay.ready)) {
+        this.options.onError(error);
+      }
+    })
       .finally(()=>this.agentRecoveries.delete(agentId));
     this.agentRecoveries.set(agentId,task);return task;
   }
@@ -2232,6 +2245,8 @@ export class GlobalAgent {
 
     inbox.settlePublication(call.operationId, 'sending');
     try {
+      await this.options.relay.waitUntilReady?.(3_000, signal);
+      signal.throwIfAborted();
       const response = await this.publishMessage({ node_id: this.options.nodeId, text: outboundText, ...(attachments ? {attachments} : {}),
         ...(replyTo?{reply_to_message_id:replyTo}:{}),
         ...(inThread?{in_thread_of:inThread}:{}),
@@ -2241,7 +2256,7 @@ export class GlobalAgent {
         to: conversation ? `conversation:${conversation}` : targetBase, from_session_id: `${binding.agentId}|tool_call:${call.operationId}` });
       return finalizeSendResult(confirm(response.payload,source));
     } catch (error) {
-      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+      if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(call.operationId, 'rejected', result);
         return result;
@@ -2349,7 +2364,14 @@ export class GlobalAgent {
   }
   private async recoverPublications(binding: SessionBinding): Promise<void> {
     for(const publication of this.options.inbox.pendingPublications(binding.sessionId)) {
-      const status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:publication.id});
+      if (!this.options.relay.ready) break;
+      let status: ProtocolFrame;
+      try {
+        status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:publication.id});
+      } catch (error) {
+        if (error instanceof RelayDeliveryError && error.delivery === 'not-sent' && !this.options.relay.ready) break;
+        throw error;
+      }
       if(status.payload.found!==true)continue;
       const callId = publication.id.slice(binding.sessionId.length + 1);
       if (publication.source) {

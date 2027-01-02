@@ -13,6 +13,7 @@ import { TaskExecution } from './task-execution.js';
 
 export interface PersonalAssistantRelayPort {
   readonly ready?: boolean;
+  waitUntilReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
   request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame>;
 }
 

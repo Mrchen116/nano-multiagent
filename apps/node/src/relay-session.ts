@@ -140,15 +140,14 @@ export function createRelaySession(options: SessionOptions) {
       registrationRetry?.cancel();
       health.connecting(state);
       if (state !== 'ready') {
+        workAvailable = false;
         if (lan && state !== 'connecting' && state !== 'registering') {
           lan.disconnect();
-          workAvailable = false;
         }
         options.cancelInspections();
         await lifecycle.connected(false);
         trajectory?.closeAll();
         if (state === 'revoked') {
-          workAvailable = false;
           await options.managed.revoke();
           await options.managedEventSources.revoke();
         }

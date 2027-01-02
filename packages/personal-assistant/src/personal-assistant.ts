@@ -27,7 +27,10 @@ type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.r
 interface Options {
   deliveryHost?:Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>>;
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
-  relay: {request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>}; onError(error: unknown): void;
+  relay: {
+    waitUntilReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
+    request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>;
+  }; onError(error: unknown): void;
   queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -950,6 +953,8 @@ export class PersonalAssistant {
       // Private owner replies use the ordinary publication path, including IntelligentUI.
       inbox.settlePublication(operationId,'sending');
       try {
+        await this.options.relay.waitUntilReady?.(3_000, signal);
+        signal.throwIfAborted();
         const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${conversation}`,text,
           attachments,...(interactive ? {interactive} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}),
           ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
@@ -970,7 +975,7 @@ export class PersonalAssistant {
         if(incident)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:response.payload.message_id});
         return result;
       } catch(error) {
-        if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
           const result = {status:'not_sent',target,reason:error.message};
           inbox.settlePublication(operationId,'rejected',result);
           return result;
@@ -986,6 +991,8 @@ export class PersonalAssistant {
     }
     let proposal: Data;
     try {
+      await this.options.relay.waitUntilReady?.(3_000, signal);
+      signal.throwIfAborted();
       proposal = await this.request(config,'pa.action.prepare',{request_key:operationId,representation,conversation_id:conversation,
         ...(incident?{incident_ref:incident}:{}),content:text,attachments,...(interactive ? {interactive} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {})});
     } catch (error) {
@@ -993,6 +1000,11 @@ export class PersonalAssistant {
         const restricted = this.scopeRestrictedResult(target);
         inbox.settlePublication(operationId, 'rejected', restricted);
         return restricted;
+      }
+      if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        const result = {status:'not_sent',target,reason:error.message};
+        inbox.settlePublication(operationId,'rejected',result);
+        return result;
       }
       throw error;
     }
@@ -1023,6 +1035,8 @@ export class PersonalAssistant {
     }
     inbox.settlePublication(operationId,'sending');
     try {
+      await this.options.relay.waitUntilReady?.(3_000, signal);
+      signal.throwIfAborted();
       const committed = await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref});
       if(committed.state==='not_sent') {inbox.settlePublication(operationId,'held',committed);return {status:'not_sent',target,...committed};}
       if (committed.state !== 'confirmed' || typeof committed.message_id !== 'string') throw new Error('Missing actual delivery receipt');
@@ -1039,6 +1053,11 @@ export class PersonalAssistant {
         const restricted = this.scopeRestrictedResult(target);
         inbox.settlePublication(operationId, 'rejected', restricted);
         return restricted;
+      }
+      if (!signal.aborted && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        const result = {status:'not_sent',target,reason:error.message};
+        inbox.settlePublication(operationId,'rejected',result);
+        return result;
       }
       const rejected=interactive && (error as {detail?:{code?:string}}).detail?.code==='invalid_interactive_source';
       if (hasLocalMedia && !rejected && error instanceof Error

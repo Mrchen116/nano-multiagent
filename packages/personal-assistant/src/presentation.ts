@@ -56,14 +56,47 @@ function screenshotProcess(call: RuntimeEvent, state: 'running' | 'completed' | 
     ...(result ? {duration_ms:result.time-call.time} : {})};
 }
 
+function computerFailureSummary(result?: RuntimeEvent): string | undefined {
+  if (!result) return undefined;
+  const error = result.data.error as { name?: string; code?: string; message?: string } | undefined;
+  const message = result.data.message as { content?: { type: string; text?: string }[] } | undefined;
+  const rawFromError = typeof error?.message === 'string' && error.message.trim() ? error.message.trim() : undefined;
+  const rawFromContent = !rawFromError && Array.isArray(message?.content)
+    ? message.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n').trim()
+    : undefined;
+  let candidate = rawFromError ?? rawFromContent;
+  if (!candidate && typeof error?.code === 'string' && error.code.trim()) candidate = error.code.trim();
+  if (!candidate) return undefined;
+  try {
+    const parsed = JSON.parse(candidate) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const extracted = typeof parsed.message === 'string' ? parsed.message
+        : typeof parsed.error === 'string' ? parsed.error
+          : typeof parsed.detail === 'string' ? parsed.detail : undefined;
+      if (extracted?.trim()) candidate = extracted.trim();
+    }
+  } catch { /* Plain text error summary. */ }
+  const firstLine = candidate.split(/\r?\n/, 1)[0]!.replace(/\s+/g, ' ').trim();
+  if (!firstLine) return undefined;
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine;
+}
+
 // Computer output can contain clipboard text, form values and account screenshots.
 function computerProcess(call:RuntimeEvent, state:'running'|'failed'|'completed', result?:RuntimeEvent) {
   if (call.data.name !== 'computer_use') return;
   const args=argumentsObject(call.data.arguments) ?? {};
   const surface=args.surface==='browser'?'browser':'desktop';
   const action=typeof args.action === 'string' && /^[a-z_]{1,32}$/.test(args.action) ? args.action : 'operation';
+  const error = state === 'failed' ? result?.data.error as { name?: string; code?: string } | undefined : undefined;
+  const reason = error?.name === 'NanoApprovalDenied'
+    ? 'denied'
+    : ['ABORTED', 'ABORTED_BEFORE_DISPATCH'].includes(error?.code ?? '')
+      ? 'interrupted'
+      : undefined;
+  const failureSummary = state === 'failed' ? computerFailureSummary(result) : undefined;
+  const output = failureSummary ? `${surface} ${action} (failed: ${failureSummary})` : `${surface} ${action} (${state})`;
   return {id:typeof call.data.callId==='string'?call.data.callId:undefined, name:'computer_use',
-    input:{surface,action}, status:state,output:surface+' '+action+' ('+state+')',detail:undefined,
+    input:{surface,action}, ...(reason ? {reason} : {}), status:state, output, detail:undefined,
     ...(result?{duration_ms:result.time-call.time}:{})};
 }
 

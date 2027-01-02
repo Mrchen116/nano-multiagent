@@ -59,7 +59,13 @@ it('absorbs only matching delayed configuration results on the registered connec
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await pending).toMatchObject({ statusCode: 504 });
     await expect(gateway.handle({ ...connection }, 'agent.config', payload)).rejects.toThrow('node_not_registered');
-    await expect(gateway.handle(connection, 'node.agent.role', payload)).rejects.toThrow('unsupported_message_type');
+    await expect(gateway.handle(connection, 'node.agent.role', payload)).rejects.toThrow('uncorrelated_rpc_reply');
+    await expect(
+      gateway.handle(connection, 'agent.config', { node_id: 'n', request_id: 'post-restart-uncorrelated' }),
+    ).rejects.toMatchObject({ statusCode: 400, detail: 'uncorrelated_rpc_reply' });
+    await expect(
+      gateway.handle(connection, 'agent.config.apply.result', { node_id: 'n', request_id: 'stale-apply-id' }),
+    ).rejects.toMatchObject({ statusCode: 400, detail: 'uncorrelated_rpc_reply' });
     await expect(gateway.handle(connection, 'unknown.frame', payload)).rejects.toThrow('unsupported_message_type');
     for (let i = 0; i < 2; ++i) {
       expect(await gateway.handle(connection, 'agent.config', payload)).toMatchObject({

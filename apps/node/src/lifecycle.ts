@@ -642,6 +642,61 @@ export function shouldKeepGatewayReadyOnOrdinaryUnavailable(input: {
 const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
 const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
 
+/** Check whether a hostname targets loopback, RFC1918 private LAN, or Tailscale CGNAT (`100.64.0.0/10`).
+ *
+ * Args:
+ *   hostname: URL hostname (with or without IPv6 brackets).
+ * Returns:
+ *   True when the host should bypass HTTP proxies.
+ */
+export function isLocalOrPrivateHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!normalized) return false;
+  if (normalized === "localhost" || normalized === "::1") return true;
+  if (normalized.startsWith("::ffff:")) return isLocalOrPrivateHostname(normalized.slice("::ffff:".length));
+  if (normalized.includes(":")) {
+    return /^f[cd][0-9a-f]{2}:/.test(normalized) || /^fe[89ab][0-9a-f]:/.test(normalized);
+  }
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) return false;
+  const octets = normalized.split(".").map(Number);
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = octets as [number, number, number, number];
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+/** Append a private/loopback/Tailscale `SEARXNG_URL` hostname to a `NO_PROXY` list without duplicates.
+ *
+ * Args:
+ *   baseNoProxy: Existing comma-separated `NO_PROXY` value.
+ *   searxngUrl: Configured `SEARXNG_URL` environment variable value.
+ * Returns:
+ *   Updated `NO_PROXY` value including the private `SEARXNG_URL` hostname when applicable.
+ */
+export function mergeNoProxyWithPrivateSearxng(baseNoProxy: string | undefined, searxngUrl: string | undefined): string | undefined {
+  const rawUrl = searxngUrl?.trim();
+  if (!rawUrl) return baseNoProxy;
+  let host: string;
+  try {
+    host = new URL(rawUrl).hostname;
+  } catch {
+    return baseNoProxy;
+  }
+  if (!isLocalOrPrivateHostname(host)) return baseNoProxy;
+  const entries = (baseNoProxy ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const normalizedHost = host.toLowerCase();
+  if (entries.some((item) => item.toLowerCase() === normalizedHost)) return entries.join(",");
+  return [...entries, host].join(",");
+}
+
 /** Apply configured environment and refresh clients created before config loading.
  *
  * Args:
@@ -678,8 +733,15 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
     process.env.https_proxy = desktopBrokerUrl;
     process.env.ALL_PROXY = desktopBrokerUrl;
     process.env.all_proxy = desktopBrokerUrl;
-    process.env.NO_PROXY = MINIMAL_LOOPBACK_NO_PROXY;
-    process.env.no_proxy = MINIMAL_LOOPBACK_NO_PROXY;
+    const noProxy = mergeNoProxyWithPrivateSearxng(MINIMAL_LOOPBACK_NO_PROXY, process.env.SEARXNG_URL) ?? MINIMAL_LOOPBACK_NO_PROXY;
+    process.env.NO_PROXY = noProxy;
+    process.env.no_proxy = noProxy;
+  } else {
+    const merged = mergeNoProxyWithPrivateSearxng(process.env.NO_PROXY ?? process.env.no_proxy, process.env.SEARXNG_URL);
+    if (merged !== undefined && merged !== (process.env.NO_PROXY ?? process.env.no_proxy)) {
+      process.env.NO_PROXY = merged;
+      process.env.no_proxy = merged;
+    }
   }
   // Keep configured PATH highest priority while ensuring launchd/systemd/Task Scheduler Gateways see standard & user CLI dirs.
   const pathKey = cliEnvironmentKey(process.env, "PATH");

@@ -513,3 +513,67 @@ it('retains the accepted operation reference when a decision poll loses its repl
    expect(requests[1]).toMatchObject({operation_ref:'accepted-operation'});
  } finally { f.store.close(); f.inbox.close(); }
 });
+
+it('settles plain-text owner and guardrailed not-sent failures as rejected instead of unknown and waits for transient relay readiness', async () => {
+  const f = fixture('allow');
+  try {
+    // 1. Plain-text owner reply hitting deterministic not-sent (e.g. Relay is not ready) is NOT marked unknown.
+    const original = f.relay.request;
+    f.relay.request = async (type, payload) => {
+      if (type === 'agent.message') throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+      return original(type, payload);
+    };
+    const ownerRes = await f.pa.send(f.config, f.binding, {
+      ...f.call,
+      operationId: 'op_owner_not_sent',
+      args: { target: 'c_owner', text: 'Plain text owner reply' },
+    });
+    expect(ownerRes).toMatchObject({ status: 'not_sent', target: 'c_owner' });
+    expect(f.inbox.publication('op_owner_not_sent')?.state).toBe('rejected');
+
+    // 2. Plain-text guardrailed pa.action.commit hitting deterministic not-sent is NOT marked unknown, while unknown stays unknown.
+    f.relay.request = async (type, payload) => {
+      if (type === 'pa.action.commit') throw new RelayDeliveryError('Relay is not ready for this business request', 'not-sent');
+      return original(type, payload);
+    };
+    const commitNotSent = await f.pa.send(f.config, f.binding, {
+      ...f.call,
+      operationId: 'op_commit_not_sent',
+      args: { target: 'conversation:c_peer', text: 'Plain text peer reply' },
+    });
+    expect(commitNotSent).toMatchObject({ status: 'not_sent' });
+    expect(f.inbox.publication('op_commit_not_sent')?.state).toBe('rejected');
+
+    f.relay.request = async (type, payload) => {
+      if (type === 'pa.action.commit') throw new RelayDeliveryError('IM response deadline exceeded', 'unknown');
+      return original(type, payload);
+    };
+    await expect(
+      f.pa.send(f.config, f.binding, {
+        ...f.call,
+        operationId: 'op_commit_unknown',
+        args: { target: 'conversation:c_peer', text: 'Uncertain commit reply' },
+      }),
+    ).rejects.toMatchObject({ delivery: 'unknown' });
+    expect(f.inbox.publication('op_commit_unknown')?.state).toBe('unknown');
+
+    // 3. Transient waitUntilReady lets send succeed after brief reconnect blip.
+    let ready = false;
+    (f.relay as { waitUntilReady?: () => Promise<void> }).waitUntilReady = async () => {
+      ready = true;
+    };
+    f.relay.request = async (type, payload) => {
+      if (type === 'agent.message' && !ready) throw new RelayDeliveryError('Relay is not ready', 'not-sent');
+      return original(type, payload);
+    };
+    const recovered = await f.pa.send(f.config, f.binding, {
+      ...f.call,
+      operationId: 'op_owner_waited',
+      args: { target: 'c_owner', text: 'Delivered after grace wait' },
+    });
+    expect(recovered).toMatchObject({ status: 'sent', message_id: 'owner-delivery' });
+  } finally {
+    f.store.close();
+    f.inbox.close();
+  }
+});
