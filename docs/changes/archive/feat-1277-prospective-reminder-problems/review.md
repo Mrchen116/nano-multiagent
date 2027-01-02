@@ -2,10 +2,10 @@
 
 ## 范围与版本
 
-- 变更单元：`feat-1018-prospective-reminder-problems`（由 PR #771 原 `feat-986-prospective-reminder-problems` 改号以避免与上游已归档 `feat-986-task-notices-inbox` 冲突，保留全部原作者提交与历史）。
+- 变更单元：`feat-1277-prospective-reminder-problems`（由 PR #805 `feat-1018` / PR #771 `feat-986` 接续并在最新 `origin/develop` 上重集成，保留全部原作者提交与历史）。
 - 需求见 [spec.md](spec.md)，设计与边界见 [design.md](design.md)。
-- `effective_base`：`27b707d9b6a3700c55cadfc68023d9535db96550`（`origin/develop`）
-- `validated_at` / `effective_through`：`89da899b2259f0a7a17774dd79536856d77917fe`
+- `effective_base`：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee`（`origin/develop`）
+- `validated_at` / `effective_through`：`55b4ce1fa8cc092996d2161bb3b759b9cc55869f`
 - 整体结论：Approved
 
 ## 审查结果
@@ -27,7 +27,7 @@
 | 编号 | 触发条件与影响 | 关闭证据 |
 | --- | --- | --- |
 | F1 | 丢回执后换会话/换引擎且原会话无法证实时，周期安排后续周期永久卡死；且 CLI 冷重启后 `session.lookup` 仅查内存未查磁盘 `cli-ledger.sqlite3` | `packages/cli-runtime/src/runtime/cli-main-runtime.ts`、`packages/cli-runtime/src/scheduler/host-scheduler.ts`、`apps/node/src/schedule-delivery.ts`；红转绿回归 `cli-main-contracts.test.ts` 与 `schedule-delivery.test.ts` 通过 |
-| F2 | SingleThread 先执行 `/new` 再切换主引擎时，`rotateAgentSessions` 漏掉 `/new` 保留会话，导致旧日程未重绑至新引擎会话 | `packages/personal-assistant/src/store.ts`、`apps/node/src/main.ts`；红转绿回归 `packages/personal-assistant/tests/task-execution.test.ts` 通过 |
+| F2 | SingleThread 先执行 `/new` 再切换主引擎时，`rotateAgentSessions` 漏掉 `/new` 保留会话，导致旧日程未重绑至新引擎会话 | `packages/personal-assistant/src/store.ts`、`apps/node/src/agent-configuration-service.ts`；红转绿回归 `packages/personal-assistant/tests/task-execution.test.ts` 通过 |
 | F3 | 一次性兜底提醒已出队并正在执行轮次期间（未到 `turn/end`），DSH 与 CLI 的 `schedule.wait.inspect` 未报告在途凭据，存在早关窗口 | `packages/dsh-integration/src/index.ts`、`packages/cli-runtime/src/runtime/cli-main-runtime.ts`；红转绿回归 `schedule-delivery-native.test.ts` 与 `cli-main-contracts.test.ts` 通过，并在真实隔离栈 Turn 7 中段实测确认 `wait_health.state = valid` |
 | F4 | 同一任务图含两个到期复合 `event_cue` 时，前项延期缓存因后项关闭升版本而失配退回 60s 重扫 | `apps/im-server/src/task-graphs.ts`；红转绿回归 `apps/im-server/tests/prospective-waiting.test.ts` 通过 |
 
