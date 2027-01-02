@@ -27,6 +27,8 @@ struct TaskEditorView: View {
     @State private var showingComparison = false
     @State private var showingStatus = false
     @State private var showingAssignee = false
+    @State private var newChat = false
+    @State private var chatError: String?
     @State private var showingConversation = false
     @State private var showingNote = false
     @State private var addingResult = false
@@ -217,7 +219,7 @@ struct TaskEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { focusedField = nil; Task { await save() } } label: {
                         if busy { ProgressView() } else { Text(L("保存", "Save")).fontWeight(.semibold) }
-                    }.disabled(busy || needsRefresh || cannotSave || comparison != nil || proposalIncomplete || draft.needsWaitReason(after: baseline) || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversationID.isEmpty)
+                    }.disabled(busy || needsRefresh || cannotSave || comparison != nil || proposalIncomplete || draft.needsWaitReason(after: baseline) || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversationID.isEmpty || (graph == nil && !conversations.contains { $0.id == conversationID }))
                 }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button(L("收起键盘", "Hide keyboard")) { focusedField = nil } }
             }
@@ -238,19 +240,7 @@ struct TaskEditorView: View {
                 }
             }
             .task {
-                if graph == nil {
-                    do {
-                        let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations")
-                        let writable = page.items.filter { $0.can_write == true && $0.dissolved_at == nil }
-                        conversations = writable
-                        conversationsLoaded = true
-                        if conversationID.isEmpty {
-                            let defaultID = writable.first(where: { $0.category == "agent" })?.id ?? writable.first?.id ?? ""
-                            conversationID = defaultID
-                            baselineConversationID = defaultID
-                        }
-                    } catch { conversationsLoaded = true; self.error = error.localizedDescription }
-                }
+                if graph == nil { await loadChats() }
                 await loadMembers()
             }
             .onChange(of: conversationID) { old, next in
@@ -267,18 +257,60 @@ struct TaskEditorView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+    private func loadChats(selecting id: String? = nil) async {
+        do {
+            let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations")
+            guard !Task.isCancelled else { return }
+            let writable = page.items.filter(\.isTaskWritable)
+            conversations = writable
+            chatError = nil
+            if let id {
+                guard writable.contains(where: { $0.id == id }) else {
+                    chatError = L("无法写入此聊天，请重新选择。", "This conversation is not writable. Choose another.")
+                    return
+                }
+                conversationID = id
+                showingConversation = false
+            } else if conversationID.isEmpty && !conversationsLoaded {
+                let defaultID = writable.first(where: { $0.category == "agent" })?.id ?? writable.first?.id ?? ""
+                conversationID = defaultID
+                baselineConversationID = defaultID
+            } else if !writable.contains(where: { $0.id == conversationID }) {
+                conversationID = ""
+            }
+            conversationsLoaded = true
+        } catch {
+            conversationsLoaded = true
+            chatError = error.localizedDescription
+        }
+    }
+
     private var conversationPicker: some View {
         NavigationStack {
-            List(conversations) { chat in
-                Button { conversationID = chat.id; showingConversation = false } label: {
-                    HStack {
-                        AvatarView(id: .conversation(chat, selfID: avatarDirectory.userID), size: 36)
-                        Text(chat.title).foregroundStyle(NanoTheme.ink)
-                        Spacer()
-                        if conversationID == chat.id { Image(systemName: "checkmark") }
-                    }.padding(.vertical, 6)
+            List {
+                if let chatError {
+                    ErrorNotice(message: chatError)
+                    Button(L("重试", "Retry")) { Task { await loadChats() } }
                 }
-            }.nanoList().overlay { if conversations.isEmpty { ContentUnavailableView(L("暂无可写入的会话", "No writable conversations"), systemImage: "bubble.left.and.bubble.right") } }
+                Button(L("新建聊天", "New conversation"), systemImage: "square.and.pencil") { newChat = true }
+                    .disabled(!conversationsLoaded)
+                ForEach(conversations) { chat in
+                    Button { conversationID = chat.id; showingConversation = false } label: {
+                        HStack {
+                            AvatarView(id: .conversation(chat, selfID: avatarDirectory.userID), size: 36)
+                            Text(chat.title).foregroundStyle(NanoTheme.ink)
+                            Spacer()
+                            if conversationID == chat.id { Image(systemName: "checkmark") }
+                        }.padding(.vertical, 6)
+                    }
+                }
+            }.nanoList()
+                .sheet(isPresented: $newChat) {
+                    TaskChatCreation(client: client) { chat in
+                        newChat = false
+                        Task { await loadChats(selecting: chat.id) }
+                    }
+                }
                 .navigationTitle(L("所属会话", "Conversation")).navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("关闭", "Close"), systemImage: "xmark") { showingConversation = false }.labelStyle(.iconOnly) } }
         }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
@@ -361,6 +393,7 @@ struct TaskEditorView: View {
             busy = false; completed()
         } catch {
             self.error = error.localizedDescription
+            if graph == nil, [403, 404].contains((error as? APIError)?.status ?? 0) { await loadChats() }
             needsRefresh = (error as? APIError)?.code == "version_conflict" || (error as? APIError)?.status == 409
             busy = false
             if needsRefresh { await reload() }

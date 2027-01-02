@@ -1,3 +1,4 @@
+import { SetupSheet, type SetupPurpose } from "./setup-sheet";
 import { ExecutionModeField } from "./execution-mode-field";
 import { MessageCircle } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -1428,6 +1429,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     personal,
     activeSection,
     activeSection === "abilities" || activeSection === "automation" ? commitCapabilityChange : undefined,
+    setActiveSection,
   );
 
   useEffect(() => {
@@ -1596,6 +1598,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
     [draft?.execution_mode, draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
+  const [repair, setRepair] = useState<SetupPurpose>();
   const [testingModel, setTestingModel] = useState(false);
   const modelTest = useRuntimeVerification(activeNodeIdForRefresh, JSON.stringify([agentId, activeSection, detailQuery.data?.config.profile_version, deleting, closed]));
   const [switched, setSwitched] = useState<string | null>(null);
@@ -1951,6 +1954,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
 
   const displayedNodeName =
     draft.node_name ?? capabilities.node_name ?? owningNode?.node_name ?? draft.node_id ?? capabilities.node_id ?? "—";
+  const setupComputer = activeNodeIdForRefresh && !settings.connectionReadOnly ? { nodeId:activeNodeIdForRefresh, name:displayedNodeName, refresh:settings.refreshCapabilitiesNow } : undefined;
   const displayedNodeId = draft.node_id ?? capabilities.node_id ?? "—";
   const displayedNodeStatusRaw = settings.nodeState;
   const displayedNodeStatus = displayedNodeStatusRaw.toLowerCase();
@@ -2345,7 +2349,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
               zh={zh}
             />
             {testingModel && !closed && !deleting && <div className="space-y-2">
-              <RuntimeFeedback check={modelTest} intent="test" target={current}/>
+              <RuntimeFeedback check={modelTest} onRepair={setupComputer ? () => setRepair((savedConfig.main_runtime ?? "dsh") === "dsh" ? "models" : "engines") : undefined} intent="test" target={current}/>
               {!modelTest.busy && <div className="flex items-center gap-3">
                 <button type="button" disabled={testDisabled || mutation.isPending || check.busy} className="im-btn im-btn-muted" onClick={() => void modelTest.start(savedConfig)}>
                   {zh ? "开始测试" : "Start test"}
@@ -2356,7 +2360,9 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
               </div>}
             </div>}
           </>}
+          {repair && setupComputer && <SetupSheet key={setupComputer.nodeId} computer={setupComputer} purpose={repair} onClose={() => setRepair(undefined)}/>}
           <AgentModelField
+            setupNode={setupComputer}
             draft={draft}
             models={availableModels}
             platformDefaultModel={platformDefaultModel}
@@ -2381,7 +2387,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
               saved={savedConfig.execution_mode ?? "super"} disabled={capabilitiesReadOnly}
               onChange={execution_mode => editDraft({execution_mode})}
             />}
-            {globalEngine && draft.execution_mode !== "native" && <WorkerPolicyField compact
+            {globalEngine && draft.execution_mode !== "native" && <WorkerPolicyField setupNode={setupComputer} compact
               workMode={draft.work_mode ?? "global"}
               mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
@@ -2434,6 +2440,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
             guardrail={detailQuery.data?.capabilities?.guardrail ?? detailQuery.data?.display.data?.guardrail ?? null}
             nodeId={displayedNodeId}
             offline={settings.nodeState === "offline"}
+            onConfigureGuardrailApi={setupComputer && !readOnly ? () => setRepair("review") : undefined}
             returnTo={`/settings/agents/${encodeURIComponent(agentId)}`}
             readOnly={readOnly}
             onChange={collaboration_scope => editDraft({ collaboration_scope })}
@@ -2676,7 +2683,7 @@ function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}:
         >
           {switchEngine && !errorMessage && !confirmationPending && !versionConflict && !hasValidationErrors
             ? <div className="min-w-0">
-                <RuntimeFeedback check={check} intent="switch" target={target} current={current}/>
+                <RuntimeFeedback check={check} onRepair={setupComputer ? () => setRepair(isExternalCli ? "engines" : "models") : undefined} intent="switch" target={target} current={current}/>
                 {switchingMainRuntime && !check.status && <p className="text-xs text-slate-600">
                   {zh ? "新引擎将从近期对话摘要开始，保留历史记录。" : "The new engine starts from a recent summary. Your history is preserved."}
                 </p>}

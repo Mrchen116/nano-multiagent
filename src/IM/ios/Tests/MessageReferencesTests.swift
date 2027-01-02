@@ -99,6 +99,11 @@ final class MessageReferencesTests: XCTestCase {
             can_write: true
         )
         XCTAssertTrue(writableGroup.isForwardWritable)
+        XCTAssertTrue(writableGroup.isTaskWritable)
+        var observer = writableGroup
+        observer.is_observer = true
+        XCTAssertFalse(observer.isTaskWritable)
+        XCTAssertFalse(observer.isForwardWritable)
         XCTAssertFalse(writableGroup.isNonPublicSource)
 
         var privateDM = writableGroup

@@ -10,6 +10,8 @@ import { setLanguage } from "../../i18n";
 import { TEST_ACCESS_TOKEN, TEST_AUTH_USER } from "../../test/render-router";
 import { useAuthStore } from "../auth/auth-store";
 import type { TaskFocusResponse, TaskGraph, TaskGraphSummary, TaskNode } from "./task-graphs-api";
+import * as chatApi from "../chat/chat-api";
+import * as contactsApi from "../chat/contacts-api";
 import { TaskGraphsPage } from "./task-graphs-page";
 import { TaskStatusBadge } from "./task-status-badge";
 
@@ -239,7 +241,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("progressive focus desk and mobile stage spine", () => {
   it.each([
@@ -287,6 +289,26 @@ describe("progressive focus desk and mobile stage spine", () => {
     expect(screen.getByText(/十二月底前顺利入住新居并办妥宽带过户/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /季度搬家计划/ }));
     expect(router.state.location.pathname).toBe("/tasks/tg-goal-1");
+  });
+
+  it("keeps the quick title, picks the created chat and never substitutes a different chat after revocation", async () => {
+    const direct = conversationFixture("new-dm", "Eve", {type:"direct", can_write:true});
+    const list = vi.spyOn(chatApi, "listConversations").mockResolvedValue([]);
+    vi.spyOn(chatApi, "createConversation").mockResolvedValue(direct);
+    vi.spyOn(contactsApi, "listContacts").mockResolvedValue([{kind:"human",user_id:"eve",display_name:"Eve",username:"eve"}]);
+    const {client} = renderFocus();
+    const input = screen.getByLabelText("快速新建单卡事项");
+    await userEvent.type(input,"Pick up keys");
+    await userEvent.click(await screen.findByRole("button",{name:"发起聊天"}));
+    list.mockResolvedValue([conversationFixture("other","Other",{can_write:true}),direct]);
+    await userEvent.click(await screen.findByRole("button",{name:/Eve/}));
+    expect(await screen.findByRole("button",{name:"Eve"})).toBeVisible();
+    expect(input).toHaveValue("Pick up keys");
+    expect(writes).toHaveLength(0);
+    client.setQueryData(["task-write-conversations"],[conversationFixture("other","Other",{can_write:true})]);
+    await waitFor(() => expect(screen.getByRole("button",{name:/记下来/})).toBeDisabled());
+    await userEvent.type(input,"{Enter}");
+    expect(writes).toHaveLength(0);
   });
 
   it("captures a lightweight single-card task on Enter with mode 'none' and status 'todo'", async () => {

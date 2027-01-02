@@ -100,6 +100,18 @@ struct NewChatView: View {
                 if !directory.loading && filtered.isEmpty && directory.error == nil && directory.nextCursor == nil {
                     Text(search.isEmpty ? L("暂无联系人", "No contacts") : L("没有匹配的联系人", "No matching contacts")).foregroundStyle(.secondary).listRowSeparator(.hidden)
                 }
+                if !directory.loading, directory.error == nil, directory.nextCursor == nil {
+                    if filtered.isEmpty && !search.isEmpty {
+                        Button(L("清空搜索", "Clear search")) { search = "" }
+                    }
+                    if !group && user.accountEnabled && !user.owned_node_ids.isEmpty && !filtered.contains(where: { $0.kind == "agent" }) {
+                        NavigationLink {
+                            AgentCreateView(client: client, selectChat: completed)
+                        } label: {
+                            Label(L("新建助手", "New assistant"), systemImage: "person.crop.circle.badge.plus")
+                        }
+                    }
+                }
                 let visible = filtered
                 contactSection(visible.filter { $0.kind != "agent" }, title: L("同事", "People"))
                 contactSection(visible.filter { $0.kind == "agent" }, title: L("助手", "Assistants"))

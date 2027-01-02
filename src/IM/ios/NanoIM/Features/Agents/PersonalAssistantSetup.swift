@@ -288,6 +288,7 @@ struct PersonalAssistantSetup: View {
         .onAppear { restoreDraft() }
         .onChange(of: draft) { runtimeCheck.cancel(client); saveDraft() }
         .onChange(of: draft.nodeID) { verifiedSetupID = nil }
+        .onChange(of: runtimeCheck.issue) { _, issue in if issue != nil { choosingRuntime = true } }
         .onChange(of: draft.executionMode) { creationError = nil }
         .onDisappear { runtimeCheck.cancel(client) }
         .task(id: draft.nodeID) { setup = nil; modelError = nil; await readModel() }
@@ -431,7 +432,7 @@ struct PersonalAssistantSetup: View {
                     .foregroundStyle(NanoTheme.muted)
             }
         } else if let setup, setupNodeID == draft.nodeID {
-            RuntimePicker(catalog: setup.catalog, runtime: draft.mainRuntime, computer: node?.name ?? draft.nodeID) {
+            RuntimePicker(catalog: setup.catalog, runtime: draft.mainRuntime, client: client, nodeID: draft.nodeID, refresh: { await readModel() }, computer: node?.name ?? draft.nodeID) {
                 draft.selectRuntime($0)
                 draft.reconcile(setup.catalog, apiModels: setup.apiModels, preferred: setup.default_model)
             }
@@ -465,7 +466,17 @@ struct PersonalAssistantSetup: View {
                 }
             }
         }
-        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, nodeName: node?.name, onVerified: { verifiedSetupID = $0 }) }
+        if draft.mainRuntime == "dsh" {
+            ModelSetupLink(client: client, nodeID: draft.nodeID, nodeName: node?.name, purpose: .primary,
+                           onVerified: { verifiedSetupID = $0 }) { requested, model in
+                guard requested == draft.nodeID else { return }
+                await readModel()
+                guard requested == draft.nodeID, modelError == nil, draft.mainRuntime == "dsh",
+                      let model, setup?.apiModels.contains(model) == true else { return }
+                draft.defaultModel = model
+                draft.reasoningEffort = ""
+            }
+        }
     }
 
     private func restoreDraft() {

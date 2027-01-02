@@ -76,12 +76,40 @@ struct DiscoveredModel: Decodable, Sendable, Identifiable, Equatable {
     let input: [String]?
 }
 
+struct ModelUsage: Decodable, Sendable, Equatable {
+    let agent_id: String
+    let display_name: String
+    let role: String
+
+    var requiresReplacement: Bool { role != "system:default" && role != "system:auto_approval" }
+    var roleLabel: String {
+        switch role {
+        case "main": return L("主模型", "Primary")
+        case "inherited": return L("跟随默认", "Inherited")
+        case "fallback": return L("备用", "Fallback")
+        case "worker_default": return L("后台默认", "Worker default")
+        case "worker_allowed": return L("后台允许", "Allowed for workers")
+        case "system:default": return L("电脑默认", "Computer default")
+        case "system:approval": return L("安全审核", "Safety review")
+        case "system:auto_approval": return L("自动审核", "Automatic review")
+        default: return role
+        }
+    }
+}
+
+struct ModelReplacement: Encodable, Sendable, Equatable {
+    let from: String
+    let to: String
+}
+
 struct ModelServiceModel: Codable, Sendable, Equatable {
     // Model IDs remain editable; row identity must survive editing and removing adjacent rows.
     var editorID = UUID()
     private var editingManualID = false
     var id: String
     var name: String? = nil
+    var usage: [ModelUsage] = []
+    var original_name: String?
     var display_name: String?
     var context_window: Int?
     var max_tokens: Int?
@@ -125,7 +153,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts
+        case id, name, usage, original_name, display_name, context_window, max_tokens, input, reasoning, reasoning_efforts
         case legacy_capabilities, legacy_reasoning, reply_limit
     }
 
@@ -154,6 +182,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         name = try c.decodeIfPresent(String.self, forKey: .name)
+        usage = try c.decodeIfPresent([ModelUsage].self, forKey: .usage) ?? []
         display_name = try c.decodeIfPresent(String.self, forKey: .display_name)
         context_window = try c.decodeIfPresent(Int.self, forKey: .context_window)
         max_tokens = try c.decodeIfPresent(Int.self, forKey: .max_tokens)
@@ -169,6 +198,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(original_name, forKey: .original_name)
         try c.encodeIfPresent(display_name, forKey: .display_name)
         try c.encodeIfPresent(context_window, forKey: .context_window)
         try c.encodeIfPresent(max_tokens, forKey: .max_tokens)
@@ -231,7 +261,7 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.display_name == rhs.display_name && lhs.context_window == rhs.context_window &&
+        lhs.id == rhs.id && lhs.name == rhs.name && lhs.display_name == rhs.display_name && lhs.context_window == rhs.context_window &&
         lhs.max_tokens == rhs.max_tokens && lhs.input == rhs.input && lhs.reasoningRows == rhs.reasoningRows &&
         lhs.reasoningTouched == rhs.reasoningTouched && lhs.reply_limit == rhs.reply_limit &&
         lhs.replyLimitEdit == rhs.replyLimitEdit
@@ -305,6 +335,8 @@ struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
     let operation: ModelServiceOperation?
     let error: ModelServiceSetupError?
     var guardrail: GuardrailStatus? = nil
+    var usage_revision: String? = nil
+    var mirror_pending: Bool? = nil
 }
 
 struct ModelServiceSetupInput: Encodable, Sendable {
@@ -320,8 +352,10 @@ struct ModelServiceSetupInput: Encodable, Sendable {
     var base_url: String?
     var models: [ModelServiceModel]?
     var api_key: String?
+    var usage_revision: String?
+    var replacements: [ModelReplacement]?
     private enum CodingKeys: String, CodingKey {
-        case action, operation_id, allow_unverified, revision, provider, source, display_name, base_url, models, api_key
+        case usage_revision, replacements, action, operation_id, allow_unverified, revision, provider, source, display_name, base_url, models, api_key
         case protocolName = "protocol"
     }
 }
@@ -338,6 +372,48 @@ struct ModelServiceDraft: Equatable {
     var credential_stored = false
     var models = [ModelServiceModel(id: "", input: ["text"])]
     private(set) var savedModels: [ModelServiceModel] = []
+
+    var usageRevision: String?
+    var originals: [ModelServiceModel] = []
+    var replacements: [String: String] = [:]
+    var removingService = false
+
+    mutating func bindSnapshot(_ status: ModelServiceSetupStatus) {
+        revision = status.revision
+        usageRevision = status.usage_revision
+        originals = status.services.first { $0.provider == provider }?.models ?? []
+    }
+
+    var removedModels: [ModelServiceModel] {
+        guard usageRevision != nil else { return [] }
+        return originals.filter { original in
+            original.name != nil && !original.usage.isEmpty && !models.contains { $0.name == original.name }
+        }
+    }
+
+    func replacementOptions(_ services: [ModelService]) -> [ModelServiceModel] {
+        services.flatMap { service in
+            (service.provider == provider ? models : service.models).filter { $0.name != nil }
+        }
+    }
+
+    var requiredNames: [String] {
+        removedModels.filter { $0.usage.contains(where: \.requiresReplacement) }.compactMap(\.name)
+    }
+
+    func replacementsReady(_ services: [ModelService]) -> Bool {
+        let targets = Set(replacementOptions(services).compactMap(\.name))
+        return requiredNames.allSatisfy { name in replacements[name].map(targets.contains) == true }
+    }
+
+    mutating func keepOriginalAndTryCopy(_ row: UUID) {
+        guard let index = models.firstIndex(where: { $0.editorID == row }),
+              let original = originals.first(where: { $0.name == models[index].name }) else { return }
+        models[index].name = nil
+        models[index].usage = []
+        models[index].editorID = UUID()
+        models.insert(original, at: index)
+    }
 
     init(revision: String) { self.revision = revision }
 
@@ -440,22 +516,30 @@ struct ModelServiceDraft: Equatable {
         let trimmedKey = api_key.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = base_url.trimmingCharacters(in: .whitespacesAndNewlines)
         let isCustom = source == "custom"
+        let mapping = requiredNames.compactMap { name in replacements[name].map { ModelReplacement(from: name, to: $0) } }
+        if removingService {
+            return ModelServiceSetupInput(action: .remove, revision: revision, provider: provider,
+                usage_revision: usageRevision, replacements: mapping.isEmpty ? nil : mapping)
+        }
         return ModelServiceSetupInput(action: .verify_save, operation_id: UUID().uuidString, revision: revision, provider: provider, source: source,
             display_name: display_name.trimmingCharacters(in: .whitespacesAndNewlines), protocolName: protocolName,
             base_url: trimmedURL.isEmpty ? nil : trimmedURL,
             models: models.map { model in
                 var value = model
+                value.original_name = usageRevision == nil ? nil : model.name
                 value.id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
                 value.display_name = model.display_name?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if value.display_name?.isEmpty == true { value.display_name = nil }
                 if source == "deepseek-official" {
                     var request = ModelServiceModel(id: value.id, display_name: value.display_name)
+                    request.original_name = value.original_name
                     request.replyLimitEdit = model.replyLimitEdit
                     return request
                 }
                 value.reasoning_efforts = model.serializedReasoningEfforts(custom: isCustom)
                 return value
-            }, api_key: trimmedKey.isEmpty ? nil : trimmedKey)
+            }, api_key: trimmedKey.isEmpty ? nil : trimmedKey, usage_revision: usageRevision,
+            replacements: mapping.isEmpty ? nil : mapping)
     }
 }
 
@@ -558,7 +642,9 @@ enum ModelServiceReviewReason: Equatable, Sendable {
     var shouldPoll: Bool { status?.operation?.running == true && !stoppedWaiting && readError == nil }
     var hasRevisionConflict: Bool {
         guard let draft else { return false }
-        return error?.code == "conflict" || (status.map { $0.revision != draft.revision } ?? false)
+        return error?.code == "conflict" || (status.map {
+            $0.revision != draft.revision || (draft.usageRevision != nil && draft.usageRevision != $0.usage_revision)
+        } ?? false)
     }
     var conflict: Bool {
         guard draft != nil else { return false }
@@ -585,11 +671,14 @@ enum ModelServiceReviewReason: Equatable, Sendable {
         discoverError = nil
     }
 
-    func open(_ service: ModelService? = nil) {
+    func open(_ service: ModelService? = nil, removing: Bool = false) {
         guard let status, canWrite else { return }
         clearFeedback()
-        let value = service.map { ModelServiceDraft(service: $0, revision: status.revision) } ?? ModelServiceDraft(revision: status.revision)
-        draft = value; originalDraft = value
+        var value = service.map { ModelServiceDraft(service: $0, revision: status.revision) } ?? ModelServiceDraft(revision: status.revision)
+        value.bindSnapshot(status)
+        originalDraft = value
+        if removing { value.removingService = true; value.models = [] }
+        draft = value
     }
 
     func closeEditor() {
@@ -682,6 +771,8 @@ enum ModelServiceReviewReason: Equatable, Sendable {
 
     func save() async {
         guard let draft, canWrite, !conflict else { return }
+        guard draft.replacementsReady(status?.services ?? []) else { return }
+        if draft.removingService { await submit(draft.payload); return }
         if let message = draft.validationError { error = .init(code: "invalid", message: message); return }
         let input = draft.payload
         trackedID = input.operation_id; trackedAction = input.action; verificationDraft = draft
@@ -706,11 +797,6 @@ enum ModelServiceReviewReason: Equatable, Sendable {
             let _ = try? await client.modelServices(nodeID: nodeID, input: .init(action: .cancel, operation_id: id))
             if trackedID == nil && status?.operation?.id == id { await load() }
         }
-    }
-
-    func remove(_ service: ModelService, revision: String) async {
-        guard canWrite else { return }
-        await submit(.init(action: .remove, revision: revision, provider: service.provider))
     }
 
     private func submit(_ input: ModelServiceSetupInput) async {
@@ -766,6 +852,9 @@ enum ModelServiceReviewReason: Equatable, Sendable {
             self.trackedID = nil
             closeEditor(); error = nil
             notice = operation.unverified == true ? L("已保存，尚未验证能否回复。","Saved without verifying replies.") : trackedAction == .remove ? L("服务已移除。", "Service removed.") : L("模型服务已保存。可在助手配置中选择模型。", "Model service saved. Choose a model in assistant settings.")
+            if result.mirror_pending == true {
+                notice = L("已保存，请刷新助手设置查看同步结果。", "Saved. Refresh assistant settings to check sync status.")
+            }
         case "failed":
             error = operation.error ?? .init(code: "connection_failed", message: L("连接验证失败，请检查地址、模型和密钥后重试。", "Connection verification failed. Check the URL, models and key, then retry."))
         case "cancelled":
@@ -783,7 +872,11 @@ enum ModelServiceReviewReason: Equatable, Sendable {
     func keepDraft() {
         guard let comparison, comparison.operation?.running != true, var draft,
               draft.provider == nil || comparison.services.contains(where: { $0.provider == draft.provider }) else { return }
-        draft.revision = comparison.revision
+        draft.bindSnapshot(comparison)
+        if let provider = draft.provider, let latest = comparison.services.first(where: { $0.provider == provider }) {
+            originalDraft = ModelServiceDraft(service: latest, revision: comparison.revision)
+            originalDraft?.bindSnapshot(comparison)
+        }
         self.draft = draft; clearFeedback()
         notice = L("已核对最新版本，草稿保留。可以重新保存。", "Latest version reviewed; your draft is preserved. You can save again.")
     }
@@ -791,7 +884,8 @@ enum ModelServiceReviewReason: Equatable, Sendable {
     func replaceDraft() {
         guard let comparison, let provider = draft?.provider,
               let latest = comparison.services.first(where: { $0.provider == provider }) else { return }
-        let value = ModelServiceDraft(service: latest, revision: comparison.revision)
+        var value = ModelServiceDraft(service: latest, revision: comparison.revision)
+        value.bindSnapshot(comparison)
         draft = value; originalDraft = value; clearFeedback()
     }
 }

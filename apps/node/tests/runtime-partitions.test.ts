@@ -724,3 +724,27 @@ it('delivers a returning DSH heartbeat subscription only after a successful engi
   expect(errors).toHaveLength(2);
   expect(seen).toHaveLength(2);
 });
+
+it('holds only idle hosts for model edits and sends each host only its own resolved routes',async()=>{
+  const {runtime,ordinary,pa} = fixture();
+  await runtime.start();
+  ordinary.result['update.prepare']={ready:true};
+  pa.result['update.prepare']={ready:false};
+  await expect(runtime.holdModelRoutes('busy')).rejects.toMatchObject({code:'busy'});
+  expect(ordinary.calls.at(-1)).toEqual({method:'update.release',params:{operationId:'models:busy'}});
+  pa.result['update.prepare']={ready:true};
+  const release=await runtime.holdModelRoutes('commit');
+  const routes=['ordinary','pa'].map(agentId=>({agentId,provider:'new',model:'next',revision:'1'}));
+  await runtime.request('model.setup.routes',{routes,registeredDshModels:[]});
+  expect(ordinary.calls.at(-1)?.params).toEqual({routes:[routes[0]],registeredDshModels:[]});
+  expect(pa.calls.at(-1)?.params).toEqual({routes:[routes[1]],registeredDshModels:[]});
+  expect(runtime.forAgent('ordinary').agents[0]).toMatchObject(routes[0]!);
+  expect(runtime.forAgent('pa').agents[0]).toMatchObject(routes[1]!);
+  pa.available = false;
+  const old = routes.map(route => ({...route, model:'old'}));
+  await expect(runtime.request('model.setup.routes',{routes:old,registeredDshModels:[]})).rejects.toThrow();
+  await runtime.request('model.setup.routes',{routes:old,registeredDshModels:[],restoring:true});
+  expect(runtime.forAgent('pa').agents[0]).toMatchObject(old[1]!);
+  expect(ordinary.calls.at(-1)?.params).toMatchObject({routes:[old[0]]});
+  await release();
+});

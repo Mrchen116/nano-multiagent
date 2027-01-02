@@ -126,9 +126,9 @@ export class ModelPolicy extends Service {
     if (!selection.chain || (legacyDeepSeek && selection.revision === config.revision)) selection.chain = chain(config);
     if (selection.sticky) selection.sticky = restoreModelRoute(selection.sticky, legacyDeepSeek);
     delete selection.selected;
-    // A service edit may narrow the native model's choices without an Agent
-    // revision. Recheck a temporary /effort separately from the saved default.
-    if (selection.revision !== config.revision || selection.effort || selection.sticky?.reasoningEffort) {
+    // A service edit may narrow the native model's choices or update the fallback chain
+    // without an Agent revision. Recheck a temporary /effort separately from the saved default.
+    if (selection.revision !== config.revision || selection.chain !== chain(config) || selection.effort || selection.sticky?.reasoningEffort) {
       selection = await this.revised(selection, config);
     }
     if (retiredEffort && !selection.effort) selection.retiredEffort ??= retiredEffort;

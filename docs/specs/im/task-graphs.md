@@ -1,6 +1,6 @@
 # im - Task Graphs Specification
 
-> 对齐: feat-1270
+> 对齐: feat-1259
 > 上级: [im Specification](spec.md)
 
 ## Purpose
@@ -32,6 +32,10 @@
 #### Scenario: 两种模式嵌套
 - **WHEN** 用户逐层打开计划节点里的探索，再打开方向里的验证计划
 - **THEN** 每层展示对应关系、节点与面包屑，返回外层不丢结构。
+
+#### Scenario: 记任务时补齐所属聊天
+- **WHEN** 快速记录或新建多步目标时没有可写聊天
+- **THEN** 可从原入口发起聊天，保留已填草稿并刷新可写选项。明确展示目标，取消或失权不代选另一聊天提交。
 
 ### Requirement: 记录更新不等于执行或验收
 

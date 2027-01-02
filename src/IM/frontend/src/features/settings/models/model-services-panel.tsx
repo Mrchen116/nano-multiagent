@@ -1,3 +1,4 @@
+import { ModelImpact, modelImpact } from './model-impact';
 import { randomUuid } from "../../../random-uuid";
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -21,6 +22,7 @@ import {
   ModelServiceEditor,
   newServiceDraft,
   serializeReasoningEfforts,
+  allocateModelRowKey,
   serviceDraft,
   validateDraftReasoningEfforts,
   type ServiceDraft,
@@ -48,7 +50,8 @@ function isTimeoutError(err: unknown): boolean {
 }
 
 /** Manage one computer's services while keeping editable drafts independent of polling. */
-export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, formId, onPrimaryActionChange, onEditingChange, onConnectionBusy, onConnected, heading, children }: {
+export function ModelServicesPanel({ node, embedded = false, initialAdd = false, proxyContainer, formId, onPrimaryActionChange, onEditingChange, onConnectionBusy, onConnected, heading, children }: {
+  embedded?: boolean;
   node: OnboardingNode;
   initialAdd?: boolean;
   proxyContainer?: HTMLElement | null;
@@ -71,7 +74,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [validationAttempt, setValidationAttempt] = useState(0);
   const [opened, setOpened] = useState(false);
-  const [removing, setRemoving] = useState<{ service: ModelService; revision: string } | null>(null);
+  const [removing, setRemoving] = useState<{ service: ModelService; revision: string; usage_revision?:string } | null>(null);
+  const [choices,setChoices] = useState<Record<string,string>>({});
   const [error, setError] = useState<SetupError | null>(null);
   const [notice, setNotice] = useState('');
   const [tracked, setTracked] = useState<{ id: string; action: SetupInput['action']; onConnected?: (verifiedOperation?: string) => void } | null>(null);
@@ -104,6 +108,11 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   }, [error]);
 
   const data = status.data;
+  const impact = modelImpact(data,draft,removing?.service,choices);
+  const usageRevision = draft?.usage_revision ?? removing?.usage_revision;
+  const usageInput = usageRevision ? {usage_revision:usageRevision,replacements:impact?.replacements ?? []} : {};
+  const usageChanged = !!data && !!usageRevision && data.usage_revision !== usageRevision;
+  const staleRemoval = !!removing && (usageChanged || removing.revision !== data?.revision || error?.code === 'conflict');
   const nodeOffline = node.status !== 'online';
   const statusFailed = !nodeOffline && status.isError;
   const statusTimedOut = statusFailed && isTimeoutError(status.error);
@@ -119,7 +128,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       setAccessMethod('subscription');
     }
   }, [operation?.state]);
-  const hasRevisionConflict = Boolean(draft && (error?.code === 'conflict' || (data && draft.revision !== data.revision)));
+  const hasRevisionConflict = Boolean(draft && (usageChanged || error?.code === 'conflict' || (data && draft.revision !== data.revision)));
   const conflict = Boolean(draft && (reviewReason !== 'none' || hasRevisionConflict));
   const pendingSave = useRef<string | null>(null);
   useLayoutEffect(() => () => {
@@ -229,9 +238,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       initialDraftSnapshotRef.current = null;
       setConfirmDiscardOpen(false);
       setValidationAttempt(0);
-      setDraft(null); setRemoving(null); setComparison(null); setReviewReason('none'); setError(null);
+      setDraft(null); setRemoving(null); setChoices({}); setComparison(null); setReviewReason('none'); setError(null);
       setDiscoveredModels(null); setDiscoverError(null);
-      setNotice(operation.unverified ? text('已保存，尚未验证能否回复。', 'Saved without verifying replies.') : tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('模型服务已保存。可在助手设置中选择模型。', 'Model service saved. Choose a model in assistant settings.'));
+      setNotice(data?.mirror_pending ? text('模型已保存。助手设置尚未同步，请刷新后核对。','Models saved. Refresh to check assistant settings when synchronization resumes.') : operation.unverified ? text('已保存，尚未验证能否回复。', 'Saved without verifying replies.') : tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('模型服务已保存。可在助手设置中选择模型。', 'Model service saved. Choose a model in assistant settings.'));
       void cache.invalidateQueries({ queryKey: ['settings'] });
       void cache.invalidateQueries({ queryKey: ['onboarding-capabilities'] });
       if (tracked.action === 'verify_save' || tracked.action === 'confirm_save' || tracked.action === 'login') tracked.onConnected?.(operation.unverified ? undefined : operation.id);
@@ -249,7 +258,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     setDiscoveredModels(null); setDiscoverError(null);
   };
   const add = () => { if (!data) return; resetFeedback(); openDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); };
-  const edit = (service: ModelService) => { if (!data) return; resetFeedback(); openDraft(serviceDraft(service, data.revision)); };
+  const edit = (service: ModelService) => { if (!data) return; resetFeedback(); setChoices({}); openDraft(serviceDraft(service, data.revision, data.usage_revision)); };
   async function compare() {
     const latest = await status.refetch();
     if (latest.data && !latest.error) setComparison(latest.data);
@@ -298,7 +307,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     }
   }
   function save() {
-    if (!draft || !canWrite || conflict || pendingSave.current) return;
+    if (!draft || !canWrite || conflict || impact?.incomplete || pendingSave.current) return;
     setSubscriptionFeedback(false);
     const custom = draft.source === 'custom';
     if (draft.credential_stored && !draft.api_key.trim()) {
@@ -333,12 +342,13 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     const resolvedDisplayName = draft.display_name.trim() || derivedCustomName || text('自定义 API', 'Custom API');
     pendingSave.current = randomUuid();
     mutation.mutate({
-      action: 'verify_save', operation_id:pendingSave.current, revision: draft.revision, provider: draft.provider, source: draft.source,
+      ...usageInput, action: 'verify_save', operation_id:pendingSave.current, revision: draft.revision, provider: draft.provider, source: draft.source,
       display_name: resolvedDisplayName, protocol: draft.protocol, base_url: draft.base_url.trim() || undefined,
       models: draft.models.map(({ row_key: _rowKey, reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
         if (draft.source === 'deepseek-official') {
           return {
             id: m.id.trim(), display_name: m.display_name?.trim() || undefined,
+            ...(m.original_name ? { original_name: m.original_name } : {}),
             ...(data?.supports_reply_limit && m.reply_limit !== undefined && { reply_limit: m.reply_limit }),
           };
         }
@@ -376,7 +386,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const primaryLabel = draft?.provider
     ? (busy ? text('保存中…', 'Saving…') : text('保存修改', 'Save changes'))
     : applying ? text('正在保存…','Saving…') : busy ? text('正在验证…', 'Verifying…') : firstConnection ? text('验证并继续', 'Verify and continue') : text('测试并保存', 'Test and save');
-  const primaryDisabled = Boolean(!canWrite || conflict || discovering);
+  const primaryDisabled = Boolean(!canWrite || conflict || discovering || impact?.incomplete);
   useEffect(() => {
     if (!onPrimaryActionChange) return;
     if (!liftPrimaryAction || !formId) {
@@ -401,7 +411,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           <ul>
             {error.dependencies.map(a => (
               <li key={a.agent_id}>
-                {a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}
+                {embedded || a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}
               </li>
             ))}
           </ul>
@@ -486,7 +496,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     ))}
   </>;
   const feedback = <>
-    {nodeOffline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('节点暂时无法连接', 'Node unavailable')}</strong><p>{text('请在该节点设备上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this node. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
+    {nodeOffline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('节点暂时无法连接', 'Node unavailable')}</strong><p>{text('请在该节点设备上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this node. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> {!embedded && <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link>}</div>}
     {statusFailed && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{statusTimedOut ? text('读取节点模型状态超时', 'Model status request timed out') : text('暂时无法读取节点模型状态', 'Unable to read model status from this node')}</strong><p>{text('节点当前在线，但状态接口响应超时或正在启动恢复中。你的草稿和已保存配置都已保留，请稍后重试。', 'This node is online, but reading its model status timed out or the node is still starting or recovering. Your draft and saved configuration are preserved; retry shortly.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取状态', 'Retry loading status')}</button></div>}
     {!authorization && operationFeedback}
     {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
@@ -517,12 +527,27 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       </div>
     </div>}
   </>;
+  const affected = new Set(impact?.changes.flatMap(change => change.usage.map(use => use.agent_id).filter(Boolean))).size;
+  const affectsReview = impact?.changes.some(change => change.usage.some(use => use.role.endsWith("approval")));
+  const impactPreview = impact && <ModelImpact impact={impact} disabled={busy || conflict || staleRemoval} text={text}
+    choose={(from,to)=>setChoices(prev=>({...prev,[from]:to}))}
+    copy={draft ? name=>{
+      const original = data?.services.find(s=>s.provider === draft.provider);
+      const edited = draft.models.find(m=>m.original_name === name);
+      if (!original || !edited) return;
+      const saved = serviceDraft(original,draft.revision,draft.usage_revision).models.find(m=>m.original_name === name);
+      if (!saved) return;
+      const {original_name:_original,...copy} = edited;
+      const models = draft.models.map(m=>m === edited ? {...saved,row_key:edited.row_key} : m);
+      setDraft({...draft,models:[...models,{...copy,row_key:allocateModelRowKey()}]});
+    } : undefined}
+  />;
   return <div className="model-services">
-    <ModelDraftRouteBlocker
+    {!embedded && <ModelDraftRouteBlocker
       when={Boolean(!firstConnection && isDraftDirty && !busy && !confirmDiscardOpen)}
       text={text}
       onProceed={closeDraftImmediately}
-    />
+    />}
     {confirmDiscardOpen && (
       <UnsavedDraftModal
         text={text}
@@ -554,7 +579,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     )}
     {children}
     {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => { setAccessMethod('api'); setSubscriptionFeedback(false); setError(null); setNotice(''); }}><KeyRound size={14} aria-hidden="true" /><span>{text('使用 API 服务', 'Use an API service')}</span></button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}><ProviderBrandTile provider="codexOAuth" size="xs" /><span>{text('使用 ChatGPT 订阅', 'Use ChatGPT subscription')}</span></button></div>}
-    {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription">{renderSubscriptionFields(false)}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
+    {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription">{renderSubscriptionFields(false)}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); e.stopPropagation(); save(); }}>
       {!heading && !(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={requestCloseDraft}>{t('settings.models.backToModels')}</button>
       <h2>{draft.provider ? text('编辑模型服务', 'Edit model service') : text('添加模型服务', 'Add model service')}</h2>
       </>}
@@ -586,6 +611,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           {typeof discoverError !== 'string' && isProxyRecoverableError(discoverError) && proxyAction}
         </>}
       />
+      {impactPreview}
       {firstConnection && !busy && <p className="model-hint">{text("先验证所选模型能否回复，可能使用少量额度。","Verifying replies from the selected models may use a small amount of credit.")}</p>}
       {feedback}
       {conflict && !offline && (() => {
@@ -603,8 +629,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看节点上的最新配置', 'Compare latest configuration')}</button> : <>
           <div className="model-comparison"><div><strong>{text('节点上的配置', 'On the node')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
             <div><strong>{text('你的草稿', 'Your draft')}</strong><p>{draft.display_name}<br />{draft.base_url || text('服务商默认地址', 'Provider default URL')}<br />{draft.models.map(m => m.id).join(', ')}</p></div></div>
-          <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用节点上的配置', 'Use node configuration')}</button>
-            <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。保存即可重新应用草稿。', 'Latest version reviewed. Save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
+          <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision, comparison.usage_revision) : null); resetFeedback(); }}>{text('使用节点上的配置', 'Use node configuration')}</button>
+            <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision, usage_revision: draft.provider ? comparison.usage_revision : undefined }); resetFeedback(); setNotice(text('已核对最新版本。保存即可重新应用草稿。', 'Latest version reviewed. Save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
         </>}</div>;
       })()}
       {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>
@@ -612,7 +638,18 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         <div className="model-footer-bar">
           {!firstConnection && !busy && (
             <p className="model-footer-note">
-              {draft.provider && draft.source === 'deepseek-official' && data?.supports_reply_limit
+              {impact ? <>
+                <button type="button" className="model-link" onClick={event => {
+                  const summary = event.currentTarget.form?.querySelector<HTMLElement>(".model-impact summary");
+                  summary?.focus({preventScroll:true});
+                  summary?.scrollIntoView({block:"center"});
+                }}>
+                  {impact.incomplete ? text("请先选择替代模型", "Choose replacements") :
+                    affected ? text(`影响 ${affected} 位助手`, `Affects ${affected} assistant(s)`) : text("影响电脑设置","Affects this computer")}
+                  {affectsReview && text("及安全审核"," and safety review")} ›
+                </button>
+                {text(" 验证可能消耗少量额度。", " Verification may use credit.")}
+              </> : draft.provider && draft.source === 'deepseek-official' && data?.supports_reply_limit
                 ? text("只改名称或回复上限无需测试。更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Changing only names or reply limits needs no test. Model or connection changes are verified on save and may use a small amount of credit.")
                 : draft.provider
                 ? text("只改名称无需测试；更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Renaming needs no test; model or connection changes are verified on save and may use a small amount of credit.")
@@ -641,7 +678,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     </form> : <>
       {!heading && <div className="model-list-heading"><h2>{text('已连接的服务', 'Connected services')}</h2>{addButton}</div>}
       {feedback}
-      {removing && <div className="model-notice model-error" data-testid="model-remove-confirm"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除该节点上的模型路由，保留订阅授权。在用模型需先为助手更换。', 'Only the model routes are removed; subscription authorization is kept. Assistants must switch away from models in use first.') : text('移除服务及其 API 密钥。在用模型需先为助手更换。', 'Remove this service and its API key. Assistants must switch away from models in use first.')}</p>
+      {removing && <div className="model-notice model-error" data-testid="model-remove-confirm"><strong>{text('确认移除', 'Remove')} {removing.service.display_name}?</strong><p>{removing.service.provider === 'openai-codex' ? text('只移除该节点上的模型路由，保留订阅授权。', 'Only the model routes are removed; subscription authorization is kept.') : text('移除服务及其 API 密钥。', 'Remove this service and its API key.')}</p>
+        {impactPreview}
         {data && data.services.length === 1 && (
           <p data-testid="model-remove-last-guardrail-warning" style={{ fontWeight: 600 }}>
             {text(
@@ -650,9 +688,10 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
             )}
           </p>
         )}
-        {data && removing.revision !== data.revision && <p>{text('配置已更新。请保留并重新选择最新列表中的服务。', 'Configuration changed. Keep this service and select it again from the latest list.')}</p>}
-        <div className="model-actions"><button disabled={!canWrite || removing.revision !== data?.revision} onClick={() => mutation.mutate({ action: 'remove', provider: removing.service.provider, revision: removing.revision })}>{text('确认移除', 'Confirm removal')}</button><button disabled={busy} onClick={() => { setRemoving(null); resetFeedback(); }}>{text('保留', 'Keep service')}</button></div></div>}
+        {staleRemoval && <p>{text('配置已更新。请保留并重新选择最新列表中的服务。', 'Configuration changed. Keep this service and select it again from the latest list.')}</p>}
+        <div className="model-actions"><button disabled={!canWrite || staleRemoval || !!impact?.incomplete} onClick={() => mutation.mutate({ ...usageInput, action: 'remove', provider: removing.service.provider, revision: removing.revision })}>{text('确认移除', 'Confirm removal')}</button><button disabled={busy} onClick={() => { setRemoving(null); resetFeedback(); }}>{text('保留', 'Keep service')}</button></div></div>}
       <ConnectedModelServicesList
+        embedded={embedded}
         node={node}
         data={data}
         catalog={catalog}
@@ -669,7 +708,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         onEdit={edit}
         onRequestRemove={(service, revision) => {
           resetFeedback();
-          setRemoving({ service, revision });
+          setChoices({}); setRemoving({ service, revision, usage_revision:data?.usage_revision });
         }}
         text={text}
         renderBrandBadge={(service, serviceTitle) => (

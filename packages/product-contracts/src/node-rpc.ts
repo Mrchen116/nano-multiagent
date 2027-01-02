@@ -134,11 +134,12 @@ export const readonlyModelReasoning = z.discriminatedUnion('kind',[
 ]);
 const discoveredModel = z.object({id,name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional()});
-const model = z.object({id:id,display_name:text.optional(),context_window:z.int().positive().optional(),
+const model = z.object({id:id,original_name:id.optional(),display_name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional(),
   reply_limit:z.int().positive().nullish(),
   reasoning_efforts:z.union([reasoningEfforts, z.null()]).optional()});
-const setupFields = z.object({operation_id:id.optional(),allow_unverified:z.boolean().optional(),revision:text.optional(),
+const modelUsage = z.object({agent_id:text,display_name:text,role:id});
+const setupFields = z.object({usage_revision:id.optional(),replacements:z.array(z.object({from:id,to:id})).optional(),operation_id:id.optional(),allow_unverified:z.boolean().optional(),revision:text.optional(),
   provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:modelProtocol.optional(),
   base_url:text.optional(),model:text.optional(),api_key:text.optional(),models:z.array(model).optional()});
 const setupInput = z.discriminatedUnion('action',[
@@ -158,19 +159,19 @@ const sealedBrowser = z.object({action:z.literal('pair'),profile:text.optional()
 const sealedProbe = customAcpWorkerProbeInputSchema.omit({env_updates:true}).strict();
 const sealedUpsert = customAcpWorkerUpsertInputSchema.omit({env_updates:true}).extend({runtime_id:customAcpWorkerRuntimeSchema}).strict();
 function sealedInput<I extends z.ZodType>(input:I) {return z.object({input,submission:submissionSchema});}
-const setup = z.object({protected_login:z.boolean().optional(),reply_envelope:secretEnvelopeSchema.optional(),revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
+const setup = z.object({usage_revision:id.optional(),protected_login:z.boolean().optional(),reply_envelope:secretEnvelopeSchema.optional(),revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
   supports_reply_limit:z.literal(true).optional(),
   services:z.array(z.object({provider:text,display_name:text.optional(),native:z.boolean().optional(),source:text.optional(),
     protocol:text.optional(),base_url:text.optional(),credential_stored:z.boolean().optional(),
-    models:z.array(model.extend({name:text.optional(),reasoning:readonlyModelReasoning.optional(),
-      legacy_capabilities:z.boolean().optional(),legacy_reasoning:z.boolean().optional()}))})).optional(),
+    models:z.array(model.omit({original_name:true}).extend({name:text.optional(),usage:z.array(modelUsage).optional(),
+      reasoning:readonlyModelReasoning.optional(),legacy_capabilities:z.boolean().optional(),legacy_reasoning:z.boolean().optional()}))})).optional(),
   models:z.array(z.object({provider:text,model:text,display_name:text.optional()})).optional(),
   catalog:z.array(z.object({provider:text,display_name:text.optional(),models:z.array(z.object({id:text,name:text.optional(),
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional(),reasoning:readonlyModelReasoning.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
   main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   guardrail:guardrailStatusSchema.nullish(),
-  operation:z.object({id:text,phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
+  operation:z.object({id:text,changed_agents:strings.optional(),phase:z.enum(['verified','unverified','applying']).optional(),unverified:z.boolean().optional(),state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);
 const browserStatus = z.object({

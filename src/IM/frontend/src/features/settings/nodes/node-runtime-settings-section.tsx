@@ -34,6 +34,8 @@ interface NodeRuntimeSettingsSectionProps {
   canManage: boolean;
   offline: boolean;
   returnTo?: string;
+  enginesOnly?: boolean;
+  onBusyChange?: (busy:boolean) => void;
 }
 
 interface InstantPatchVars {
@@ -50,6 +52,8 @@ export function NodeRuntimeSettingsSection({
   canManage,
   offline,
   returnTo,
+  enginesOnly,
+  onBusyChange,
 }: NodeRuntimeSettingsSectionProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -489,6 +493,9 @@ export function NodeRuntimeSettingsSection({
   const approvalOutOfCatalog = Boolean(approvalModel) && !models.some((m) => m.name === approvalModel);
   const busy = saveMutation.isPending || upsertAcpMutation.isPending || deleteAcpMutation.isPending;
   useDesktopUnsavedForm(busy);
+  useEffect(() => {
+    onBusyChange?.(busy || acpModalOpen || refreshMutation.isPending);
+  }, [onBusyChange, busy, acpModalOpen, refreshMutation.isPending]);
   const effectiveReturnTo = returnTo ?? `/settings/nodes/${encodeURIComponent(nodeId)}`;
 
   return (
@@ -618,6 +625,7 @@ export function NodeRuntimeSettingsSection({
                 const checked = selectedRuntimes.includes(rt);
                 return (
                   <NodeRuntimeEngineRow
+                    nodeId={nodeId}
                     key={rt}
                     runtime={rt}
                     entry={catalogByRuntime.get(rt)}
@@ -647,7 +655,7 @@ export function NodeRuntimeSettingsSection({
         )}
       </section>
 
-      {canManage && capabilitiesQuery.data && (
+      {!enginesOnly && canManage && capabilitiesQuery.data && (
         <NodeRuntimeGuardrailBlock
           nodeId={nodeId}
           zh={zh}
@@ -658,6 +666,7 @@ export function NodeRuntimeSettingsSection({
           approvalOutOfCatalog={approvalOutOfCatalog}
           disabled={saveMutation.isPending}
           returnTo={effectiveReturnTo}
+          onRefreshModels={() => capabilitiesQuery.refetch({throwOnError:true})}
           syncPending={syncTarget === "guardrail" && saveMutation.isPending}
           syncNotice={syncTarget === "guardrail" ? syncNotice : null}
           errorMessage={guardrailSaveError}

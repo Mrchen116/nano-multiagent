@@ -19,7 +19,8 @@ export function allocateModelRowKey(): string {
   return `mrow-${nextModelRowKeySeq}`;
 }
 
-export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reasoning' | 'legacy_capabilities' | 'legacy_reasoning'> {
+export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'usage' | 'reasoning' | 'legacy_capabilities' | 'legacy_reasoning'> {
+  original_name?: string;
   /** Stable local row identifier so expand/collapse state survives row insertions and deletions. */
   row_key?: string;
   /** Local editable rows while reasoning is enabled; undefined means untouched/off (see reasoning_enabled). */
@@ -29,6 +30,7 @@ export interface EditableServiceModel extends Omit<ServiceModel, 'name' | 'reaso
 }
 
 export interface ServiceDraft {
+  usage_revision?: string;
   revision: string; provider?: string; source: string; display_name: string; protocol?: ModelProtocol;
   base_url: string; api_key: string; credential_stored: boolean; models: EditableServiceModel[];
   /** Keep the saved capability tied to the model ID and out of editable request fields. */
@@ -123,13 +125,14 @@ function defaultReasoningRows(protocol?: ModelProtocol): ReasoningEffortRow[] {
 }
 
 /** Open a non-secret service snapshot as an independent, revision-bound draft. */
-export function serviceDraft(service: ModelService, revision: string): ServiceDraft {
+export function serviceDraft(service: ModelService, revision: string, usage_revision?:string): ServiceDraft {
   return {
-    revision, provider: service.provider, source: service.source, display_name: service.display_name,
+    revision, usage_revision, provider: service.provider, source: service.source, display_name: service.display_name,
     protocol: service.protocol, base_url: service.base_url ?? '', api_key: '', credential_stored: service.credential_stored,
     savedModels: new Map(service.models.map(model => [model.id, model])),
-    models: service.models.map(({ name: _name, reasoning: _reasoning, legacy_capabilities: _legacy,
+    models: service.models.map(({ name, usage: _usage, reasoning: _reasoning, legacy_capabilities: _legacy,
       legacy_reasoning: _legacyReasoning, reply_limit: _savedLimit, ...model }) => ({
+      ...(usage_revision && name ? {original_name:name} : {}),
       ...model,
       row_key: allocateModelRowKey(),
       reasoning_rows: rowsFromMap(model.reasoning_efforts),

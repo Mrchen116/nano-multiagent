@@ -20,6 +20,7 @@ const catalog = statusFields.catalog.unwrap().element.extend({
   models: z.array(statusFields.catalog.unwrap().element.shape.models.element.extend({inputModalities: input.optional()})),
 });
 const status = z.object({
+  usage_revision: statusFields.usage_revision, mirror_pending: z.boolean().optional(),
   protected_login:statusFields.protected_login,reply_envelope:statusFields.reply_envelope,
   supports_reply_limit:statusFields.supports_reply_limit,
   revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
@@ -27,7 +28,7 @@ const status = z.object({
   main_runtimes: statusFields.main_runtimes,
   guardrail: statusFields.guardrail,
   default_model: text, workspace_base: text, catalog_error: statusFields.catalog_error,
-  operation: statusFields.operation, error: statusFields.error,
+  operation: statusFields.operation.unwrap().omit({changed_agents:true}).optional(), error: statusFields.error,
 });
 const node = z.object({node_id: text, node_name: text, alias: text.nullable(), status: text});
 const agent = z.object({

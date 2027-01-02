@@ -77,6 +77,130 @@ final class CrewdenParityUITests: XCTestCase {
         app.buttons["放弃"].tap()
     }
 
+    private func reveal(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 15))
+        for _ in 0..<7 {
+            let keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            if element.isHittable && element.frame.midY < bottom - 120 && element.frame.midY > 145 { return }
+            let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.42))
+            let delta: CGFloat = element.frame.midY < 145 ? 170 : -170
+            center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 0, dy: delta)), withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        capture("reach-control")
+        XCTAssertTrue(element.isHittable)
+    }
+
+    func testSharedModelPreviewAndCancel() throws {
+        try launch()
+        let agents = app.tabBars.buttons["智能体"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        app.buttons["新建助手"].firstMatch.tap()
+        let configure = app.buttons["setup.primary"]
+        XCTAssertTrue(configure.waitForExistence(timeout: 15))
+        reveal(configure)
+        capture("before-configure")
+        configure.tap()
+        let edit = app.buttons["编辑服务"].firstMatch
+        let loaded = edit.waitForExistence(timeout: 30)
+        capture("loaded-services")
+        XCTAssertTrue(loaded)
+        reveal(edit)
+        edit.tap()
+        let upstream = app.textFields.matching(NSPredicate(format: "label == %@", "模型 ID")).element(boundBy: 1)
+        XCTAssertTrue(upstream.waitForExistence(timeout: 8))
+        let original = try XCTUnwrap(upstream.value as? String)
+        XCTAssertEqual(original, "atlas-v2")
+        reveal(upstream)
+        upstream.tap()
+        upstream.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.count))
+        upstream.typeText("atlas-v4\n")
+        reveal(upstream)
+        capture("edited-id")
+        let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "→ atlas-v4")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        reveal(preview)
+        preview.tap()
+        capture("shared-model-preview")
+        app.buttons["放弃修改"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["放弃并返回"].waitForExistence(timeout: 8))
+        app.buttons["放弃并返回"].tap()
+        let use = app.buttons["用作主模型"].firstMatch
+        XCTAssertTrue(use.waitForExistence(timeout: 8))
+        reveal(use)
+        use.tap()
+        XCTAssertTrue(configure.waitForExistence(timeout: 15))
+        let changed = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "快速模型", "atlas-mini")).firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        capture("selected-new-model")
+    }
+
+    func testSetupRoundTrip() throws {
+        try launch()
+        let tasks = app.tabBars.buttons["任务"]
+        XCTAssertTrue(tasks.waitForExistence(timeout: 20))
+        tasks.tap()
+        let title = app.textFields["随手记件小事…"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        title.typeText("Atlas")
+        capture("quick-task")
+        app.buttons["新建聊天"].firstMatch.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText("MissingAssistant1259")
+        let create = app.buttons["新建助手"]
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        capture("no-match")
+        create.tap()
+        let name = app.textFields["例如：研究助手"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.tap()
+        name.typeText("Atlas\n")
+        let configure = app.buttons["setup.primary"]
+        XCTAssertTrue(configure.waitForExistence(timeout: 10))
+        reveal(configure)
+        capture("before-configure")
+        configure.tap()
+        let edit = app.buttons["编辑服务"].firstMatch
+        let loaded = edit.waitForExistence(timeout: 30)
+        capture("loaded-services")
+        XCTAssertTrue(loaded)
+        capture("model-services")
+        reveal(edit)
+        edit.tap()
+        let upstream = app.textFields["模型 ID"].firstMatch
+        XCTAssertTrue(upstream.waitForExistence(timeout: 5))
+        reveal(upstream)
+        upstream.tap()
+        upstream.typeText("-trial\n")
+        reveal(upstream)
+        capture("model-edit")
+        app.buttons["放弃修改"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["放弃并返回"].waitForExistence(timeout: 8))
+        app.buttons["放弃并返回"].tap()
+        XCTAssertTrue(app.buttons["返回助手"].waitForExistence(timeout: 5))
+        app.buttons["返回助手"].tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        XCTAssertEqual(name.value as? String, "Atlas")
+        app.swipeDown()
+        capture("assistant-return")
+        app.navigationBars["新建助手"].buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["放弃"].waitForExistence(timeout: 5))
+        app.buttons["放弃"].tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        capture("chat-return")
+        // The active search field replaces the toolbar until search is dismissed.
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+        top.press(forDuration: 0.1, thenDragTo: bottom, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.value as? String, "Atlas")
+        capture("task-return")
+    }
+
     func testDailyNavigation() throws {
         try launch()
         let newChat = app.buttons["新建聊天"]

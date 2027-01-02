@@ -12,13 +12,14 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('configures a real empty DSH through settings and credentials, probes native HTTP and restores routes after failure and cold restart', async () => {
   const calls: { url?: string; authorization?: string }[] = [];
-  let lastMessages = '';
+  let lastMessages = '', lastModel = '';
   let hang = false;
   let transientCalls = 0;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     lastMessages = JSON.stringify(body.messages);
+    lastModel = body.model;
     calls.push({ url: req.url, authorization: req.headers.authorization });
     if (hang) return;
     if (body.model === 'transient' && ++transientCalls === 1) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({error:{message:'temporary unavailable'}})); return; }
@@ -85,6 +86,7 @@ it('configures a real empty DSH through settings and credentials, probes native 
       content:[{type:'text',text:'Reply when available'}]});
     await expect.poll(() => calls.length).toBeGreaterThan(started);
     expect(lastMessages).toContain('The user manually restarted you while you were idle.');
+    expect(await client!.rpc.request('update.prepare',{operationId:'models:busy'})).toEqual({ready:false});
     const handoff = {...binding,recover:true,restart:true,deadlineAt:Date.now()+4000};
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,idleOnly:true})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()-1})).toMatchObject({busy:true});
@@ -109,6 +111,19 @@ it('configures a real empty DSH through settings and credentials, probes native 
     await submitOwnerText(client!, binding.sessionId, 'after-edit', 'Reply READY again');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', {sessionId: binding.sessionId, inputId: 'after-edit'}) as {terminal?: unknown}).terminal).toBeTruthy();
     expect(calls.at(-1)?.authorization).toBe('Bearer rotated-fixture-secret');
+    expect(lastModel).toBe('test');
+    const hold = {operationId:'models:rename'};
+    await expect.poll(() => client!.rpc.request('update.prepare',hold)).toEqual({ready:true});
+    const renamed = {'nano-fixture':{...providers['nano-fixture'],models:[{id:'next'}]}};
+    await client!.rpc.request('model.setup.stage',{id:'rename',providers:renamed,provider:'nano-fixture',api_key:'rotated-fixture-secret'});
+    const route = {agentId:binding.agentId,revision:'1',provider:'nano-fixture',model:'next'};
+    await client!.rpc.request('model.setup.routes',{routes:[route],registeredDshModels:[]});
+    await client!.rpc.request('model.setup.finish',{commit:true});
+    await client!.rpc.request('update.release',hold);
+    await submitOwnerText(client!,binding.sessionId,'after-rename','Reply READY after renaming');
+    await expect.poll(async () => (await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:'after-rename'}) as {terminal?:unknown}).terminal).toBeTruthy();
+    expect(lastModel).toBe('next');
+    expect(lastMessages).toContain('Reply READY after renaming');
     await client!.rpc.request('model.setup.stage', {id: 'remove', providers: {}, provider: 'nano-fixture'});
     expect(await client!.rpc.request('model.setup.credential', {provider: 'nano-fixture'})).toEqual({record: null});
     await client!.rpc.request('model.setup.finish', {commit: false});

@@ -15,6 +15,7 @@ import {
   isForwardTargetWritable,
   isNonPublicSourceConversation,
 } from "../message-references";
+import { ChatDestination } from "./chat-destination";
 import { ConversationAvatar } from "./avatar";
 import { mentionNameMap, plainPreviewText } from "./mention-parser";
 
@@ -98,7 +99,11 @@ export function ForwardMessageModal({
   const { t, i18n } = useTranslation();
   const lang: "zh" | "en" = i18n.language.startsWith("zh") ? "zh" : "en";
   const [query, setQuery] = useState("");
+  const [choosing, setChoosing] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const noteInput = useRef<HTMLTextAreaElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedOption = useRef<HTMLButtonElement>(null);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +113,7 @@ export function ForwardMessageModal({
 
   useEffect(() => {
     if (open) {
+      setChoosing(false);
       setQuery("");
       setSelectedId(null);
       setNote("");
@@ -115,7 +121,7 @@ export function ForwardMessageModal({
       setSubmitting(false);
       attemptRef.current = null;
     }
-  }, [open, sourceMessage?.id]);
+  }, [open, sourceMessage?.id, selfUserId]);
 
   const writableTargets = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -142,6 +148,10 @@ export function ForwardMessageModal({
       setSelectedId(null);
     }
   }, [selectedId, writableTargets]);
+
+  useEffect(() => {
+    if (selectedId && !choosing) selectedOption.current?.scrollIntoView?.({block:"nearest"});
+  }, [selectedId, choosing]);
 
   const showPrivateNotice = isNonPublicSourceConversation(sourceConversation);
 
@@ -195,6 +205,11 @@ export function ForwardMessageModal({
       onForwarded({ targetConversation: selectedConversation, messageId: sent.id });
       onClose();
     } catch (err) {
+      if (err instanceof Error && "status" in err && (err.status === 403 || err.status === 404)) {
+        setSelectedId(null);
+        setError(lang === "zh" ? "此会话已不可用，请重新选择。" : "This chat is unavailable. Choose another chat.");
+        return;
+      }
       setError(
         err instanceof Error && err.message
           ? err.message
@@ -209,7 +224,7 @@ export function ForwardMessageModal({
   const isOpen = open && Boolean(sourceMessage);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || choosing) return;
     function onKeyDown(e: KeyboardEvent) {
       if (isImeComposing(e)) return;
       if (e.key === "Escape" && !submitting) {
@@ -220,9 +235,23 @@ export function ForwardMessageModal({
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [isOpen, onClose, submitting]);
+  }, [isOpen, onClose, submitting, choosing]);
 
   if (!isOpen || typeof document === "undefined") return null;
+
+  if (choosing) return <ChatDestination purpose="forward" conversations={conversations} initialQuery={query}
+    onClose={() => {
+      setChoosing(false);
+      requestAnimationFrame(() => searchInput.current?.focus());
+    }}
+    onChoose={id => {
+      setQuery("");
+      setSelectedId(id);
+      setError(null);
+      setChoosing(false);
+      requestAnimationFrame(() => noteInput.current?.focus());
+    }}
+  />;
 
   return createPortal(
     <>
@@ -277,6 +306,7 @@ export function ForwardMessageModal({
           <div className="chat-forward-search">
             <Search size={15} strokeWidth={1.8} aria-hidden="true" />
             <input
+              ref={searchInput}
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -284,6 +314,10 @@ export function ForwardMessageModal({
               aria-label={t("chat.forward.searchPlaceholder")}
               data-testid="forward-target-search"
             />
+            {query && <button type="button" className="chat-forward-close" aria-label={t("chat.list.clearSearch")}
+              onClick={() => { setQuery(""); searchInput.current?.focus(); }}><X size={14}/></button>}
+            <button type="button" className="text-xs font-semibold text-[var(--im-action)]" disabled={submitting}
+              onClick={() => setChoosing(true)}>{t("firstUse.newChat")}</button>
           </div>
 
           <div
@@ -292,13 +326,14 @@ export function ForwardMessageModal({
             aria-label={t("chat.forward.targetListLabel")}
           >
             {writableTargets.length === 0 ? (
-              <div className="chat-forward-empty">{t("chat.forward.noTargets")}</div>
+              <div className="chat-forward-empty">{t(query.trim() ? "agents.redesign.noResults" : "chat.forward.noTargets")}</div>
             ) : (
               writableTargets.map((conv) => {
                 const isSelected = conv.id === selectedId;
                 return (
                   <button
                     key={conv.id}
+                    ref={isSelected ? selectedOption : undefined}
                     type="button"
                     role="option"
                     aria-selected={isSelected}
@@ -327,6 +362,7 @@ export function ForwardMessageModal({
 
           <div className="chat-forward-footer">
             <textarea
+              ref={noteInput}
               className="chat-forward-note"
               rows={2}
               value={note}

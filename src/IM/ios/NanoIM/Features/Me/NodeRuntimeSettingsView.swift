@@ -152,15 +152,6 @@ struct NodeRuntimeSettingsView: View {
                                 symbol: "exclamationmark.shield",
                                 tone: .warm
                             )
-                            NavigationLink {
-                                ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
-                            } label: {
-                                Text(L("前往模型设置添加模型 API", "Add model API under Models"))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.crewdenSecondaryFull)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 12)
                         }
                     } else {
                         Menu {
@@ -187,6 +178,12 @@ struct NodeRuntimeSettingsView: View {
                         .buttonStyle(.plain)
                         .disabled(saving)
                     }
+                    ModelSetupLink(client: client, nodeID: node.node_id, nodeName: node.name, purpose: .approval) { requested, model in
+                        guard requested == node.node_id, editable else { return }
+                        await load()
+                        guard error == nil, let model, self.capabilities?.models.contains(where: { $0.name == model }) == true else { return }
+                        draft.tool_approval_model = model
+                    }.disabled(saving || loading).padding(.horizontal, 14)
                 }
             } else {
                 Button(L("重试加载", "Retry")) {

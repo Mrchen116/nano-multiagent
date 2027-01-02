@@ -680,6 +680,8 @@ struct ForwardMessageSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var search = ""
+    @State private var creatingChat = false
+    @State private var selecting = false
     @State private var selectedID: String?
     @State private var note = ""
     @State private var sending = false
@@ -779,10 +781,19 @@ struct ForwardMessageSheet: View {
                 }
 
                 Section(L("选择目标会话", "Choose a conversation")) {
+                    Button { creatingChat = true } label: {
+                        Label(L("新建聊天", "New conversation"), systemImage: "square.and.pencil")
+                    }
                     if writableConversations.isEmpty {
-                        Text(L("没有可转发的会话", "No writable conversations available"))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        if let error = store.inbox.listError {
+                            ErrorNotice(message: error)
+                            Button(L("重试", "Retry")) { Task { await store.conversationUpdates.loadConversations() } }
+                        } else if !search.isEmpty {
+                            Button(L("没有匹配的聊天，清空搜索", "No matches. Clear search")) { search = "" }
+                        } else {
+                            Text(L("没有可转发的会话", "No writable conversations available"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     } else {
                         ForEach(writableConversations) { conv in
                             Button {
@@ -803,6 +814,26 @@ struct ForwardMessageSheet: View {
                             }
                             .accessibilityIdentifier("forward.target.\(conv.id)")
                         }
+                    }
+                }
+            }
+            .disabled(sending || selecting)
+            .sheet(isPresented: $creatingChat) {
+                NewChatView(client: store.client, user: store.user) { chat in
+                    creatingChat = false
+                    selecting = true
+                    search = ""
+                    selectedID = nil
+                    Task {
+                        await store.conversationUpdates.loadConversations()
+                        selecting = false
+                        guard store.inbox.listError == nil, chat.isForwardWritable,
+                              writableConversations.contains(where: { $0.id == chat.id }) else {
+                            errorMessage = L("无法确认该聊天可转发，请重新选择。", "Could not confirm this conversation. Choose a destination again.")
+                            return
+                        }
+                        errorMessage = nil
+                        selectedID = chat.id
                     }
                 }
             }
@@ -894,6 +925,10 @@ struct ForwardMessageSheet: View {
             dismiss()
         } catch {
             sending = false
+            if [403, 404].contains((error as? APIError)?.status ?? 0) {
+                selectedID = nil
+                await store.conversationUpdates.loadConversations()
+            }
             errorMessage = error.localizedDescription.isEmpty
                 ? L("转发失败，请重试", "Could not forward message. Please try again.")
                 : error.localizedDescription

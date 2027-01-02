@@ -147,7 +147,14 @@ export function restoreBlockedCapabilities<T extends CapabilityDraft>(
   return next;
 }
 
-function CapabilityToast({ message, anchor, stamp }: { message: string; anchor: HTMLElement | null; stamp: number }) {
+interface Feedback {
+  message: string;
+  anchor: HTMLElement | null;
+  stamp: number;
+  actions: { label: string; run(): void }[];
+}
+
+function CapabilityToast({ message, anchor, stamp, actions }: Feedback) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: 16, top: 16 });
   const [visible, setVisible] = useState(true);
@@ -167,10 +174,32 @@ function CapabilityToast({ message, anchor, stamp }: { message: string; anchor: 
     const hide = () => setVisible(false);
     window.addEventListener("resize", hide);
     window.addEventListener("scroll", hide, true);
-    const timer = window.setTimeout(() => setVisible(false), 2000);
-    return () => { clearTimeout(timer); window.removeEventListener("resize", hide); window.removeEventListener("scroll", hide, true); };
-  }, [anchor, stamp]);
-  return createPortal(<div ref={ref} className="im-capability-toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!visible} style={{ position: "fixed", zIndex: 100000, ...position, width: "max-content", maxWidth: "min(320px, calc(100vw - 32px))", padding: "8px 12px", borderRadius: 7, fontSize: 13, lineHeight: 1.5, color: "white", background: "#303638", boxShadow: "0 4px 16px #0002", pointerEvents: "none", opacity: visible ? 1 : 0, transition: "opacity 150ms ease" }}>{message}</div>, document.body);
+    // Keep the action available while the user is pointing at it or navigating by keyboard.
+    const overlay = ref.current;
+    let timer: number;
+    const scheduleDismissal = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!overlay?.matches(":hover") && !overlay?.contains(document.activeElement)) hide();
+      }, 2000);
+    };
+    scheduleDismissal();
+    overlay?.addEventListener("pointerleave", scheduleDismissal);
+    overlay?.addEventListener("focusout", scheduleDismissal);
+    return () => {
+      window.clearTimeout(timer);
+      overlay?.removeEventListener("pointerleave", scheduleDismissal);
+      overlay?.removeEventListener("focusout", scheduleDismissal);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", hide, true);
+    };
+  }, [anchor, stamp, actions]);
+  return createPortal(<div ref={ref} className="im-capability-toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!visible} style={{ position: "fixed", zIndex: 100000, ...position, width: "max-content", maxWidth: "min(320px, calc(100vw - 32px))", padding: "8px 12px", borderRadius: 7, fontSize: 13, lineHeight: 1.5, color: "white", background: "#303638", boxShadow: "0 4px 16px #0002", pointerEvents: visible && actions.length ? "auto" : "none", opacity: visible ? 1 : 0, transition: "opacity 150ms ease" }}>
+    <span>{message}</span>
+    {visible && actions.map(action => <button key={action.label} type="button" className="ml-2 underline" onClick={() => { setVisible(false); action.run(); }}>
+      {action.label}
+    </button>)}
+  </div>, document.body);
 }
 
 export function useCapabilityEditor<T extends CapabilityDraft | null>(
@@ -181,10 +210,11 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   personal = false,
   page?: string,
   onCommit?: (next: CapabilityDraft, actions: CapabilityAction[]) => void,
+  openSection?: (section: "abilities" | "automation" | "plugins" | "work") => void,
 ) {
   const { t, i18n } = useTranslation();
   const latest = useRef(draft); latest.current = draft;
-  const [toast, setToast] = useState<{ message: string; anchor: HTMLElement | null; stamp: number } | null>(null);
+  const [toast, setToast] = useState<Feedback | null>(null);
   useEffect(() => {
     if (!agentId || !caps) return;
     // Prime the read when the capability editor becomes available; closing still refreshes it.
@@ -213,15 +243,41 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   }, [page]);
   function show(blocks: CapabilityBlock[], anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null) {
     const block = blocks.find(item => !["required_by_feature", "fixed_capability"].includes(item.code)) ?? blocks[0]; if (!block) return;
-    const names = (block.required_by ?? []).map(key => t(caps?.features?.find(f => f.key === key)?.label_i18n ?? key)).join("、");
+    const featureName = (id: string) => t(caps?.features?.find(f => f.key === id)?.label_i18n ?? id);
     const key = blocks.length > 1 && blocks.every(item => ["required_by_feature", "fixed_capability"].includes(item.code)) ? "retained"
       : block.code === "provided_by_plugin" ? (block.plugin ? "providedByPlugin" : "providedByPluginGeneric")
       : block.code === "plugin_requires_manager" ? (block.plugin ? "pluginRequiresManager" : "pluginRequiresManagerGeneric")
       : block.code === "required_by_feature" ? ((block.required_by?.length ?? 0) === 1 ? "requiredByOne" : "requiredByMany")
       : block.code === "active_tasks" ? "activeTasks" : block.code === "active_schedules" ? "activeSchedules"
       : block.code === "fixed_capability" ? "fixed" : block.code === "capability_busy" ? "busy" : "unavailable";
-    const message = t(`agents.capabilityFeedback.${key}`, { feature: names, plugin: block.plugin ?? "" });
-    setToast({ message, anchor, stamp: Date.now() });
+    const message = t(`agents.capabilityFeedback.${key}`, { feature: block.required_by?.map(featureName).join("、"), plugin: block.plugin ?? "" });
+    const zh = i18n.language.startsWith("zh");
+    const actions: Feedback["actions"] = [];
+    const features = block.code === "plugin_requires_manager" ? ["plugin_management"] : block.required_by ?? [];
+    if (features.length && key !== "retained") {
+      for (const feature of features) {
+        const section = feature === "heartbeat" || feature === "cron_scheduling" ? "automation" : "abilities";
+        actions.push({
+          label: features.length > 1 ? featureName(feature) : zh ? "查看功能" : "View feature",
+          run() {
+            if (page !== section) openSection?.(section);
+            requestAnimationFrame(() => {
+              const target = document.getElementById(`feature-${feature}`);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView?.({ block: "center" });
+            });
+          },
+        });
+      }
+    } else if (openSection && block.code === "provided_by_plugin") {
+      actions.push({ label: zh ? "查看插件" : "View plugins", run: () => openSection("plugins") });
+    } else if (openSection && block.code === "active_schedules") {
+      actions.push({ label: zh ? "查看定时任务" : "View schedules", run: () => openSection("automation") });
+    } else if (openSection && latest.current?.work_mode === "global" &&
+      (block.code === "active_tasks" || block.code === "capability_busy")) {
+      actions.push({ label: zh ? "查看工作" : "View work", run: () => openSection("work") });
+    }
+    setToast({ message, anchor, stamp: Date.now(), actions });
   }
   function apply(actions: CapabilityAction[]) {
     const anchor = interactionAnchor.current ?? document.activeElement as HTMLElement | null;
@@ -332,5 +388,5 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     setDraft(current => current ? restoreBlockedCapabilities(current, blocks, caps, personal) : current);
     show(blocks); return true;
   }
-  return { apply, toggleTool, skills, reject, cancelChecks, toast: toast ? <CapabilityToast {...toast} /> : null };
+  return { apply, toggleTool, skills, reject, cancelChecks, toast: toast ? <CapabilityToast key={toast.stamp} {...toast} /> : null };
 }

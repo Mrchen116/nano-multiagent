@@ -176,6 +176,7 @@ struct AgentConfigView: View {
     @State private var leavingForChat = false
     @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var capabilityToast: CapabilityToastMessage?
@@ -362,7 +363,7 @@ struct AgentConfigView: View {
                             online: lifecycleContact?.status == "online" && !deleting,
                             hasUnsavedChanges: $roleHasUnsavedChanges
                         )
-                        modelAndEngineSection(config)
+                        modelAndEngineSection(config).id("runtime-settings")
                         ownershipSection(config)
                         connections
                     case .abilities:
@@ -410,6 +411,9 @@ struct AgentConfigView: View {
                 }
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
+            .onChange(of: runtimeCheck.issue) { _, issue in
+                if issue != nil { proxy.scrollTo("runtime-settings", anchor: .top) }
+            }
             .onChange(of: jumpToDeletionTrigger) { _, _ in
                 withAnimation { proxy.scrollTo("hero-deletion-section", anchor: .top) }
             }
@@ -829,6 +833,19 @@ struct AgentConfigView: View {
         }.font(.footnote).buttonStyle(.borderless).padding(14)
     }
 
+    private func setupLink(_ purpose: ModelSetupLink.Purpose) -> some View {
+        ModelSetupLink(client: client, nodeID: runtimeNode, nodeName: lifecycleContact?.node_name ?? config?.node_name ?? personalComputerName, purpose: purpose) { requested, model in
+            guard requested == runtimeNode else { return }
+            await loadFullSettings()
+            guard requested == runtimeNode, ready && nodeOnline && !conflicted && config?.owner_id == lifecycleUserID, let capabilities, let model else { return }
+            if !draft.useConfiguredModel(model, fallback: purpose == .fallback, capabilities: capabilities) {
+                error = L("请从最新列表选择有效的模型，主模型和备用模型不能重复。", "Choose an available model. Primary and fallback models must be distinct.")
+            }
+        }
+        .disabled(configurationDisabled || config?.owner_id != lifecycleUserID)
+        .padding(.horizontal, 14)
+    }
+
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
@@ -845,12 +862,13 @@ struct AgentConfigView: View {
             : L("主引擎负责对话和决策。", "The main engine handles conversations and decisions.")) {
             if global { connectionControls(config) }
             if capabilities != nil {
-                RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
+                RuntimePicker(catalog: catalog, runtime: draft.main_runtime, client: client, nodeID: runtimeNode,
+                              refresh: { await loadFullSettings() },
                               computer: lifecycleContact?.node_name ?? config.node_name ?? personalComputerName ?? config.node_id ?? "") {
                     draft.switchMainRuntime(to: $0)
                     if let capabilities { draft.revalidateModel(in: capabilities) }
                 }
-                .disabled(configurationDisabled)
+                .disabled(configurationDisabled || config.owner_id != lifecycleUserID)
                 .task(id: config.node_id) {
                     // PA contacts omit computer names even for their owner.
                     personalComputerName = nil
@@ -898,6 +916,7 @@ struct AgentConfigView: View {
             .buttonStyle(.plain)
             .disabled(modelCapabilities == nil || basicDisabled)
 
+            if !isExternalCli { setupLink(.primary) }
             CrewdenDivider()
 
             // Reasoning effort
@@ -984,6 +1003,7 @@ struct AgentConfigView: View {
                                 .background(NanoTheme.softAccent, in: Capsule())
                         }
                         .disabled(modelCapabilities == nil || candidates.isEmpty || basicDisabled)
+                        setupLink(.fallback)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
@@ -1651,6 +1671,14 @@ struct AgentConfigView: View {
         saved = false
     }
 
+    private func showDependency(_ block: CapabilityBlock) {
+        let owned = lifecycleUserID != nil && config?.owner_id == lifecycleUserID
+        capabilityToast = .blocked(block, client: client, agentID: owned ? agentID : nil,
+                                   draft: $draft, capabilities: capabilities, personal: personal,
+                                   openChat: { id in openURL(client.baseURL.appendingPathComponent("chat").appendingPathComponent(id)) },
+                                   change: changeCapabilities)
+    }
+
     private func changeCapabilities(_ actions: [CapabilityAction]) {
         guard let action = actions.first else { return }
         capabilityToast = nil
@@ -1659,7 +1687,7 @@ struct AgentConfigView: View {
         var candidate = draft
         let blocks = candidate.changeCapabilities(actions, capabilities: capabilities, personal: personal)
         if let block = blocks.first {
-            capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+            showDependency(block)
             return
         }
         candidate.tool_allowlist = candidate.sanitizeStaticTools(personal: personal, capabilities: capabilities)
@@ -1687,7 +1715,7 @@ struct AgentConfigView: View {
                 let usage: CapabilityUsage = try await client.get(agentPath(agentID) + "/capability-usage")
                 guard !Task.isCancelled else { return }
                 if let block = usage.blocks(removing: removed).first {
-                    capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+                    showDependency(block)
                     return
                 }
                 // Apply against the current draft so unrelated edits survive the request.
@@ -1696,7 +1724,7 @@ struct AgentConfigView: View {
                 next.tool_allowlist = next.sanitizeStaticTools(personal: personal, capabilities: capabilities)
                 draft = next
                 if let block = blocks.first {
-                    capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+                    showDependency(block)
                     return
                 }
                 if immediateCommit {
@@ -1753,7 +1781,7 @@ struct AgentConfigView: View {
             },
             onBlocksRejected: { blocks in
                 if let block = blocks.first {
-                    self.capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + self.actionAnchor(block))
+                    self.showDependency(block)
                 }
                 self.reprojectCapabilityDraft()
             },
@@ -1974,7 +2002,7 @@ struct AgentConfigView: View {
             }
             if let blocks = (error as? APIError)?.blocks, let block = blocks.first, let capabilities {
                 draft.restoreCapabilities(blocks, capabilities: capabilities, personal: personal)
-                capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
+                showDependency(block)
                 return .blocked
             } else {
                 pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError)
@@ -2004,7 +2032,6 @@ struct AgentConfigView: View {
         }
     }
 
-    private func actionAnchor(_ block: CapabilityBlock) -> String { block.target.name }
 
     private func reconcile() async {
         busy = true; defer { busy = false }
@@ -2046,7 +2073,7 @@ struct AgentConfigView: View {
     }
 }
 
-private struct AgentFeatureRows: View {
+struct AgentFeatureRows: View {
     let title: String
     let features: [AgentFeature]
     let resolvedFeatures: [String: Bool]
@@ -2604,8 +2631,13 @@ func agentSkillGroupName(_ group: String) -> String {
 struct RuntimePicker: View {
     let catalog: MainRuntimeCatalog
     let runtime: String
+    let client: IMClient
+    let nodeID: String
+    let refresh: () async -> Void
     let computer: String
     let select: (String) -> Void
+    @State private var checking = false
+    @State private var failure: String?
 
     var body: some View {
         if catalog.hasReadyRuntime {
@@ -2622,9 +2654,26 @@ struct RuntimePicker: View {
                 }
             }
             .buttonStyle(.plain)
-        } else {
-            RuntimeRecovery(catalog: catalog, computer: computer).padding(.horizontal, 14)
         }
+        DisclosureGroup(L("配置引擎", "Set up engines")) {
+            RuntimeRecovery(catalog: catalog, computer: computer)
+            if runtime != "dsh" {
+                ModelSetupLink(client: client, nodeID: nodeID, nodeName: computer, purpose: .builtIn, selectEnabled: false) { _, _ in
+                    await refresh()
+                }
+            }
+            if let failure { ErrorNotice(message: failure) }
+            Button(checking ? L("正在检测…", "Checking…") : L("重新检测", "Check again")) {
+                checking = true
+                failure = nil
+                Task {
+                    do { _ = try await client.refreshNodeWorkers(nodeID: nodeID) }
+                    catch { failure = agentError(error) }
+                    await refresh()
+                    checking = false
+                }
+            }.disabled(checking)
+        }.font(.subheadline).padding(.horizontal, 14).padding(.vertical, 8)
     }
 
     @ViewBuilder private func option(_ id: String, title: String) -> some View {
@@ -2660,8 +2709,7 @@ private struct RuntimeRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(L("「\(computer)」暂无可用引擎", "No engines available on \(computer)")).fontWeight(.medium)
-            Text(L("内置引擎 · 请先在模型服务中添加 API", "Built-in engine · Add an API in Model services"))
+            Text(L("请在「\(computer)」安装或登录所需引擎。自定义 ACP 请在电脑端的引擎设置中添加。", "Install or sign in to the engine on \(computer). Add custom ACP engines in desktop settings.")).fontWeight(.medium)
             ForEach(catalog.external) { item in
                 Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: catalog.external) + " · " + action(item))
             }
@@ -2671,6 +2719,7 @@ private struct RuntimeRecovery: View {
     }
 
     private func action(_ item: WorkerRuntimeCatalogItem) -> String {
+        if item.ready_for_main == true { return L("可用", "Ready") }
         switch item.unready_reason {
         case "not_installed": return L("未安装，请在电脑上安装", "Install the missing tool")
         case "not_logged_in": return L("未登录，请在电脑上登录", "Sign in to continue")

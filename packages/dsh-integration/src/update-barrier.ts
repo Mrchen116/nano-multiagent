@@ -24,6 +24,9 @@ export class UpdateBarrier {
   /** Whether new runtime admissions must wait for the owning update operation. */
   get held(): boolean { return !!this.current; }
 
+  /** Only model maintenance can stage routes while its own idle barrier is held. */
+  get modelEdit(): boolean { return this.current?.operationId.startsWith('models:') === true; }
+
   /** Try to freeze every live Agent, including children; busy work is left running. */
   prepare(operationId: string): Promise<{ ready: boolean }> {
     if (this.current) return this.current.operationId === operationId ? this.current.preparing : Promise.resolve({ ready: false });

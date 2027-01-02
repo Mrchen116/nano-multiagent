@@ -207,6 +207,25 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     useAuthStore.getState().setSession({ access_token: TEST_ACCESS_TOKEN, user: TEST_AUTH_USER });
   });
 
+  it("names every feature using a locked tool and focuses the chosen one without saving", async () => {
+    renderAgentConfig({ personal: true });
+    await userEvent.click(await screen.findByRole("button", { name: "管理工具" }));
+    await userEvent.click(screen.getByRole("button", { name: "task_graph" }));
+    expect(await screen.findByRole("button", { name: "任务图" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "主动筹划" }));
+    const planning = screen.getByRole("checkbox", { name: "主动筹划" });
+    await waitFor(() => expect(planning).toHaveFocus());
+    expect(planning).toBeChecked();
+    const graph = screen.getByRole("checkbox", { name: "任务图" });
+    expect(graph).toBeChecked();
+
+    await userEvent.click(screen.getByRole("button", { name: "task_graph" }));
+    await userEvent.click(screen.getByRole("button", { name: "任务图" }));
+    await waitFor(() => expect(graph).toHaveFocus());
+    expect(graph).toBeChecked();
+    expect(updateCalls).toHaveLength(0);
+  });
+
   it("renders proactive_planning on PA, blocks turning off task_graph first with toast, and saves without leaking personal_agent", async () => {
     renderAgentConfig({ personal: true });
 
@@ -231,6 +250,9 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     expect(taskGraphCheckbox).toBeChecked();
     expect(await screen.findByText("请先关闭「主动筹划」")).toBeInTheDocument();
 
+    await userEvent.click(screen.getByRole("button", {name: "查看功能"}));
+    await waitFor(() => expect(proactiveCheckbox).toHaveFocus());
+    expect(proactiveCheckbox).toBeChecked();
     await userEvent.click(proactiveCheckbox);
     await waitFor(() => expect(proactiveCheckbox).not.toBeChecked());
     expect(taskGraphCheckbox).toBeChecked();

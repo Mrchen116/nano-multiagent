@@ -531,6 +531,8 @@ export class LocalWorkers {
     });
   }
 
+  /** Refresh model identities without waiting for unrelated CLI probes. */
+  setRegisteredDshModels(models:readonly RegisteredDshModelDescriptor[]) { this.registeredDshModels = [...models]; }
   /** Replace node-owned worker catalog, registered DSH models, and custom ACP launch definitions for this partition. */
   setWorkerCatalog(
     catalog: readonly WorkerRuntimeCatalogItem[],
@@ -539,7 +541,7 @@ export class LocalWorkers {
   ): void {
     this.workerCatalog = [...catalog];
     if (registeredDshModels !== undefined) {
-      this.registeredDshModels = [...registeredDshModels];
+      this.setRegisteredDshModels(registeredDshModels);
     }
     if (acpWorkers !== undefined) {
       this.acpWorkers = new Map(acpWorkers.map(item => [item.id, item]));

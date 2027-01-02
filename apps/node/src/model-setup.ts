@@ -1,3 +1,5 @@
+import {registeredDshModelDescriptors} from './worker-models.js';
+import {modelUsage, type ModelRoute} from './model-references.js';
 import { rejectSecretEcho } from './node-secrets.js';
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
@@ -27,6 +29,7 @@ import {
 } from './model-types.js';
 
 interface Runtime {
+  holdModelRoutes?(operationId:string):Promise<() => Promise<void>>;
   request(method: string, params: unknown): Promise<unknown>;
   onNotification(listener: NotificationListener): () => void;
 }
@@ -37,12 +40,12 @@ interface PublicError {
   failed_model?: string;
   dependencies?: { agent_id: string; display_name: string }[];
 }
-interface Operation { id: string; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
+interface Operation { id: string; changed_agents?:string[]; phase?: 'verified'|'unverified'|'applying'; unverified?:boolean; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
 export interface DiscoveredModel { id: string; name?: string; context_window?: number; max_tokens?: number; input?: ('text' | 'image')[] }
 export type SetupRequest = NodeParams<'node.setup.request'>;
 interface CredentialRecord { kind: string; key?: string }
 interface Credential { record?: CredentialRecord | null; legacyRecord?: CredentialRecord | null; preserve?: boolean }
-interface Rollback extends Credential { provider: string; providers: Record<string, unknown> }
+interface Rollback extends Credential { routes?:ModelRoute[]; provider: string; providers: Record<string, unknown> }
 
 const SUPPORTED_PROTOCOLS = new Set<ModelProtocol>([
   'openai-completions',
@@ -141,7 +144,7 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
   const official = effectiveDshProvider(provider) === DEEPSEEK_OFFICIAL;
   return provider.models.filter(model => {
     const old = existing.get(model.id ?? model.name);
-    return !old || old.context_window !== model.context_window || (!official && old.max_tokens !== model.max_tokens)
+    return !old || old.name !== model.name || old.context_window !== model.context_window || (!official && old.max_tokens !== model.max_tokens)
       || !isDeepStrictEqual(old.input, model.input)
       || !isDeepStrictEqual(isLegacyNativeProbe(old, previous) ? undefined : projectReasoningEfforts(old),
         projectReasoningEfforts(model));
@@ -150,6 +153,9 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
 
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
+  // IM can miss a terminal receipt if a later edit starts before the next poll.
+  // A clean registration re-seeds the mirror when the node process restarts.
+  private readonly migratedAgents = new Set<string>();
   private operation?: Operation;
   private privateLoginId?: string;
   private activeAction?: SetupRequest['action'];
@@ -277,9 +283,11 @@ export class ModelSetup {
       ).catch(() => undefined);
     }
     const llm = this.configuration.value.llm;
+    const usage = modelUsage(this.configuration);
     const cachedReasoning = this.getCachedModelReasoning?.();
     const deepSeekModels = this.currentDeepSeekModels();
     return {
+      usage_revision: usage.revision,
       revision: this.configuration.modelRevision,
       supports_reply_limit: true as const,
       services: llm.providers.map(provider => ({
@@ -299,6 +307,7 @@ export class ModelSetup {
           const fallback = facts?.reasoning ?? cachedReasoning?.[`${route}\u0000${id}`];
           return {
             name: model.name, id, display_name: model.display_name,
+            usage: usage.usages.get(model.name) ?? [],
             ...(official ? officialCapabilities(model, facts)
               : {context_window: model.context_window, max_tokens: model.max_tokens, input: model.input}),
             reasoning: official && deepSeekModels && !facts ? undefined : resolveModelReasoning(model, provider, fallback),
@@ -333,7 +342,9 @@ export class ModelSetup {
     if (this.privateLoginId===operation.id && operation.state==='waiting') {
       return {protected_login:true,operation:protectedRequest ? {...operation} : {id:operation.id,state:operation.state}};
     }
-    return {operation:{...operation}};
+    const changed_agents = this.configuration.value.agents
+      .filter(agent => this.migratedAgents.has(agent.agent_id)).map(agent => agent.agent_id);
+    return {operation:{...operation, ...(changed_agents.length && {changed_agents})}};
   }
   private async discover(input: Extract<SetupRequest, { action: 'discover' }>): Promise<DiscoveredModel[]> {
     const base = input.base_url?.trim();
@@ -412,6 +423,8 @@ export class ModelSetup {
       if ((source === 'custom' || input.protocol) && !SUPPORTED_PROTOCOLS.has(input.protocol as ModelProtocol)) invalid('Choose an API protocol');
       const effectiveProtocol = input.protocol ?? previous?.protocol;
       if (!input.models?.length) invalid('Add at least one model');
+      const reserved = new Set(current.providers.flatMap(p => p.models.map(m => m.name)));
+      const claimed = new Set<string>();
       const ids = new Set<string>();
       const models: ModelDefinition[] = input.models!.map(model => {
         const id = model.id?.trim();
@@ -419,14 +432,21 @@ export class ModelSetup {
         ids.add(id);
         for (const count of [model.context_window, model.max_tokens, model.reply_limit ?? undefined]) if (count !== undefined && (!Number.isSafeInteger(count) || count <= 0)) invalid('Token limits must be positive whole numbers');
         if (model.input && (!model.input.length || model.input.some(value => !['text', 'image'].includes(value)))) invalid('Choose text or image model input');
-        const old = previous?.models.find(item => (item.id ?? item.name) === id);
+        const old = previous?.models.find(item => model.original_name !== undefined
+          ? item.name === model.original_name : (item.id ?? item.name) === id);
+        if (model.original_name !== undefined && (!old || !input.usage_revision)) invalid('Check this model against the current service.');
+        if (old && claimed.has(old.name)) invalid('The same model cannot be edited twice.');
+        const preferred = name + '/' + id;
+        const identity = old?.name ?? (reserved.has(preferred) ? name + '/' + randomUUID() : preferred);
+        claimed.add(identity);
         const nextModel: ModelDefinition = {
           ...old,
-          name: old?.name ?? `${name}/${id}`,
+          name: identity,
           id,
           display_name: model.display_name?.trim() || undefined,
         };
-        if (isLegacyNativeProbe(nextModel, previous)) delete nextModel.reasoning;
+        if (old && (old.id ?? old.name) !== id) delete nextModel.observed_reasoning;
+        if ((old && isLegacyNativeProbe(old, previous)) || isLegacyNativeProbe(nextModel, previous)) delete nextModel.reasoning;
         if (source === DEEPSEEK_OFFICIAL) {
           const facts = this.currentDeepSeekModels()?.find(item => item.id === id) ?? bundledOfficial.models.find(item => item.id === id);
           // Older forms echo prefilled values. Omission keeps stored limits;
@@ -474,7 +494,8 @@ export class ModelSetup {
     if (input.action !== 'remove') providers.splice(previous ? current.providers.indexOf(previous) : providers.length, 0, provider);
     const names = new Set(providers.flatMap(item => item.models.map(model => model.name)));
     const next = { ...current, providers, default_model: names.has(current.default_model) ? current.default_model : providers[0]?.models[0]?.name ?? '' };
-    this.configuration.assertModelUpdate(next, input.revision!);
+    if (names.size !== providers.flatMap(item => item.models).length) invalid('Model names must be unique.');
+    this.configuration.assertModelUpdate(next, input.revision!,input);
     const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
     this.privateLoginId = protectedRequest && input.action === 'login' ? operation.id : undefined;
     this.operation = operation;
@@ -539,6 +560,8 @@ export class ModelSetup {
     }
   }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
+    let release: (() => Promise<void>) | undefined;
+    let changedAgents: string[] = [];
     let loginTested = false;
     let tested: string[] = [];
     let verifiedModels: CatalogEntry['models'] | undefined;
@@ -609,15 +632,25 @@ export class ModelSetup {
           }
           if (input.action === 'verify_save' && tested.length) await this.awaitConfirmation(operation,signal);
         }
+        // The verifier already compares effective credentials, connection and model capabilities.
+        // Appending an independent model must not reserve unrelated running sessions.
+        const retained = new Set(provider.models.map(m=>m.name));
+        const touchesExisting = !saving || previous?.models.some(m=>!retained.has(m.name) || tested.includes(m.name));
         signal.throwIfAborted();
         await this.configuration.persistModels(next, input.revision, {
-          apply: async () => {
+          apply: async (routes, prior) => {
             signal.throwIfAborted();
             this.committing = true;
             // Detach reads which could see a staged key, including on rollback.
             if (resetCatalog && this.deepSeekCatalog) this.deepSeekCatalog = { ...this.deepSeekCatalog };
+            if (touchesExisting || routes.length) release = await this.runtime.holdModelRoutes?.(operation.id);
             this.rollback = { provider: route, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
             await this.requestRuntime('model.setup.stage', { id: operation.id, provider: route, providers: profiles, ...(writeKey && key ? { api_key: key } : {}) });
+            if (touchesExisting || routes.length) {
+              this.rollback.routes = prior;
+              await this.requestRuntime('model.setup.routes',{routes,registeredDshModels:registeredDshModelDescriptors({...this.configuration.value,llm:next})});
+              changedAgents = routes.filter((item,i)=>item.revision !== prior[i]!.revision).map(item=>item.agentId);
+            }
           },
           rollback: async () => {
             try { await this.recover(); } catch {
@@ -628,7 +661,7 @@ export class ModelSetup {
               });
             }
           },
-        });
+        }, input);
         this.rollback = undefined;
       }
       // A cancelled or rolled-back draft must never publish its key's private model list.
@@ -646,16 +679,19 @@ export class ModelSetup {
         this.verified = {id:operation.id, revision:this.configuration.modelRevision, expires:Date.now()+120_000,
           models:tested};
       }
+      for (const agentId of changedAgents) this.migratedAgents.add(agentId);
       this.operation = { id: operation.id, state: 'succeeded', ...(operation.unverified && {unverified:true}) };
     } catch (error) {
       if (loginTested) await this.runtime.request('model.setup.finish', { commit: false }).catch(() => {});
       this.operation = signal.aborted ? { id: operation.id, state: 'cancelled' } : { id: operation.id, state: 'failed', error: publicError(error), message: publicError(error).message };
-    } finally { delete input.api_key; }
+    } finally { delete input.api_key; await release?.(); }
   }
   /** Restore an interrupted live apply before restarted Agent sessions may resume. */
   async recover(): Promise<void> {
     if (!this.rollback) return;
-    await this.runtime.request('model.setup.restore', this.rollback);
+    const {routes,...snapshot} = this.rollback;
+    await this.runtime.request('model.setup.restore', snapshot);
+    if (routes) await this.runtime.request('model.setup.routes',{routes,restoring:true,registeredDshModels:registeredDshModelDescriptors(this.configuration.value)});
     this.rollback = undefined;
     this.restored?.();
     this.restored = undefined;

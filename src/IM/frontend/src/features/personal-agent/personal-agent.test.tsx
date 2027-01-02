@@ -203,7 +203,7 @@ it('offers model settings when a pending assistant has no usable engine',async()
  vi.mocked(api.createPersonalAgent).mockRejectedValue(Object.assign(new Error('unavailable'),{code:'main_runtime_unavailable'}));
  mount(<PersonalAgentDialog state={{...state,creation:{request_key:'resume'}}} nodes={[]} onClose={()=>{}} onCreated={()=>{}}/>);
  await userEvent.click(screen.getByRole('button',{name:'Retry setup'}));
- expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models');
+ expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models?node=n1');
 });
 
 it('updates the dialog warning when switching computers without changing the automatic engine choice',async()=>{
@@ -247,7 +247,7 @@ it('does not probe while loading or when the selected node has no usable engine'
  const submit=screen.getByRole('button',{name:'Create personal assistant'});
  expect(submit).toBeDisabled();
  await act(async()=>release());
- expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models');
+ expect(await screen.findByRole('link',{name:'connect a model service'})).toHaveAttribute('href','/settings/models?node=n1');
  expect(submit).toBeDisabled();
  expect(verifyRuntime).not.toHaveBeenCalled();
  expect(api.createPersonalAgent).not.toHaveBeenCalled();

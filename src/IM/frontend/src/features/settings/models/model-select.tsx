@@ -61,13 +61,14 @@ export function ModelSelect({
   placeholder?: string;
   triggerClassName?: string;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const safeOptions = options.filter(option => option.value.length > 0);
   const selectedOption = safeOptions.find(option => option.value === value);
   const currentValue = selectedOption ? value : undefined;
 
   return (
     <Select.Root value={currentValue} onValueChange={onValueChange} disabled={disabled}>
-      <Select.Trigger
+      <Select.Trigger ref={trigger}
         id={id}
         aria-label={ariaLabel}
         className={`model-select-trigger${triggerClassName ? ` ${triggerClassName}` : ''}`}
@@ -84,7 +85,7 @@ export function ModelSelect({
           <ChevronDown size={15} strokeWidth={1.8} />
         </Select.Icon>
       </Select.Trigger>
-      <Select.Portal>
+      <Select.Portal container={trigger.current?.closest('.setup-sheet') as HTMLElement | null}>
         <Select.Content
           className="model-select-content"
           position="popper"
@@ -446,7 +447,7 @@ export function ModelIdCombobox({
           <ChevronDown size={15} strokeWidth={1.8} />
         </button>
       </div>
-      {menuNode && typeof document !== 'undefined' ? createPortal(menuNode, document.body) : menuNode}
+      {menuNode && typeof document !== 'undefined' ? createPortal(menuNode, rootRef.current?.closest('.setup-sheet') ?? document.body) : menuNode}
     </div>
   );
 }

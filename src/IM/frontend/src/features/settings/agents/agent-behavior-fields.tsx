@@ -263,6 +263,7 @@ interface ScopeFieldProps {
   nodeId?: string | null;
   offline?: boolean;
   returnTo?: string;
+  onConfigureGuardrailApi?: () => void;
   readOnly?: boolean;
   onChange: (scope: CollaborationScope) => void;
 }
@@ -278,6 +279,7 @@ export function CollaborationScopeField({
   nodeId,
   offline,
   returnTo,
+  onConfigureGuardrailApi,
   readOnly,
   onChange,
 }: ScopeFieldProps) {
@@ -293,6 +295,7 @@ export function CollaborationScopeField({
       nodeId={nodeId}
       offline={offline}
       returnTo={returnTo}
+      onConfigureGuardrailApi={onConfigureGuardrailApi}
       onSwitchToPrivate={!readOnly ? () => onChange("owner_only") : undefined}
     />
   ) : null;

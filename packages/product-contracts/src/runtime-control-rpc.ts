@@ -263,6 +263,9 @@ export const modelControl = {
   'model.setup.sync':rpc(providerSnapshot,none),
   'model.setup.credential':rpc(input({provider:id}),z.union([z.object({preserve:z.literal(true)}),z.object({record:record.nullable(),legacyRecord:record.nullable().optional()})])),
   'model.setup.restore':rpc(input({provider:id,providers,record:record.nullish(),legacyRecord:record.nullish(),preserve:bool.optional()}),none),
+  'model.setup.routes':rpc(input({routes:z.array(agentConfig.pick({
+    agentId:true,revision:true,provider:true,model:true,reasoningEffort:true,modelFallbacks:true,workerPolicy:true,
+  }).extend({reviewer:approval.shape.reviewer})),registeredDshModels:z.array(registeredDshModelSchema)}),none),
   'model.setup.stage':rpc(setupCandidate,none),
   'model.setup.test':rpc(setupCandidate,z.object({cancelled:bool.optional(),resolved_models:z.array(resolvedModel).optional(),deepseek_models:z.array(catalogModel).optional()})),
   'model.setup.finish':rpc(input({commit:bool}),z.null()),

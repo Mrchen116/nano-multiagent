@@ -579,7 +579,7 @@
     "resizeList": "Resize agents list (double-click to reset)",
     "capabilityFeedback": {
       "requiredByOne": "Turn off “{{feature}}” first",
-      "requiredByMany": "Turn off the features using this capability first",
+      "requiredByMany": "First turn off these features",
       "retained": "Required capabilities were kept; other selections were cleared",
       "activeTasks": "Pause or finish active and waiting tasks before turning off Task",
       "activeSchedules": "Disable or delete active schedules before turning off Cron",

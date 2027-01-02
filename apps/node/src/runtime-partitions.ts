@@ -1,3 +1,4 @@
+import {ModelSetupError} from './model-types.js';
 import {modelControl, type ControlResult, type NotificationListener} from '@nano/product-contracts/runtime-rpc';
 import type { AgentConfiguration, RuntimePort, SessionBinding } from '@nano/product-contracts';
 import {decodeRuntimeInput, decodeRuntimeResult, isRuntimeMethod, type RuntimeInput, type RuntimeMethod,
@@ -490,6 +491,25 @@ export class RuntimePartitions {
   private attachHandler(partition: RuntimePartition, method: string, handler: (params: unknown) => unknown | Promise<unknown>) {
     partition.runtime.handle(method, async params => { this.validateOrigin(partition, params); return this.execution(object(params), () => handler(params)); });
   }
+  /** Reserve idle DSH hosts before replacing their shared provider and credential snapshot. */
+  async holdModelRoutes(id:string) {
+    const operationId = 'models:' + id;
+    const hosts = [...this.partitions.values()].filter(p=>p.key !== 'cli-main' && p.state !== 'dormant');
+    const release = async () => {
+      await Promise.all(hosts.filter(host=>host.runtime.available).map(host=>
+        host.runtime.request('update.release',{operationId}).catch(this.options.onError)));
+    };
+    try {
+      for (const host of hosts) {
+        if (this.options.configurationBusy?.() || !object(await host.runtime.request('update.prepare',{operationId})).ready)
+          throw new ModelSetupError('busy','An assistant is working or being updated. Try again when it is idle.');
+      }
+      return release;
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
   /** Node maintenance also uses host-private methods through this internal entry. */
   async request(method: string, params: unknown): Promise<unknown> {
     if (isRuntimeMethod(method)) return this.product.request(method, decodeRuntimeInput(method, params));
@@ -543,6 +563,28 @@ export class RuntimePartitions {
       const dshPartitions = [...this.partitions.values()].filter(
         p => p.key !== 'cli-main' && p.state !== 'dormant',
       );
+      if (method === 'model.setup.routes') {
+        // The restore flag belongs to this coordinator only. Offline children will
+        // initialize from the restored Agent configs, and cannot acknowledge an RPC.
+        const {restoring, ...changes} = value;
+        const {routes,registeredDshModels} = modelControl['model.setup.routes'].input.parse(changes);
+        for (const partition of dshPartitions) {
+          if (restoring && !partition.runtime.available) continue;
+          const local = routes.filter(route => this.agents.get(route.agentId) === partition);
+          await partition.runtime.request(method,{routes:local,registeredDshModels}).catch(error => {
+            if (!restoring || partition.runtime.available) throw error;
+          });
+        }
+        for (const {reviewer,...route} of routes) {
+          const partition = this.forAgent(route.agentId);
+          for (const config of [...this.options.agents,...partition.agents]) {
+            if (config.agentId !== route.agentId) continue;
+            Object.assign(config,route,{reasoningEffort:route.reasoningEffort});
+            if (config.approval) config.approval.reviewer = reviewer;
+          }
+        }
+        return {};
+      }
       if (method === 'model.setup.stage' && !dshPartitions.every(p => p.runtime.available)) {
         throw new Error('A runtime is unavailable for model configuration');
       }
