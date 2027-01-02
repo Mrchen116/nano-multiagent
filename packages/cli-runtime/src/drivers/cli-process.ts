@@ -254,11 +254,11 @@ export class CliProcess {
     );
   }
 
-  async request<T>(id: string | number, frame: unknown, action: string) {
+  async request<T>(id: string | number, frame: unknown, action: string, timeout?: number) {
     const response = Promise.withResolvers<unknown>();
     this.pending.set(id, response);
     try {
-      const [, result] = await acknowledged(Promise.all([this.write(frame), response.promise]), action);
+      const [, result] = await acknowledged(Promise.all([this.write(frame), response.promise]), action, timeout);
       return result as T;
     } finally {
       this.pending.delete(id);

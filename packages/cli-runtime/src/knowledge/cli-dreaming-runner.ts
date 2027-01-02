@@ -49,6 +49,7 @@ import {
   MEMORY_INDEX_FILENAME,
 } from './memory-index.js';
 import { roleDocument, roleLimit } from './role-document.js';
+import { createMacOsSleepInhibitor, type SleepInhibitor } from './sleep-inhibitor.js';
 
 export const DEFAULT_CLI_DREAMING_TIMEOUT_MS = 60 * 60 * 1000;
 const CLI_DREAMING_TIMEOUT_CODE = 'dreaming_timeout';
@@ -142,6 +143,8 @@ export interface CliDreamingRunnerOptions {
   timeoutMs?: number;
   /** Optional grace window after timeout abort before force-releasing locks (default min(5s, max(50ms, timeoutMs))). */
   abortGraceMs?: number;
+  /** Optional sleep inhibitor held while Dreaming runs are active (defaults to macOS caffeinate helper). */
+  sleepInhibitor?: SleepInhibitor;
 }
 
 export interface CliDreamingRunResult {
@@ -653,10 +656,12 @@ export class CliDreamingRunner {
   private readonly inFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly tickInFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly cleanups = new Map<string, Set<Promise<void>>>();
+  private readonly sleepInhibitor: SleepInhibitor;
   private nowFn: () => number;
 
   constructor(private readonly options: CliDreamingRunnerOptions) {
     this.nowFn = options.now ?? (() => Date.now());
+    this.sleepInhibitor = options.sleepInhibitor ?? createMacOsSleepInhibitor();
   }
 
   /** Switch to a monotonic logical clock for isolated E2E runs. */
@@ -996,6 +1001,7 @@ export class CliDreamingRunner {
       rejectTask = reject;
     });
     this.inFlight.set(agentId, task);
+    const releaseSleepAssertion = this.sleepInhibitor.acquire();
     // Subscribe once at admission. A close rejection can settle before an existing
     // waiter gets another turn to look up the cleanup after the receipt.
     const pending = this.cleanups.get(agentId) ?? new Set<Promise<void>>();
@@ -1017,6 +1023,7 @@ export class CliDreamingRunner {
       request?.signal?.removeEventListener('abort', forwardAbort);
     };
     const releaseInFlight = () => {
+      releaseSleepAssertion();
       if (this.inFlight.get(agentId) === task) this.inFlight.delete(agentId);
     };
     const finish = (outcome: { ok: true; value: CliDreamingRunResult } | { ok: false; error: unknown }) => {

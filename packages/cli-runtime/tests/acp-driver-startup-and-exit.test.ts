@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
 import { openCliWorker, type CliWorkerOptions } from '../src/drivers/drivers.js';
+import { ACP_SESSION_NEW_TIMEOUT_MS } from '../src/drivers/acp-driver-helpers.js';
 
 describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and premature exit-0 diagnostics', () => {
   let cwd: string;
@@ -199,5 +200,63 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
     await expect.poll(() => onEnd.mock.calls.length).toBe(1);
     expect(onEnd.mock.calls[0]?.[1]).toBe('failed');
     expect(onEnd.mock.calls[0]?.[2]).toMatch(/exited \(0\): Received signal terminated.*before completing the active turn/i);
+  });
+
+  it('uses a 90s default session/new timeout and retries once on a fresh subprocess when session/new times out', async () => {
+    expect(ACP_SESSION_NEW_TIMEOUT_MS).toBe(90_000);
+
+    const cli = await spawnFakeAgy(
+      `
+      const answer = (id, result) => emit({ jsonrpc: '2.0', id, result });
+      if (m.method === 'initialize') answer(m.id, { protocolVersion: 1, agentCapabilities: {} });
+      if (m.method === 'session/new') {
+        if (attempt === 1) {
+          // Intentionally stall session/new past the short test timeout on attempt 1.
+          return;
+        }
+        answer(m.id, {
+          sessionId: 'recovered-after-timeout',
+          modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] },
+        });
+      }
+      if (m.method === 'session/set_mode') answer(m.id, {});
+      `,
+      { sessionNewTimeoutMs: 120 },
+    );
+
+    expect(cli.sessionId).toBe('recovered-after-timeout');
+    expect(Number(await readFile(join(cwd, 'attempts'), 'utf8'))).toBe(2);
+    await cli.close();
+    worker = undefined;
+
+    // Exhausting the 1 allowed retry surfaces the original session/new timeout error.
+    await rm(join(cwd, 'attempts'), { force: true });
+    await rm(join(cwd, 'frames'), { force: true });
+    await expect(
+      spawnFakeAgy(
+        `
+        if (m.method === 'initialize') emit({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        `,
+        { sessionNewTimeoutMs: 80 },
+      ),
+    ).rejects.toThrow('Timed out waiting for Antigravity session/new');
+    expect(Number(await readFile(join(cwd, 'attempts'), 'utf8'))).toBe(2);
+
+    // Caller abort during session/new does not trigger a retry.
+    await rm(join(cwd, 'attempts'), { force: true });
+    await rm(join(cwd, 'frames'), { force: true });
+    const controller = new AbortController();
+    const abortedStart = spawnFakeAgy(
+      `
+      if (m.method === 'initialize') emit({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      `,
+      { sessionNewTimeoutMs: 5_000, signal: controller.signal },
+    );
+    await expect
+      .poll(async () => (await readFrames()).some(entry => entry.frame.method === 'session/new'), { timeout: 5_000 })
+      .toBe(true);
+    controller.abort(new Error('caller cancelled session/new'));
+    await expect(abortedStart).rejects.toThrow(/aborted|cancelled/i);
+    expect(Number(await readFile(join(cwd, 'attempts'), 'utf8'))).toBe(1);
   });
 });

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query';
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionHandleClosedError } from '@deepseek-ai/dsh-session-persistence';
 import { DescendantReader } from '../src/descendants.js';
 import { workPage } from '../src/work-page.js';
 
@@ -243,4 +244,118 @@ it('serves trusted Dreaming maintenance targets and event pages without pollutin
     present: async e => e, model: () => undefined, modelVersion: 'none',
   }))).toMatchObject({ durable: true, throughSeq: 3, events: [] });
   expect(reads).toEqual([dream]);
+});
+
+it('falls back to cold persistence when flush throws SessionHandleClosedError during concurrent handle disposal', async () => {
+  const root = SessionId('root'), child = SessionId('child'), dream = SessionId('dreaming-closing');
+  const event = (seq: number) => ({ seq, time: seq, type: 'step/start', data: { turn: 1 } });
+  const records = new Map<string, any>([
+    [root, { revision: 'r1', sizeBytes: 10, cursor: 0, children: [{ id: child, createdAt: 1, mode: 'one-shot' }], events: [event(0)] }],
+    [child, { revision: 'c1', sizeBytes: 50, cursor: 1, children: [], events: [event(0), event(1)], header: { id: child, parentSession: root, origin: 'subagent', createdAt: 1, version: 1, isSeeded: false } }],
+    [dream, { revision: 'd1', sizeBytes: 60, cursor: 2, children: [], events: [event(0), event(1), event(2)], header: { id: dream, parentSession: root, origin: 'subagent', createdAt: 1, version: 1, isSeeded: false } }],
+  ]);
+
+  let dreamLive = true;
+  let childLive = true;
+  let childObserveCalls = 0;
+  const stored = new Map<string, unknown>();
+  const ctx = {
+    nanoWorkers: { isWorker: async () => false },
+    effect: () => {},
+    storageDomain: { open: async () => ({ table: () => ({ entries: () => stored.entries(), put: async (id: string, row: unknown) => stored.set(id, row) }), close: async () => {} }) },
+    sessions: {
+      get: (id: string) => {
+        if (id === dream && dreamLive) {
+          return { id: dream, seq: 3, header: { parentSession: root, origin: 'subagent' }, inheritedEventCount: 0 };
+        }
+        if (id === child && childLive) {
+          return { id: child, seq: 2, header: { parentSession: root, origin: 'subagent' }, inheritedEventCount: 0 };
+        }
+        return undefined;
+      },
+      flush: async (session: { id: string }) => {
+        if (session.id === dream) {
+          dreamLive = false;
+          throw new SessionHandleClosedError(dream, 'flush');
+        }
+        if (session.id === child) {
+          childLive = false;
+          throw new SessionHandleClosedError(child, 'flush');
+        }
+        return true;
+      },
+    },
+    agents: { get: () => undefined },
+    sessionPersistence: {
+      identity: Symbol(),
+      stat: async (id: string) => (records.has(id) ? { ...records.get(id) } : undefined),
+    },
+    sessionQuery: {
+      observeSession: async (id: string) => {
+        const row = records.get(id);
+        if (!row) throw new Error('missing');
+        if (id === child) {
+          childObserveCalls++;
+          // Simulate a race where the first observe() sees a live session that closes before post-observation flush.
+          if (childObserveCalls === 1) {
+            childLive = true;
+            return {
+              ...row,
+              source: 'live',
+              inheritedEventCount: 0,
+              projections: { values: { subagentCatalog: row.children, inbox: { 'next-turn': [], 'next-step': [] } } },
+              [Symbol.dispose]() {},
+            };
+          }
+        }
+        return {
+          ...row,
+          source: 'prepared',
+          inheritedEventCount: 0,
+          projections: { values: { subagentCatalog: row.children, inbox: { 'next-turn': [], 'next-step': [] } } },
+          [Symbol.dispose]() {},
+        };
+      },
+    },
+  } as unknown as Context;
+
+  const reader = new DescendantReader(ctx, async (reqRoot, reqChild) =>
+    reqRoot === root && reqChild === dream
+      ? { id: dream, parentId: root, label: 'Dreaming · 整合长期记忆', activity: 'running' }
+      : undefined,
+  );
+  await reader.ready;
+
+  // 1. Maintenance child eventPage() falls back cleanly from SessionHandleClosedError to cold persistence.
+  const cold = (cut: SessionObservation) => workPage({
+    afterSeq: -1, firstOwn: cut.inheritedEventCount, head: cut.cursor, eventAt: seq => cut.events[seq],
+    present: async e => e, model: () => undefined, modelVersion: 'none',
+  });
+  const dreamPage = await reader.eventPage(
+    root,
+    dream,
+    -1,
+    false,
+    async () => { throw new Error('should not serve live page after handle closed'); },
+    cold,
+  );
+  expect(dreamPage).toMatchObject({ durable: true, throughSeq: 2, events: [event(0), event(1), event(2)] });
+
+  // 2. catalog() / observe() survives SessionHandleClosedError on both pre- and post-observation flush.
+  const rows = [];
+  for await (const row of reader.catalog(root)) rows.push(row);
+  expect(rows).toMatchObject([{ kind: 'child', id: child, throughSeq: 1 }]);
+  expect(childObserveCalls).toBe(2);
+
+  // 3. Regular child eventPage() also falls back cleanly to cold persistence when flush throws SessionHandleClosedError.
+  childLive = true;
+  const childPage = await reader.eventPage(
+    root,
+    child,
+    -1,
+    false,
+    async () => { throw new Error('should not serve live page after handle closed'); },
+    cold,
+  );
+  expect(childPage).toMatchObject({ durable: true, throughSeq: 1, events: [event(0), event(1)] });
 });

@@ -178,6 +178,13 @@ export function safeBoundary(events: readonly SessionEvent[], cutoff = Infinity)
   return tracker.result();
 }
 
+/** Strip a `:threadId` suffix from non-external IM conversation targets to resolve the base conversation ID. */
+export function normalizeConversationTarget(target: string): string {
+  return target && !target.startsWith('external:') && target.includes(':')
+    ? target.slice(0, target.indexOf(':'))
+    : target;
+}
+
 /** Original conversation IDs from already-qualified material, never model-supplied scope. */
 export function sourceConversations(events: readonly SessionEvent[]): string[] {
   const conversations = new Set<string>();
@@ -190,7 +197,7 @@ export function sourceConversations(events: readonly SessionEvent[]): string[] {
       const body = JSON.parse(event.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'));
       if (Array.isArray(body.messages)) for (const message of body.messages) {
         const raw = String(message.source?.conversation_id ?? body.parent_target ?? message.conversation_id ?? message.target ?? body.conversation_id ?? body.target ?? body.source ?? '');
-        const base = raw && !raw.startsWith('external:') && raw.includes(':') ? raw.slice(0, raw.indexOf(':')) : raw;
+        const base = normalizeConversationTarget(raw);
         if (base) conversations.add(base);
       }
     } catch { /* The original result remains in the trajectory even without an IM index. */ }

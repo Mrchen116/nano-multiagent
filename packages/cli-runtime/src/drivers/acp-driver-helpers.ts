@@ -5,6 +5,8 @@ const ACP_MAX_TOOL_TEXT = 16_000;
 
 export const ANTIGRAVITY_STARTUP_MAX_ATTEMPTS = 3;
 export const ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS = [200, 400] as const;
+export const ACP_SESSION_NEW_TIMEOUT_MS = 90_000;
+export const ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES = 1;
 export const ACP_PERMISSION_WAIT_RETRY_DELAYS_MS = [150, 300, 600, 1_200] as const;
 export const ACP_PERMISSION_WAIT_MAX_RETRIES = ACP_PERMISSION_WAIT_RETRY_DELAYS_MS.length;
 
@@ -55,6 +57,14 @@ export class AntigravityDegradedStartupError extends Error {
   constructor(readonly availableModes: readonly { id?: string }[] | undefined) {
     super('Antigravity CLI startup omitted the requested permission mode');
     this.name = 'AntigravityDegradedStartupError';
+  }
+}
+
+/** Sentinel error signaling ACP `session/new` timed out during startup and may be retried cleanly. */
+export class AcpSessionNewTimeoutError extends Error {
+  constructor(readonly causeError: Error) {
+    super(causeError.message);
+    this.name = 'AcpSessionNewTimeoutError';
   }
 }
 

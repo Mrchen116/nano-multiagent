@@ -7,8 +7,11 @@ import { isNativeSubagentToolName } from './auth-probe.js';
 import {
   ACP_PERMISSION_WAIT_MAX_RETRIES,
   ACP_PERMISSION_WAIT_RETRY_DELAYS_MS,
+  ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES,
+  ACP_SESSION_NEW_TIMEOUT_MS,
   ANTIGRAVITY_STARTUP_MAX_ATTEMPTS,
   ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS,
+  AcpSessionNewTimeoutError,
   AntigravityDegradedStartupError,
   acpModelChange,
   assertAcpModeSupported,
@@ -63,6 +66,8 @@ export interface AcpV1DriverParams {
   actionTarget: (input?: Record<string, unknown>) => Record<string, unknown>;
   /** Optional per-worker secret redactor for custom env values. */
   redact?: (text: string) => string;
+  /** Optional timeout override in milliseconds for `session/new` startup (defaults to 90_000ms). */
+  sessionNewTimeoutMs?: number;
 }
 
 /** Shared ACP v1 stdio JSON-RPC worker runtime used by built-in Antigravity and local custom `acp:<slug>` engines. */
@@ -74,25 +79,36 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     params.options.thread,
     params.options.hostMcp,
   );
-  const maxAttempts = params.isAntigravity && params.mode ? ANTIGRAVITY_STARTUP_MAX_ATTEMPTS : 1;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  const maxDegradedAttempts = params.isAntigravity && params.mode ? ANTIGRAVITY_STARTUP_MAX_ATTEMPTS : 1;
+  let degradedAttempts = 0;
+  let sessionNewTimeouts = 0;
+  while (true) {
     params.options.signal?.throwIfAborted();
     try {
       return await startAcpV1Attempt(params, hosted);
     } catch (error) {
+      if (error instanceof AcpSessionNewTimeoutError) {
+        if (sessionNewTimeouts >= ACP_SESSION_NEW_TIMEOUT_MAX_RETRIES) {
+          throw error.causeError;
+        }
+        sessionNewTimeouts++;
+        const delayMs = ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS[0];
+        await sleepWithSignal(delayMs, params.options.signal);
+        continue;
+      }
       if (!(error instanceof AntigravityDegradedStartupError)) {
         throw error;
       }
-      if (attempt >= maxAttempts) {
-        throw formatAntigravityMissingModeError(params.mode!, error.availableModes, attempt);
+      degradedAttempts++;
+      if (degradedAttempts >= maxDegradedAttempts) {
+        throw formatAntigravityMissingModeError(params.mode!, error.availableModes, degradedAttempts);
       }
       const delayMs = ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS[
-        Math.min(attempt - 1, ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS.length - 1)
+        Math.min(degradedAttempts - 1, ANTIGRAVITY_STARTUP_RETRY_DELAYS_MS.length - 1)
       ]!;
       await sleepWithSignal(delayMs, params.options.signal);
     }
   }
-  throw new Error(`${params.displayName} startup failed unexpectedly`);
 }
 
 async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpServerSpec[]) {
@@ -387,10 +403,10 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
     inFlightPrompts = 0;
   }
 
-  const request = async <T>(method: string, reqParams: unknown) => {
+  const request = async <T>(method: string, reqParams: unknown, timeoutMs?: number) => {
     const id = ++nextId;
     try {
-      return await proc.request<T>(id, { jsonrpc: '2.0', id, method, params: reqParams }, `${displayName} ${method}`);
+      return await proc.request<T>(id, { jsonrpc: '2.0', id, method, params: reqParams }, `${displayName} ${method}`, timeoutMs);
     } catch (error) {
       throw normalizeAcpAuthError(error, displayName, isAntigravity, redact);
     }
@@ -686,11 +702,27 @@ async function startAcpV1Attempt(params: AcpV1DriverParams, hosted: HostedMcpSer
       if (!restored) throw new Error(`${displayName} does not support session/resume or session/load`);
       setup = restored;
     } else {
-      setup = await request<AcpSessionSetup>('session/new', {
-        cwd: options.cwd,
-        mcpServers,
-        ...meta,
-      });
+      const configuredTimeout = params.sessionNewTimeoutMs ?? options.sessionNewTimeoutMs;
+      const sessionNewTimeoutMs =
+        typeof configuredTimeout === 'number' && Number.isFinite(configuredTimeout) && configuredTimeout > 0
+          ? configuredTimeout
+          : ACP_SESSION_NEW_TIMEOUT_MS;
+      try {
+        setup = await request<AcpSessionSetup>('session/new', {
+          cwd: options.cwd,
+          mcpServers,
+          ...meta,
+        }, sessionNewTimeoutMs);
+      } catch (error) {
+        if (
+          !options.signal?.aborted &&
+          error instanceof Error &&
+          error.message === `Timed out waiting for ${displayName} session/new`
+        ) {
+          throw new AcpSessionNewTimeoutError(error);
+        }
+        throw error;
+      }
       if (!setup?.sessionId) throw new Error(`${displayName} returned an empty session id`);
     }
     if (!setup?.sessionId || (options.sessionId && setup.sessionId !== options.sessionId))

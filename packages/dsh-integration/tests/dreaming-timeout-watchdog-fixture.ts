@@ -8,6 +8,7 @@ import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { Dreaming } from '../src/knowledge/dreaming.js';
 import { MemoryDocuments } from '../src/knowledge/memory-documents.js';
+import type { SleepInhibitor } from '@nano/cli-runtime';
 import type { AgentConfiguration } from '../src/index.js';
 
 export async function makeDreamingWatchdogFixture(
@@ -18,6 +19,8 @@ export async function makeDreamingWatchdogFixture(
     agentCreate?: (sessionId: string) => Promise<any>;
     productCall?: (method: string, payload: unknown, opts: { signal: AbortSignal }) => Promise<unknown>;
     nowMs?: () => number;
+    sleepInhibitor?: SleepInhibitor;
+    onNotify?: () => void;
   } = {},
 ) {
   const workspace = await mkdtemp(join(tmpdir(), 'dreaming-watchdog-'));
@@ -128,9 +131,13 @@ export async function makeDreamingWatchdogFixture(
       configOf: () => configs.get('a'),
       configs,
       bindings,
-      notify: () => notifications.push(Date.now()),
+      notify: () => {
+        notifications.push(Date.now());
+        options.onNotify?.();
+      },
       timeoutMs: options.timeoutMs,
       abortGraceMs: options.abortGraceMs,
+      sleepInhibitor: options.sleepInhibitor,
     },
   );
   if (options.nowMs) dreaming.useClock(options.nowMs);

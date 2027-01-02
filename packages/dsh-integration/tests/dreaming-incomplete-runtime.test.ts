@@ -133,10 +133,11 @@ export function apply(ctx) {
       expect(facts.reviews).toHaveLength(1);
       const failed = ['model-error', 'cancelled'].includes(mode);
       const rolledBack = mode === 'rollback-after-three';
-      expect(facts.reviews[0], facts.reviews[0]?.summary).toMatchObject({ status: rolledBack ? 'failed' : failed ? 'partial' : 'completed' });
+      expect(facts.reviews[0], facts.reviews[0]?.summary).toMatchObject({ status: (rolledBack || failed) ? 'failed' : 'completed' });
       if (failed) {
         expect(facts.reviews[0]!.summary).toContain('did not complete');
         expect(facts.reviews[0]!.summary).toContain('整理进度未推进');
+        expect(git('status', '--porcelain')).toBe('');
       }
       const body = readFile(join(home, '.nanoassistant/memory/knowledge/new.md'), 'utf8');
       if (['body-only', 'legacy-oversized-index', 'oversized-index'].includes(mode)) {
@@ -144,7 +145,7 @@ export function apply(ctx) {
       } else {
         await expect(body).rejects.toMatchObject({code:'ENOENT'});
       }
-      expect(await readFile(entry, 'utf8')).toBe(mode==='missing-entry'?'# Restored entry':['oversized-index','legacy-oversized-index'].includes(mode)?'# Short entry':['model-error','cancelled'].includes(mode)?'Unsupported overwrite':original);
+      expect(await readFile(entry, 'utf8')).toBe(mode==='missing-entry'?'# Restored entry':['oversized-index','legacy-oversized-index'].includes(mode)?'# Short entry':original);
       const requests = (await readFile(join(home, 'requests.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       const latest = requests.filter(request => request.sessionId === 'root').at(-1);
       const status = (id: string) => JSON.parse(stripContextItemId(latest.messages.find((message: any) => message.role === 'tool' && message.toolCallId === id).content).filter(block => block.type === 'text').map(block => block.text).join('\n'));

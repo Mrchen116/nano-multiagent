@@ -51,9 +51,14 @@ it('binds read-only IM history to the actual parent, frozen time and activation 
   const tool=f.tools.get('conversations');
   expect(await tool.execute({action:'read',target:'allowed',limit:10},exec)).toMatchObject({messages:[{id:'original-message'}]});
   expect(f.calls).toEqual([{method:'memory.conversations',args:{action:'read',target:'allowed',limit:10,cutoff:109,afterTime:101},exec:{...exec,agent:f.parent}}]);
+  // Thread targets whose base conversation is allowed must be accepted while forwarding the exact thread target.
+  expect(await tool.execute({action:'read',target:'allowed:3f80300d',limit:5},exec)).toMatchObject({messages:[{id:'original-message'}]});
+  expect(f.calls.at(-1)).toEqual({method:'memory.conversations',args:{action:'read',target:'allowed:3f80300d',limit:5,cutoff:109,afterTime:101},exec:{...exec,agent:f.parent}});
   await expect(tool.execute({action:'read',target:'foreign'},exec)).rejects.toThrow('outside');
+  await expect(tool.execute({action:'read',target:'foreign:3f80300d'},exec)).rejects.toThrow('outside');
+  await expect(tool.execute({action:'read',target:'external:allowed:3f80300d'},exec)).rejects.toThrow('outside');
   f.revoke();await expect(tool.execute({action:'search',target:'allowed',query:'condition'},exec)).rejects.toThrow('eligibility changed');
-  expect(f.calls).toHaveLength(1);
+  expect(f.calls).toHaveLength(2);
 });
 
 it('allows bounded original evidence from a selected task descendant, but not an unrelated root child',async()=>{
