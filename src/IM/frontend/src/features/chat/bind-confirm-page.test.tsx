@@ -101,6 +101,27 @@ describe("local device acceptance", () => {
     expect(screen.getByRole("link", { name: /Switch account/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Connection guide" })).toBeInTheDocument();
   });
+  it("classifies structured { code, message } device-binding 409 errors without relying on English message substrings", async () => {
+    const user = userEvent.setup();
+    fetch
+      .mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node-1",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_account"})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node-1",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_local_confirmation"})})
+      .mockResolvedValueOnce({ok:false,status:409,json:async()=>({detail:{code:"binding_invalid_or_expired",message:"任意自定义错误文案"}})});
+
+    const first = page("/bind/confirm#token=structured-expired");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Connect this node" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Connect this node" }));
+    expect(await screen.findByText(/Link unavailable/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Connection guide" })).toHaveAttribute("href", "/onboarding");
+    expect(screen.queryByTestId("bind-poll-error")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    first.unmount();
+
+    fetch.mockResolvedValueOnce({ok:false,status:409,json:async()=>({detail:{code:"binding_account_locked",message:"任意锁账户文案"}})});
+    page("/bind/confirm#token=structured-locked");
+    expect(await screen.findByText(/locked to another account/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Switch account/i })).toBeInTheDocument();
+  });
   it("returns the confirmed computer to the signed-in account's setup", async () => {
     useAuthStore.getState().setSession({access_token:"test",user:{...TEST_AUTH_USER, }});
     fetch.mockResolvedValue({ok:true,json:async()=>({node_id:"confirmed-device",node_name:"Device",is_transfer:false,history_transferred:false,agents:[],state:"committed"})});

@@ -133,6 +133,15 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
     case chatPermission = "chat_permission"
 }
 
+/// Structured HTTP 409 error codes returned by /im/v1/device-binding endpoints.
+enum DeviceBindingErrorCodeContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case bindingInvalidOrExpired = "binding_invalid_or_expired"
+    case bindingAccountLocked = "binding_account_locked"
+    case bindingAlreadyCommitted = "binding_already_committed"
+    case bindingTransferPaNotAllowed = "binding_transfer_pa_not_allowed"
+    case bindingTransferActiveMemberRequired = "binding_transfer_active_member_required"
+}
+
 enum UserStreamCloseCode: Int, CaseIterable {
     case goingAway = 1001
     case unsupportedData = 1003

@@ -1116,3 +1116,112 @@ it('exposes live foreign config conflict from inspect and lifecycle while hiding
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('supports partial config PATCH preserving omitted fields, explicit null clearing, and legacy single worker_runtime', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-desktop-partial-patch-')));
+  const configPath = join(root, 'config.yaml');
+  try {
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'node-partial', node_name: 'Partial Mac', user_id: 'owner-1', workspace_base: join(root, 'ws') },
+        im_service: { url: 'https://im.example.com', token: 'tok' },
+        agents: [],
+        gateway: {
+          worker_runtime: 'dsh',
+          worker_runtimes: ['dsh'],
+          environment: {
+            NANO_OWNER_CONFIG_ROOT: root,
+            KEEP_ME: 'original',
+          },
+        },
+        llm: {
+          default_model: 'gpt-6',
+          tool_approval_model: 'gpt-6',
+          providers: [{ name: 'openai', base_url: 'https://api.example.com', models: [{ name: 'gpt-6' }, { name: 'gpt-6-mini' }] }],
+        },
+      }),
+    );
+    const readInspect = () => inspectLocalNode({ origin: 'https://im.example.com', ownerId: 'owner-1', configPath });
+
+    // 1. Patch only worker_runtimes -> preserves tool_approval_model and environment.
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      update: { worker_runtimes: ['dsh', 'codex'] },
+    });
+    const afterRuntimes = await readInspect();
+    expect(afterRuntimes.worker_runtimes).toEqual(['dsh', 'codex']);
+    expect(afterRuntimes.tool_approval_model).toBe('gpt-6');
+    expect(afterRuntimes.environment).toEqual([{ key: 'KEEP_ME', value: 'original' }]);
+
+    // 2. Patch only tool_approval_model: 'gpt-6-mini' -> preserves worker_runtimes and environment.
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      update: { tool_approval_model: 'gpt-6-mini' },
+    });
+    const afterApproval = await readInspect();
+    expect(afterApproval.worker_runtimes).toEqual(['dsh', 'codex']);
+    expect(afterApproval.tool_approval_model).toBe('gpt-6-mini');
+    expect(afterApproval.environment).toEqual([{ key: 'KEEP_ME', value: 'original' }]);
+
+    // 3. Explicit tool_approval_model: null clears guardrail without touching worker_runtimes or environment.
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      update: { tool_approval_model: null },
+    });
+    const afterClear = await readInspect();
+    expect(afterClear.worker_runtimes).toEqual(['dsh', 'codex']);
+    expect(afterClear.tool_approval_model).toBeNull();
+    expect(afterClear.environment).toEqual([{ key: 'KEEP_ME', value: 'original' }]);
+
+    // 4. Legacy single worker_runtime updates worker_runtimes cleanly while preserving environment.
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      update: { worker_runtime: 'antigravity' },
+    });
+    const afterLegacy = await readInspect();
+    expect(afterLegacy.worker_runtimes).toEqual(['antigravity']);
+    expect(afterLegacy.environment).toEqual([{ key: 'KEEP_ME', value: 'original' }]);
+
+    // 5. No-op partial environment PATCH on a running node with active tasks short-circuits without 409 or restart.
+    const activeBridge = new LocalNodeBridge({
+      configPath,
+      nodeId: 'node-partial',
+      ownerId: () => 'owner-1',
+      nodeEpoch: () => 1,
+      ready: () => true,
+      connected: () => true,
+      bindings: () => [],
+      activeTasks: () => 2,
+      runtime: { request: async () => ({}) },
+    });
+    const stateFile = join(root, '.gateway-state.json');
+    const birth = await processBirth(process.pid);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ pid: process.pid, config_path: configPath, process_start: birth, ready: true }),
+    );
+    await activeBridge.start();
+    try {
+      const noOp = await updateLocalNodeConfig({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-1',
+        configPath,
+        update: { environment: [{ key: 'KEEP_ME', value: 'original' }] },
+      });
+      expect(noOp).toEqual({ ok: true, restarted: false, running: true });
+    } finally {
+      await activeBridge.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

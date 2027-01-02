@@ -4,6 +4,20 @@ func settingsError(_ error: Error) -> String {
     guard let api = error as? APIError else {
         return L("暂时无法连接服务，请检查网络后重试。", "Unable to reach the service. Check your connection and retry.")
     }
+    if let rawCode = api.code, let bindingCode = DeviceBindingErrorCodeContract(rawValue: rawCode) {
+        switch bindingCode {
+        case .bindingInvalidOrExpired:
+            return L("绑定链接无效、已取消或已过期，请在设备上重新发起绑定。", "This binding link is invalid, cancelled or expired. Start binding again on the device.")
+        case .bindingAccountLocked:
+            return L("此绑定已由其他账号接受，请使用对应账号或重新发起绑定。", "Another account has accepted this binding. Use that account or start a new binding.")
+        case .bindingAlreadyCommitted:
+            return L("无法取消此绑定，请刷新检查是否已经完成或过期。", "This binding cannot be cancelled. Refresh to check whether it has completed or expired.")
+        case .bindingTransferPaNotAllowed:
+            return L("包含个人助手数据的电脑不能转移给其他拥有者。", "A computer containing personal assistant data cannot be transferred to another owner.")
+        case .bindingTransferActiveMemberRequired:
+            return L("团队助手转移要求接收账号为已激活团队成员。", "Transferring team assistants requires an active team member account.")
+        }
+    }
     switch api.detail {
     case "cannot suspend the last active administrator":
         return L("不能停用最后一位有效管理员。请先保留另一位有效管理员。", "The last active administrator cannot be suspended. Another active administrator is required.")

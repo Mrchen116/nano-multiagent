@@ -1,4 +1,5 @@
-import {secretEnvelopeSchema} from '@nano/product-contracts/node-secrets';
+import { DEVICE_BINDING_ERROR_CODES } from "@nano/product-contracts/im-device-http";
+import { secretEnvelopeSchema } from "@nano/product-contracts/node-secrets";
 import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
 import {
   identityHttp,
@@ -2043,13 +2044,19 @@ export class Identity {
   private operation(id: string, token: string): Row {
     const op = this.get("SELECT * FROM node_binding_operations WHERE operation_id=?", id);
     if (!op || op.expires_at <= Date.now() / 1000 || !equal(op.operation_token_hash, digest(token)))
-      throw new IdentityError(409, "binding operation invalid or expired");
+      throw new IdentityError(409, {
+        code: DEVICE_BINDING_ERROR_CODES.invalidOrExpired,
+        message: "binding operation invalid or expired",
+      });
     return op;
   }
   private active(id: string): User {
     const user = this.user(id);
     if (!accountEnabled(user))
-      throw new IdentityError(409, "receiving account must be active");
+      throw new IdentityError(409, {
+        code: DEVICE_BINDING_ERROR_CODES.transferActiveMemberRequired,
+        message: "receiving account must be active",
+      });
     return user!;
   }
   private transferableAgents(nodeId: string): Row[] {
@@ -2180,11 +2187,21 @@ export class Identity {
           digest(browser),
         );
       if (!op || op.expires_at <= Date.now() / 1000)
-        throw new IdentityError(409, "binding operation invalid or expired");
+        throw new IdentityError(409, {
+          code: DEVICE_BINDING_ERROR_CODES.invalidOrExpired,
+          message: "binding operation invalid or expired",
+        });
       if (op.target_user_id && op.target_user_id !== userId)
-        throw new IdentityError(409, "receiving account already fixed");
+        throw new IdentityError(409, {
+          code: DEVICE_BINDING_ERROR_CODES.accountLocked,
+          message: "receiving account already fixed",
+        });
       if (action === "decline") {
-        if (op.state === "committed") throw new IdentityError(409, "binding cannot be cancelled");
+        if (op.state === "committed")
+          throw new IdentityError(409, {
+            code: DEVICE_BINDING_ERROR_CODES.alreadyCommitted,
+            message: "binding cannot be cancelled",
+          });
         this.run(
           "UPDATE node_binding_operations SET state='cancelled' WHERE operation_id=?",
           op.operation_id,
@@ -2192,7 +2209,10 @@ export class Identity {
         return { state: "cancelled" };
       }
       if (!["awaiting_account", "awaiting_local_confirmation", "committed"].includes(op.state))
-        throw new IdentityError(409, "binding operation invalid or expired");
+        throw new IdentityError(409, {
+          code: DEVICE_BINDING_ERROR_CODES.invalidOrExpired,
+          message: "binding operation invalid or expired",
+        });
       if (action === "accept" && op.state === "awaiting_account") {
         this.checkTransferRecipient(op.node_id, user);
         this.run(
@@ -2215,16 +2235,26 @@ export class Identity {
   }
   deviceCancel(id: string, token: string) {
     const op = this.operation(id, token);
-    if (op.state === "committed") throw new IdentityError(409, "binding already committed");
+    if (op.state === "committed")
+      throw new IdentityError(409, {
+        code: DEVICE_BINDING_ERROR_CODES.alreadyCommitted,
+        message: "binding already committed",
+      });
     this.run("UPDATE node_binding_operations SET state='cancelled' WHERE operation_id=?", id);
     return { state: "cancelled" };
   }
   private checkTransferRecipient(node: string, user: User): void {
-    if(this.get("SELECT 1 FROM pa_node_residencies WHERE node_id=? AND owner_id!=?",node,user.owner_id))
-      throw new IdentityError(409,"A computer containing personal assistant data cannot be transferred to another owner");
+    if (this.get("SELECT 1 FROM pa_node_residencies WHERE node_id=? AND owner_id!=?", node, user.owner_id))
+      throw new IdentityError(409, {
+        code: DEVICE_BINDING_ERROR_CODES.transferPaNotAllowed,
+        message: "A computer containing personal assistant data cannot be transferred to another owner",
+      });
     const profiles = this.transferableAgents(node);
     if (profiles.some(p => p.space_id === "company:default") && user.membership_status !== "active")
-      throw new IdentityError(409, "company agents require an active company recipient");
+      throw new IdentityError(409, {
+        code: DEVICE_BINDING_ERROR_CODES.transferActiveMemberRequired,
+        message: "company agents require an active company recipient",
+      });
   }
   private requireChannelReader(nodeId: string, dualReader: boolean) {
     if (!dualReader && this.get(
@@ -2673,7 +2703,10 @@ export class Identity {
         digest(browserToken),
       );
       if (!op || op.expires_at <= Date.now() / 1000 || op.state !== "awaiting_account") {
-        throw new IdentityError(409, "binding operation invalid or expired");
+        throw new IdentityError(409, {
+          code: DEVICE_BINDING_ERROR_CODES.invalidOrExpired,
+          message: "binding operation invalid or expired",
+        });
       }
       const codeRow = this.get("SELECT * FROM solo_pairing_codes WHERE code_hash=?", codeHash);
       if (!codeRow) {

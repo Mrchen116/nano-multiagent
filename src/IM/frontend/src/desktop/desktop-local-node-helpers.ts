@@ -2,6 +2,7 @@ import type { DesktopLocalInspectResponse, DesktopWorkerProbeItem } from "@nano/
 import { isCustomAcpWorkerRuntime, type WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { DesktopApiError } from "./desktop-api";
 import { localizeProxyErrorCode, sanitizeUiErrorText } from "./desktop-proxy-fields";
+import { isUncertainInstantSaveError } from "../features/settings/nodes/use-instant-runtime-controller";
 
 /** Localize local-node config save errors into safe, user-facing messages. */
 export function localizeConfigSaveError(err: unknown, zh: boolean): string {
@@ -52,21 +53,23 @@ export function localizeConfigSaveError(err: unknown, zh: boolean): string {
 
 /** Determine whether a Desktop local-node instant save failure may already have committed (timeout or dropped receipt). */
 export function isUncertainDesktopSaveError(err: unknown): boolean {
-  if (err instanceof DesktopApiError) {
-    if (err.code === "runtime_settings_bridge_timeout" || err.status === 408 || err.status === 504) {
-      return true;
-    }
-    return false;
-  }
-  if (err instanceof Error) {
-    const match = err.message.match(/\b([45]\d{2})\b/);
-    if (match) {
-      const parsed = Number(match[1]);
-      return parsed === 408 || parsed === 504;
-    }
-  }
-  // Network/transport failure with no explicit HTTP status (e.g. TypeError: Failed to fetch, aborted response).
-  return true;
+  const status = err instanceof DesktopApiError ? err.status : null;
+  const code = err instanceof DesktopApiError ? (err.code ?? null) : null;
+  return isUncertainInstantSaveError(err, status, code);
+}
+
+/**
+ * Determine whether the running Desktop native shell accepts partial `PUT /desktop/v1/local-node/config` PATCHes.
+ * macOS shell protocol >= 17 and Windows shell protocol >= 18 support omitted `tool_approval_model` / `environment`.
+ * When `shellProtocol` is omitted (unit tests / dev harness), assume partial PATCH is supported.
+ */
+export function supportsDesktopLocalPartialPatch(
+  platform: string | null | undefined,
+  shellProtocol: number | null | undefined,
+): boolean {
+  if (shellProtocol == null) return true;
+  if (platform === "win32-x64") return shellProtocol >= 18;
+  return shellProtocol >= 17;
 }
 
 /** Format sanitized local-node conflict or startup errors for the UI. */

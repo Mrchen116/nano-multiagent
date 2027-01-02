@@ -172,9 +172,9 @@ async fn local_bridge_distinguishes_pre_connect_unreachable_from_post_write_rece
     let unreachable = update_runtime_settings_local_bridge(
         &absent_endpoint,
         "owner-rcpt-1",
-        json!(["dsh"]),
-        json!("deepseek:deepseek-chat"),
-        json!([]),
+        Some(json!(["dsh"])),
+        Some(json!("deepseek:deepseek-chat")),
+        Some(json!([])),
         Duration::from_secs(2),
     )
     .await;
@@ -198,9 +198,9 @@ async fn local_bridge_distinguishes_pre_connect_unreachable_from_post_write_rece
         let outcome = update_runtime_settings_local_bridge(
             &endpoint,
             "owner-rcpt-1",
-            json!(["dsh"]),
-            json!("deepseek:deepseek-chat"),
-            json!([]),
+            Some(json!(["dsh"])),
+            Some(json!("deepseek:deepseek-chat")),
+            Some(json!([])),
             Duration::from_secs(2),
         )
         .await;
@@ -253,6 +253,27 @@ async fn local_bridge_distinguishes_pre_connect_unreachable_from_post_write_rece
     assert!(!runtime_settings_converged(
         &req,
         &receipt_inspect_payload(&["dsh", "codex"], Some("deepseek:deepseek-chat"))
+    ));
+    // Partial PATCH convergence: omitted fields must not block convergence; explicit null requires None; empty {} is false.
+    assert!(runtime_settings_converged(
+        &json!({ "worker_runtimes": ["dsh", "codex"] }),
+        &receipt_inspect_payload(&["dsh", "codex"], Some("deepseek:deepseek-reasoner"))
+    ));
+    assert!(runtime_settings_converged(
+        &json!({ "tool_approval_model": "deepseek:deepseek-reasoner" }),
+        &receipt_inspect_payload(&["dsh"], Some("deepseek:deepseek-reasoner"))
+    ));
+    assert!(runtime_settings_converged(
+        &json!({ "tool_approval_model": Value::Null }),
+        &receipt_inspect_payload(&["dsh"], None)
+    ));
+    assert!(!runtime_settings_converged(
+        &json!({ "tool_approval_model": Value::Null }),
+        &receipt_inspect_payload(&["dsh"], Some("deepseek:deepseek-reasoner"))
+    ));
+    assert!(!runtime_settings_converged(
+        &json!({}),
+        &receipt_inspect_payload(&["dsh"], None)
     ));
 
     bridge_task.abort();

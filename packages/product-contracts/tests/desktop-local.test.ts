@@ -503,4 +503,36 @@ describe('authenticated proxy wire schemas, splitting, encoding, truth table, an
       'GET http://proxy.corp:8080/api?email=a@b.com',
     );
   });
+
+  it('accepts partial config PATCH inputs, distinguishes omitted vs explicit null, and rejects empty objects', () => {
+    expect(localAdminCommands.config.input.parse({ worker_runtimes: ['dsh', 'codex'] })).toEqual({
+      worker_runtimes: ['dsh', 'codex'],
+    });
+    expect(localAdminCommands.config.input.parse({ tool_approval_model: null })).toEqual({
+      tool_approval_model: null,
+    });
+    expect(localAdminCommands.config.input.parse({ environment: [{ key: 'FOO', value: 'bar' }] })).toEqual({
+      environment: [{ key: 'FOO', value: 'bar' }],
+    });
+    expect(() => localAdminCommands.config.input.parse({})).toThrow(/at least one/i);
+    expect(() => localAdminCommands.config.input.parse({ confirm_restart: true })).toThrow(/at least one/i);
+
+    // Omitting userEnvironment preserves existing user env vars while still updating managed proxy keys.
+    const preserved = mergeDesktopEnvironment(
+      {
+        NANO_OWNER_CONFIG_ROOT: '/isolated/owner',
+        SEARXNG_URL: 'http://127.0.0.1:8888',
+        PATH: '/opt/homebrew/bin',
+      },
+      { enabled: true, url: 'http://127.0.0.1:7890', no_proxy: 'localhost' },
+      undefined,
+    );
+    expect(preserved).toMatchObject({
+      NANO_OWNER_CONFIG_ROOT: '/isolated/owner',
+      SEARXNG_URL: 'http://127.0.0.1:8888',
+      PATH: '/opt/homebrew/bin',
+      NODE_USE_ENV_PROXY: '1',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+    });
+  });
 });

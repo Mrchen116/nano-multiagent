@@ -3,6 +3,7 @@ import {
   getAgentConfigRequestDetail,
   getAgentConfigRequestStatus,
 } from "../agents/im-agent-config-api";
+import { isUncertainInstantSaveError } from "./use-instant-runtime-controller";
 
 function formatAcpInUseByMainAgentError(detail: string, zh: boolean): string {
   const match = detail.match(/used as main_runtime by:\s*(.+?)\.\s*Switch/i);
@@ -72,16 +73,5 @@ export function localizeNodeRuntimeError(
 export function isUncertainRuntimeSaveError(err: unknown): boolean {
   const status = getAgentConfigRequestStatus(err);
   const code = err instanceof AgentConfigRequestError ? err.code : null;
-  if (code === "runtime_settings_timeout" || status === 408 || status === 504) return true;
-  if (status !== null) return false;
-  // Plain Error messages containing an explicit 4xx/5xx status (other than 408/504) indicate server rejection.
-  if (err instanceof Error) {
-    const match = err.message.match(/\b([45]\d{2})\b/);
-    if (match) {
-      const parsed = Number(match[1]);
-      return parsed === 408 || parsed === 504;
-    }
-  }
-  // No HTTP status (TypeError: Failed to fetch, aborted response, lost receipt): server may have already committed.
-  return true;
+  return isUncertainInstantSaveError(err, status, code);
 }

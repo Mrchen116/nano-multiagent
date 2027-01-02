@@ -46,4 +46,21 @@ export const deviceHttp = {
   'recover-device':imJsonOperation(`${base}/recover-device`,'POST',committed,credential),
   cancel:imJsonOperation(`${base}/cancel`,'POST',cancelled,credential),
 };
+export const DEVICE_BINDING_ERROR_CODES = {
+  invalidOrExpired: 'binding_invalid_or_expired',
+  accountLocked: 'binding_account_locked',
+  alreadyCommitted: 'binding_already_committed',
+  transferPaNotAllowed: 'binding_transfer_pa_not_allowed',
+  transferActiveMemberRequired: 'binding_transfer_active_member_required',
+} as const;
+export type DeviceBindingErrorCode =
+  (typeof DEVICE_BINDING_ERROR_CODES)[keyof typeof DEVICE_BINDING_ERROR_CODES];
+export const DEVICE_BINDING_ERROR_CODE_VALUES: readonly DeviceBindingErrorCode[] = [
+  DEVICE_BINDING_ERROR_CODES.invalidOrExpired,
+  DEVICE_BINDING_ERROR_CODES.accountLocked,
+  DEVICE_BINDING_ERROR_CODES.alreadyCommitted,
+  DEVICE_BINDING_ERROR_CODES.transferPaNotAllowed,
+  DEVICE_BINDING_ERROR_CODES.transferActiveMemberRequired,
+];
+
 export type DeviceBindingChallenge = z.output<typeof challenge>;

@@ -407,6 +407,44 @@ impl UserNotificationKindContract {
     }
 }
 
+/// Structured HTTP 409 error codes returned by /im/v1/device-binding endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeviceBindingErrorCodeContract {
+    #[serde(rename = "binding_invalid_or_expired")]
+    BindingInvalidOrExpired,
+    #[serde(rename = "binding_account_locked")]
+    BindingAccountLocked,
+    #[serde(rename = "binding_already_committed")]
+    BindingAlreadyCommitted,
+    #[serde(rename = "binding_transfer_pa_not_allowed")]
+    BindingTransferPaNotAllowed,
+    #[serde(rename = "binding_transfer_active_member_required")]
+    BindingTransferActiveMemberRequired,
+}
+
+impl DeviceBindingErrorCodeContract {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BindingInvalidOrExpired => "binding_invalid_or_expired",
+            Self::BindingAccountLocked => "binding_account_locked",
+            Self::BindingAlreadyCommitted => "binding_already_committed",
+            Self::BindingTransferPaNotAllowed => "binding_transfer_pa_not_allowed",
+            Self::BindingTransferActiveMemberRequired => "binding_transfer_active_member_required",
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "binding_invalid_or_expired" => Some(Self::BindingInvalidOrExpired),
+            "binding_account_locked" => Some(Self::BindingAccountLocked),
+            "binding_already_committed" => Some(Self::BindingAlreadyCommitted),
+            "binding_transfer_pa_not_allowed" => Some(Self::BindingTransferPaNotAllowed),
+            "binding_transfer_active_member_required" => Some(Self::BindingTransferActiveMemberRequired),
+            _ => None,
+        }
+    }
+}
+
 /// Server-projected per-recipient notification directive on `/im/ws/user`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserStreamNotificationHint {
