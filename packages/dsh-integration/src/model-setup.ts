@@ -318,7 +318,10 @@ export class NativeModelSetup {
     }
     const previous = this.providers;
     await this.apply(snapshot.providers);
-    for (const provider of Object.keys(previous)) await this.committed(provider, previous);
+    for (const provider of Object.keys(previous)) {
+      if (JSON.stringify(previous[provider]) === JSON.stringify(this.providers[provider])) continue;
+      await this.committed(provider, previous);
+    }
     return {};
   }
 
@@ -497,8 +500,13 @@ export class NativeModelSetup {
       source[provider]?.models?.find(model => model.id === id)?.reasoningEfforts;
     await this.onCommitted(provider, route => {
       if (route.provider !== provider || !route.reasoningEffort) return;
+      const prevChoices = choices(previous, route.model);
       const current = choices(this.providers, route.model);
-      if (!current && !choices(previous, route.model)) return;
+      if (!current && !prevChoices) return;
+      // Never silently replace a saved effort when the model's choice map did not change
+      // or when the effort was already unsupported before this provider edit.
+      if (JSON.stringify(prevChoices) === JSON.stringify(current)) return;
+      if (prevChoices && !Object.keys(prevChoices).includes(route.reasoningEffort)) return;
       const levels = Object.keys(current ?? {});
       if (levels.includes(route.reasoningEffort)) return;
       if (levels.length) route.reasoningEffort = pickDefaultReasoningLevel(levels);

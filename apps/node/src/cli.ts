@@ -150,7 +150,7 @@ if (values.help) {
     }
     if (["start", "restart"].includes(action)) {
       config.validateNodeSettings();
-      for (const agent of config.value.agents) config.runtime(agent);
+      for (const agent of config.value.agents) config.runtime(agent, { allowUnsupportedReasoningEffort: true });
     }
     if (values["im-service-url"]) {
       config.value.im_service.url =

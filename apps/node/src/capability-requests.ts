@@ -112,7 +112,10 @@ export class CapabilityRequests {
             workspace_root: workspace,
           })
         : (config.llm.default_model || agent
-            ? this.options.configuration.runtime({...(agent ?? {work_mode:'global' as const, skills: [] as string[], skills_selection_mode: 'explicit_denylist' as const}),agent_id:input.agent_id ?? 'preview',workspace_root:workspace})
+            ? this.options.configuration.runtime(
+                {...(agent ?? {work_mode:'global' as const, skills: [] as string[], skills_selection_mode: 'explicit_denylist' as const}),agent_id:input.agent_id ?? 'preview',workspace_root:workspace},
+                { omitUnsupportedReasoningEffort: true },
+              )
             : undefined);
       if (candidate && !agent) {
         delete candidate.agentHome;
@@ -248,7 +251,7 @@ export class CapabilityRequests {
         return {error_code:'model_not_configured',message:'Connect a model before creating your assistant'};
       }
       const candidate = this.options.configuration.runtime({...agent,main_runtime:effectiveMainRuntime,execution_mode:input.execution_mode ?? agent?.execution_mode ?? (!agent && input.work_mode === 'global' ? 'native' : undefined),agent_id:input.agent_id ?? 'preview',workspace_root:workspace,
-        features:input.features,tool_allowlist:input.tool_ids,skills:input.skill_ids,skills_selection_mode:input.skills_selection_mode,work_mode:input.work_mode});
+        features:input.features,tool_allowlist:input.tool_ids,skills:input.skill_ids,skills_selection_mode:input.skills_selection_mode,work_mode:input.work_mode}, { omitUnsupportedReasoningEffort: true });
       if (!agent) {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;

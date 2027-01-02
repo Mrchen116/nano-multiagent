@@ -398,7 +398,7 @@ export function createRuntimeHosts(options: HostOptions) {
                 .map((item) => ({
                   operationId: item.intent.operation_id,
                   fingerprint: item.intent.candidate_fingerprint,
-                  config: configuration.runtime(item.candidate),
+                  config: configuration.runtime(item.candidate, { allowUnsupportedReasoningEffort: true }),
                 })) ?? [],
             bindings: store
               .bindings()
@@ -438,7 +438,7 @@ export function createRuntimeHosts(options: HostOptions) {
                 if (!options.modelSetup.busy) void options.modelSetup.refreshCatalog().catch(reportError);
               }
               if (options.operations) {
-                if (partition.key === 'ordinary') await options.operations.recover();
+                if (partition.key === 'ordinary') await options.operations.recover().catch(reportError);
                 else
                   queueMicrotask(() => {
                     void options.operations.recover().catch(reportError);

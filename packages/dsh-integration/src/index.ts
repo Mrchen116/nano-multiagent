@@ -1361,14 +1361,25 @@ export default class NanoRuntime {
       assertPersonalConfiguration(next);
       const host = [...this.configurations.values()][0];
       if (host && (Boolean(host.personal) !== Boolean(next.personal) || host.personal && (host.agentId !== next.agentId || JSON.stringify(host.personal) !== JSON.stringify(next.personal)))) throw new RpcError(-32002, 'Configuration cannot change runtime partition');
+      const previous = [...this.configurations.values()].find(config => config.agentId === next.agentId);
       const resolvedModelInfo = await ctx.llm.resolveModelInfo(next.provider, next.model);
-      if (next.reasoningEffort) {
+      const keepsExistingSelection =
+        previous !== undefined &&
+        previous.provider === next.provider &&
+        previous.model === next.model &&
+        previous.reasoningEffort === next.reasoningEffort;
+      if (next.reasoningEffort && !keepsExistingSelection) {
         const supported = resolvedModelInfo.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
-        if (!supported.includes(modelSetup.nativeEffort(next.provider, next.model, next.reasoningEffort)!)) {
+        let mapped: string | undefined;
+        try {
+          mapped = modelSetup.nativeEffort(next.provider, next.model, next.reasoningEffort);
+        } catch {
+          mapped = undefined;
+        }
+        if (!mapped || !supported.includes(mapped)) {
           throw new RpcError(-32602, `Unsupported reasoning effort "${next.reasoningEffort}" for ${next.provider}/${next.model}`);
         }
       }
-      const previous = [...this.configurations.values()].find(config => config.agentId === next.agentId);
       if (previous && previous.mode !== next.mode) throw new RpcError(-32602, 'Work mode is immutable');
       // A display-name revision does not change execution and must not wait for a long-running goal.
       const scopes = await configuration, modelPolicy = await models;
