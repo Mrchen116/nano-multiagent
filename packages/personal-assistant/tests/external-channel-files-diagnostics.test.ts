@@ -284,7 +284,7 @@ describe('External channel files: WeChat outbound owner DM, internal_shadow_only
         ready: true,
         request: async (type, payload) => {
           shadowFrames.push({ type, payload });
-          if (type === 'node.streaming_delta' && payload.kind === 'turn_start') {
+          if (type === 'node.system_message' || (type === 'node.streaming_delta' && payload.kind === 'turn_start')) {
             return { type: 'ack', payload: { message_id: `sh_${shadowFrames.length}` } };
           }
           return { type: 'ack', payload: {} };
@@ -323,7 +323,12 @@ describe('External channel files: WeChat outbound owner DM, internal_shadow_only
       await external.recover('pa1');
       expect(personalDeliveryCalls).toBe(0);
       expect(feishuReplies.some(t => t.includes('im:resource'))).toBe(true);
-      expect(shadowFrames.some(f => f.type === 'node.streaming_delta' && f.payload.kind === 'message_completed' && String(f.payload.final_content ?? '').includes('im:resource'))).toBe(true);
+      expect(shadowFrames.some(f =>
+        f.type === 'node.system_message'
+        && String(f.payload.text ?? '').includes('im:resource')
+        && (f.payload.system_notice as Record<string, unknown> | undefined)?.kind === 'inbound_media_rejected'
+        && (f.payload.system_notice as Record<string, unknown> | undefined)?.source_agent_id === 'pa1',
+      )).toBe(true);
     } finally {
       await external.stop();
       store.close();
