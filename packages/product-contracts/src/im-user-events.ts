@@ -1,3 +1,4 @@
+import {paOperationCard} from './pa-operation.js';
 import {eventProposal} from './event-sources.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
@@ -84,6 +85,7 @@ const CHAT_STREAM_EVENT_TYPES = new Set([
   "permission.request",
   "permission.resolved",
   "permission.submitted",
+  "pa.operation.updated",
   "event_source.proposal.resolved",
   "agent.config.changed"
 ]);
@@ -269,6 +271,9 @@ export function validateCanonicalUserStreamEvent(
       ) malformed(eventType);
       return;
     }
+    case "pa.operation.updated":
+      if (!paOperationCard.safeParse(payload.pa_operation).success) malformed(eventType);
+      return;
     case "event_source.proposal.resolved":
       if (!eventProposal.safeParse(payload.proposal).success) malformed(eventType);
       return;

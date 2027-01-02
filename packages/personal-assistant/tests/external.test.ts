@@ -530,3 +530,38 @@ it('preserves Feishu inline data:image/ text-image order on platform while stagi
     store.close();
   }
 });
+
+it('retains the approval and multi-agent operation timeout through the external channel adapter',async()=>{
+  const store=new NodeStore(':memory:','owner');
+  const request=vi.fn(async()=>({type:'pa.operation.result',payload:{ok:true,result:{}}}));
+  const channels=createExternalChannels(':memory:',{nodeId:'n',store,relay:{ready:true,request},im:async()=>({})});
+  try{
+    await channels.request('pa.operation',{agent_id:'a',action:'request'},{timeoutMs:90000});
+    expect(request).toHaveBeenCalledWith('pa.operation',expect.objectContaining({agent_id:'a'}),{timeoutMs:90000});
+  }finally{await channels.stop();store.close();}
+});
+
+it('resumes the original provider destination once with the exact approved text',async()=>{
+  const store=new NodeStore(':memory:','owner'),received:RelayInput[]=[],sent:string[]=[],mirrored:unknown[]=[];
+  const external=createExternalChannels(':memory:',{nodeId:'node',store,
+    relay:{ready:true,async request(type,payload){mirrored.push(payload);return {type,payload:{ok:true}};}},
+    im:async(path,options)=>{mirrored.push(options?.body);return {id:path.endsWith('find-or-create')?'shadow':'mirror'};},
+    receive:async input=>{received.push(input);}});
+  external.add('a',channelConnection({config:{appId:'app'},send:async(_,text)=>{sent.push(text);return 'receipt';}}));
+  const input={messageId:'first',chatId:'chat',senderId:'recipient',isGroup:false,mentioned:true,time:'1000',parts:[{type:'text' as const,text:'hello'}]};
+  try{
+    await external.receive('a',input);
+    await external.recover();
+    const {transport}=external.approvalDestination('a','shadow')!;
+    const approved={transport,content:'Hello https://example.org/register?invite=ABCD-2345',attachment_snapshots:[]};
+    await expect(external.resumeApproved('a','shadow','old',1,{...approved,transport:{...transport,destination:{...transport.destination,chat_id:'changed'}}})).rejects.toThrow();
+    expect(sent).toHaveLength(0);
+    expect(await external.resumeApproved('a','shadow','op',1,approved)).toEqual('receipt');
+    await expect(external.resumeApproved('a','shadow','op',1,approved)).rejects.toThrow();
+    expect(sent).toEqual([approved.content]);
+    await external.receive('a',{...input,messageId:'echo',parts:[{type:'text',text:sent[0]+'&team=demo，收到 ABCD-2345'}]});
+    await external.recover();
+    expect(JSON.stringify(mirrored)).toContain(approved.content);
+    expect(JSON.stringify(received)).toContain(approved.content);
+  }finally{await external.stop();store.close();}
+});

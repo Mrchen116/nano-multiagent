@@ -1,7 +1,7 @@
 import {ownTaskNotice} from './system-notice.js';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import type { ExternalDelivery } from './external.js';
+import type { ExternalChannels, ExternalDelivery } from './external.js';
 import { hasIndependentGuardrail, isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownloader, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
@@ -23,7 +23,7 @@ import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -160,6 +160,7 @@ export class GlobalAgent {
     this.controls = new SessionControls(options);
     this.personal = new PersonalAssistant({
       ...options,
+      deliveryHost:relay,
       queryConversation: (binding, args) => this.requestConversation(binding, args),
       flushConversation: (config, binding, conversationId) => this.flushPendingReviews(config, binding, conversationId),
       clockNow: () => this.clockNow(),
@@ -1365,6 +1366,9 @@ export class GlobalAgent {
         let more = true;
         while (more) {
           const batch = await this.personal.request(config,'pa.observations.read',{limit:50});
+          for(const claim of (batch.approved_deliveries??[]) as Record<string,unknown>[]) {
+            await this.personal.resumeDelivery(config,claim,this.binding(config).sessionId).catch(this.options.onError);
+          }
           const events = batch.items as Record<string,any>[];
           more = events.length === 50;
           for (const event of events) {
@@ -1742,6 +1746,10 @@ export class GlobalAgent {
         const result = await this.personal.tool(personalConfig,binding,call);
         if (['exclude', 'include'].includes(String(call.args.action))) await this.refreshPersonalSources(personalConfig);
         return result;
+      }
+      if (call.method === 'crewden') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return await this.personal.operate(personalConfig, binding, call, controller.signal);
       }
       if (call.method === 'agent_creation') {
         if (!personalConfig) throw new Error('Trusted personal identity required');

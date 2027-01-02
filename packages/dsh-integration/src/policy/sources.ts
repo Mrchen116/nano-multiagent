@@ -128,12 +128,12 @@ export class ApprovalSources {
   isLiveInbox(sessionId: string, callId: string) { return this.live.get(sessionId)?.has(callId) ?? false; }
   release(sessionId: string) { this.live.delete(sessionId); }
   humanText(agent: Agent, options?: { personal?: boolean }): string { return this.humanInputs(agent, options).map(input=>input.text).join('\n'); }
-  humanInputs(agent: Agent, options?: { personal?: boolean }): HumanInput[] {
+  humanInputs(agent: Agent, options?: { personal?: boolean; participantInboxOnly?: boolean }): HumanInput[] {
     const isPersonal = options?.personal ?? this.isPersonalSession(agent);
     const events=scopedChatEvents(agent.session.snapshotEvents());const start=events.findLast(event=>event.type==='turn/start')?.seq??-1;const content:HumanInput[]=[];
     for(const event of events){
       if(event.seq<=start)continue;
-      if(event.type==='user/message'){
+      if(event.type==='user/message' && !options?.participantInboxOnly){
         if(isHumanSource(event.data.source))content.push({id:event.data.id,text:event.data.source.directHumanText ?? text(event.data.content),...(event.data.source.sender?{sender:event.data.source.sender}:{}),...(event.data.source.pa_agent_id?{pa_agent_id:event.data.source.pa_agent_id}:{})});
         else if(!isPersonal&&isRepresentedSource(event.data.source)){
           const rep=event.data.source.represents??representedPrincipal(event.data.source.sender);
@@ -143,7 +143,9 @@ export class ApprovalSources {
       if(event.type==='tool/result'&&!event.data.message.isError&&this.isLiveInbox(agent.id,event.data.message.toolCallId)){
         const body=event.data.message.content.filter(block=>block.type==='text').map(block=>block.text).join('\n');
         try {
-          for(const message of (JSON.parse(body) as {messages?:{id:string;sender?:Record<string,unknown>;pa_agent_id?:string;partial?:boolean;content?:{type:string;text?:string}[]}[]}).messages??[]){
+          const page = JSON.parse(body) as {delivery?:string;messages?:{id:string;sender?:Record<string,unknown>;pa_agent_id?:string;partial?:boolean;content?:{type:string;text?:string}[]}[]};
+          if (options?.participantInboxOnly && page.delivery !== 'participant') continue;
+          for(const message of page.messages??[]){
             if(message.partial)continue;
             const rep=!isPersonal?representedPrincipal(message.sender):undefined;
             if(message.sender?.type==='user'||rep){

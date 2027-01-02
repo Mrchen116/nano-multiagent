@@ -417,3 +417,62 @@ it('projects both proposal decision makers consistently for Inbox and history',(
     ]) expect(refs.projectMessageRecord('a',raw)).toMatchObject({changes:{proposed_for:expected}});
   } finally { store.close(); }
 });
+
+it('reuses read_messages failure notices for Crewden retry and status through the bound PA', async () => {
+  const {store, inbox} = agentSessionStores({agentId:'alice', sessionId:'main', ownerId:'owner', conversationId:'global:alice', cwd:'/tmp', revision:'1'});
+  const chat = 'conversation-with-owner', notice = 'deab1234-4855-4056-93cc-cba6b918af58';
+  const submissions: Record<string, unknown>[] = [];
+  const product = createGlobalAgent({store, inbox, runtime,
+    agents: [{agentId:'alice', workspace:'/tmp', revision:'1', provider:'test', model:'test', mode:'global',
+      personal:{bindingId:'binding', ownerId:'owner', conversationId:chat, epoch:1}}],
+    relay: {async request(type, payload) {
+      if (type === 'agent.session.ensure') return {type:'ack', payload:{}};
+      if (type === 'pa.sources') return {type, payload:{ok:true, result:{items:[], policy:{revision:1}}}};
+      if (type === 'conversation.query') return {type, payload:{ok:true, result:{target:chat, messages:[
+        {message_id:notice, type:'system', source:{conversation_id:chat}, content:[{type:'text', text:'未能完成处理'}]},
+      ]}}};
+      expect(type).toBe('pa.operation');
+      submissions.push(payload);
+      return {type, payload:{ok:true, result:{status:'pending'}}};
+    }},
+  });
+  try {
+    const {target, messages} = await call(product, 'read_messages', {target:chat});
+    const args = {conversation_id:target, notice_message_id:messages[0].message_id};
+    expect(args.notice_message_id).toHaveLength(8);
+    await call(product, 'crewden', {action:'request', operation:'message.retry', args, source_message_id:'owner', request_key:'key'}, 'retry');
+    await call(product, 'crewden', {action:'query', operation:'message.retry_status', args}, 'status');
+    expect(submissions.map(s => s.operation)).toEqual(['message.retry', 'message.retry_status']);
+    for (const request of submissions) expect(request).toMatchObject({
+      agent_id:'alice', binding_id:'binding', args:{conversation_id:chat, notice_message_id:notice},
+    });
+    expect(store.toolReferences.resolveMessageId('other', args.notice_message_id)).not.toBe(notice);
+  } finally {await product.stop(); inbox.close(); store.close();}
+});
+
+it('keeps Crewden user and message references consistent across members, tasks and threads', () => {
+  const store = new NodeStore(':memory:', 'owner');
+  try {
+    const refs = store.toolReferences;
+    const user = 'user-with-long-id', thread = 'thread-with-long-id';
+    const memberRef = refs.userRef('alice', user), messageRef = refs.messageRef('alice', thread);
+    const raw = {
+      members:[{id:user, membership_status:'pending'}, {type:'agent', id:'writer'}],
+      active:[{proposed_for_user_id:user, wait:{asked_user_id:user, source_message_ids:[thread]},
+        thread_root_id:thread, resume_request:{actor_id:user}}],
+      unread_threads:[{root_message_id:thread}], notice_message_id:thread,
+    };
+    const short = refs.result('alice', 'crewden', raw) as typeof raw;
+    expect(short).toEqual({
+      members:[{id:memberRef, membership_status:'pending'}, {type:'agent', id:'writer'}],
+      active:[{proposed_for_user_id:memberRef, wait:{asked_user_id:memberRef, source_message_ids:[messageRef]},
+        thread_root_id:messageRef, resume_request:{actor_id:memberRef}}],
+      unread_threads:[{root_message_id:messageRef}], notice_message_id:messageRef,
+    });
+    expect(refs.arguments('alice', 'crewden', {args:{user_id:short.members[0].id}}).args).toEqual({user_id:user});
+    const account = refs.result('alice','crewden',{id:user, user_id:user, owner_id:'owner-with-long-id'});
+    expect(account).toMatchObject({id:memberRef, user_id:memberRef, owner_id:expect.stringMatching(/^k_/)});
+    expect(refs.arguments('alice','crewden',{args:account}).args).toEqual({id:user, user_id:user, owner_id:'owner-with-long-id'});
+    expect(refs.arguments('alice', 'crewden', {args:short}).args).toEqual(raw);
+  } finally { store.close(); }
+});

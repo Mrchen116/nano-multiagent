@@ -1,7 +1,8 @@
+import {desktopActions,desktopReceipt,desktopWorkspace} from './pa-desktop-operation.js';
 import {secretEnvelopeSchema,submissionSchema} from './node-secrets.js';
 import {gmailGrant,localPluginConfigSchema} from './event-sources.js';
 export { channelSecretAad, wechatSetupAad } from './channel-secrets.js';
-import {workStopTarget} from './work-progress.js';
+import {workStopTarget,turnInterruption} from './work-progress.js';
 import {capabilityBlock} from './capabilities.js';
 import {guardrailStatusSchema, type GuardrailStatus} from './guardrail.js';
 export {guardrailStatusSchema, type GuardrailStatus};
@@ -366,13 +367,24 @@ export const nodeCommands = {
     earlier_replies:z.array(z.object({sender:text.max(120),role:z.enum(['user','agent']).optional(),text:text.max(600)})).max(4).optional(),
     previous_title:text.max(120).optional(),
   }),z.union([z.object({title:id.max(120),needs_refinement:z.boolean().optional()}),z.object({error:z.enum(['unavailable','stale','unsafe'])})]),{error:'unavailable'}),
-  'node.agent.role.request':command('node.agent.role',agent.extend({update:role.optional()}),z.union([
-    z.object({role,error:z.never().optional()}),z.object({error:z.enum(['role_conflict','role_unavailable','role_too_long']),role:z.never().optional()}),
+  'node.agent.role.request':command('node.agent.role',agent.extend({
+    update:role.optional(),
+    recovery:z.discriminatedUnion('action',[
+      z.object({action:z.literal('check')}),
+      z.object({action:z.literal('save'),binding_id:id,request_key:id}),
+      z.object({action:z.literal('restore'),binding_id:id,version:id}),
+    ]).optional(),
+  }),z.union([
+    z.object({role,recoverable:z.boolean().optional(),error:z.never().optional()}),z.object({error:z.enum(['role_conflict','role_unavailable','role_too_long']),role:z.never().optional()}),
   ]),{error:'role_unavailable'}),
   'node.cron.jobs.request':command('node.cron.jobs',workspaceTarget,z.object({jobs:z.array(job).optional(),...errorText}).refine((p): p is WithField<typeof p, 'jobs' | 'error'> =>!!p.jobs || !!p.error)),
   'node.cron.delete.request':command('node.cron.delete',target.extend({job_id:id,actor_user_id:id,operation_id:id}),z.object({deleted:z.boolean()})),
   'node.setup.request':command('node.setup',setupInput,setup,{error_code:'setup_invalid',message:'Model setup is unavailable'}),
   'node.browser.request':command('node.browser',browserInput,browserReply,{error_code:'browser_invalid',message:'Browser pairing is unavailable'}),
+  'node.desktop.verify':command('node.desktop.verify.result',z.object({
+    owner_id:id,node_epoch:z.int().positive(),operation:z.enum(desktopActions),challenge:id,proof:id,
+    workspace:desktopWorkspace.optional(),receipt:desktopReceipt.optional(),claimed_at:z.int().nonnegative().optional(),
+  }),z.object({verified:z.boolean()}),{verified:false}),
   'node.desktop_control.ensure':command(
     'node.desktop_control.ensure.result',
     z.object({repair:z.boolean().optional()}),
@@ -389,6 +401,9 @@ export const nodeCommands = {
   'agent.work.stop':command('agent.work.stop.result',agent.extend({
     owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,target:workStopTarget,check_only:z.boolean(),
   }),z.object({status:z.enum(['stopped','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
+  'agent.work.interrupt_turn':command('agent.work.interrupt_turn.result',agent.extend({
+    owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,node_epoch:z.int().positive(),session_id:id,turn_id:id,check_only:z.boolean(),
+  }),turnInterruption,{status:'pending'}),
   'agent.work.cancel':command('agent.work.cancel.result',agent.extend({
     owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,node_epoch:z.int().nonnegative().optional(),session_id:id.optional(),turn_id:id.optional(),check_only:z.boolean().optional(),
   }),z.object({status:z.enum(['stopped','idle','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),

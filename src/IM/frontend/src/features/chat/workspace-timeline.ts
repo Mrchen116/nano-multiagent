@@ -1,5 +1,6 @@
 import {
   applyWsEvent,
+  latestOperation,
   mergeTimelineItems,
   emptyConversationState,
   type ConversationState
@@ -25,6 +26,9 @@ function mergeBackgroundReturns(
 
 export function mergeMessageWithExisting(message: Message, existing?: Message): Message {
   let out = message;
+  if (existing?.pa_operation) {
+    out = { ...out, pa_operation: latestOperation(existing.pa_operation, message.pa_operation) };
+  }
   if (message.process_summary && existing) {
     out = { ...out, tool_calls: existing.tool_calls, thinking: existing.thinking };
   }

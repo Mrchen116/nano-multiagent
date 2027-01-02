@@ -67,6 +67,15 @@ it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapte
       const events = app.im.personal!.observations({ node_id: 'node', owner_id: 'owner', node_epoch: 1 }, { agent_id: 'agent', binding_id: 'binding', epoch: 1 });
       expect(events.items.filter((event: { message_id: string }) => event.message_id === rows[0]!.id)).toHaveLength(1);
     }
+    // Exercise the IM boundary when an echo arrives on a device with no local sending history.
+    const issued = app.im.identity.createInvite('owner', {}, 'https://im.example.test');
+    await external.receive('agent', {...message, messageId:'echo', parts:[
+      {type:'text', text:`回传 ${issued.invite_url}，已收到 ${issued.code.toLowerCase()}`},
+    ]});
+    await external.recover();
+    const echo = db.prepare("SELECT id,content FROM messages WHERE caller_idempotency_key=?").get('shadow:external:agent:app:echo')!;
+    expect(echo.content).toBe(`回传 ${issued.invite_url}，已收到 ${issued.code.toLowerCase()}`);
+    expect(JSON.stringify(app.im.messaging.message(String(echo.id))).toUpperCase()).toContain(issued.code);
     expect(errors.every(error => String(error).includes('Response lost after IM committed'))).toBe(true);
   } finally {
     await external?.stop();

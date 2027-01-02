@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { crewdenTool } from '@nano/product-contracts/capabilities';
 import { taskHttp } from '@nano/product-contracts/im-task-http';
 import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from '@nano/product-contracts/task-graphs';
 import type { AgentConfiguration } from '@nano/product-contracts';
@@ -28,6 +29,23 @@ it('rejects host calls after the owning turn has ended', async () => {
   const {call, onProductCall} = fixture({getActiveTurn: () => undefined});
   expect(await call('task_graph', {action: 'list'})).toMatchObject({isError: true});
   expect(onProductCall).not.toHaveBeenCalled();
+});
+
+it('dispatches crewden only for an enabled main PA and a current request', async () => {
+  const args = { action: 'request', operation: 'chat.set_preferences', source_message_id: 'm1', request_key: 'k1', args: { target: 'c1', pinned: true } };
+  const pa = fixture();
+  const tool = pa.tools.find(t => t.name === 'crewden');
+  expect(tool?.description).toContain('describe');
+  expect(tool?.inputSchema).toEqual(crewdenTool.inputSchema);
+  expect((await pa.call('crewden', args)).isError).toBe(true);
+  (pa.turn.ownerRequestRefs as Set<string>).add('m1');
+  expect((await pa.call('crewden', args)).isError).toBeFalsy();
+  expect(pa.onProductCall).toHaveBeenCalledExactlyOnceWith('crewden', args, 'call1', expect.any(AbortSignal));
+  for (const f of [fixture({ personal: false }), fixture({ mode: 'single_thread' }), fixture({ isToolAllowed: name => name !== 'crewden' })]) {
+    expect(f.tools.map(t => t.name)).not.toContain('crewden');
+    expect((await f.call('crewden', { action: 'describe' })).isError).toBe(true);
+    expect(f.onProductCall).not.toHaveBeenCalled();
+  }
 });
 
 const create = { action: 'create', title: 'Monitor reply', request_key: 'k1', target: 'c1' };
@@ -273,6 +291,7 @@ describe('Host tools/list', () => {
       expect.arrayContaining(['set_enabled', 'reconnect']),
     );
 
+    (pa.turn.ownerRequestRefs as Set<string>).add('msg_1');
     const outcome = await pa.call('node_management', {
       action: 'upsert_acp_worker',
       node_id: 'node-1',

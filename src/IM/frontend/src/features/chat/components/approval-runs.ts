@@ -75,7 +75,7 @@ export function approvalRuns(rows: ReadingItem[], times: ReadonlyMap<string, str
     }
     if (!m || m.delivery_status !== "completed" || m.permission_requests?.length !== 1 || !isStandaloneApproval(m) ||
         m.thread || topics.has(m.id) || m.reply_to || m.sticker || m.system_notice || m.interaction_reply ||
-        m.credential_requests?.length || m.event_source_proposals?.length || m.token_usage) {
+        m.pa_operation || m.credential_requests?.length || m.event_source_proposals?.length || m.token_usage) {
       current = [];
       continue;
     }

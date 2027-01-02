@@ -126,6 +126,9 @@ it('resolves compact source_message_id references for agent_management calls', (
     });
     expect(resolved.source_message_id).toBe('msg_real_long_identifier_123456');
 
+    expect(refs.arguments('pa', 'crewden', { action: 'request', source_message_id: shortId }).source_message_id)
+      .toBe('msg_real_long_identifier_123456');
+
     const resolvedNode = refs.arguments('pa', 'node_management', {
       action: 'rename',
       node_id: 'node-b',
@@ -253,4 +256,69 @@ it('redacts node_management acp_worker.env_updates values in toolPresentation pr
   const presentedMalformed = toolPresentation(malformed, [malformed])!;
   expect(JSON.stringify(presentedMalformed)).not.toContain('sk-truncated-secret');
   expect((presentedMalformed.input as any).raw).toBe('[REDACTED]');
+});
+
+it('binds pa.operation to the main PA, preserves receipt references and distinguishes lost acknowledgements', async () => {
+  const f = setup();
+  try {
+    const config = { ...f.config, toolAllowlist: ['crewden'] };
+    const call: ProductCall = { ...f.baseCall, method: 'crewden', args: { action: 'describe' } };
+    await expect(f.pa.operate(f.config, f.binding, call)).rejects.toThrow('not enabled');
+    await expect(f.pa.operate(config, f.binding, { ...call, sessionId: 'child' })).rejects.toThrow('main PA');
+    await expect(f.pa.operate(config, { ...f.binding, conversationId: 'history:old' }, call)).rejects.toThrow('main PA');
+    expect(f.calls).toHaveLength(0);
+    await f.pa.operate(config, f.binding, call);
+    expect(f.calls.at(-1)).toMatchObject({
+      type: 'pa.operation',
+      payload: { agent_id: 'pa', node_id: 'node-a', binding_id: 'binding', epoch: 1, lifecycle_revision: 3, action: 'describe' },
+    });
+    f.relay.request = async () => { throw new RelayDeliveryError('Lost ACK', 'unknown'); };
+    await expect(f.pa.operate(config, f.binding, call)).rejects.toThrow('Lost ACK');
+    expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'cancel', operation_ref: 'o1', source_message_id: 'm1' } }))
+      .toMatchObject({ status: 'unknown', operation_ref: 'o1' });
+    expect(await f.pa.operate(config, f.binding, { ...call, args: { action: 'request', operation: 'chat.set_preferences', request_key: 'k1', source_message_id: 'm1' } }))
+      .toMatchObject({ status: 'unknown', request_key: 'k1' });
+  } finally {
+    f.inbox.close();
+    f.store.close();
+  }
+});
+
+it('round-trips nested chat, member, thread and operation references within the same PA', () => {
+  const store = new NodeStore(':memory:', 'owner');
+  try {
+    const refs = store.toolReferences;
+    const result = {
+      operation_ref: 'operation-long-1000',
+      result: {
+        conversation_id: 'conversation-long-1000',
+        root_id: 'msg-long-1000', fork_message_id: 'msg-fork-long-1000', in_thread_of: 'msg-thread-long-1000',
+        channel_id: 'channel-long-1000', source_id: 'source-long-1000', created_source_id: 'source-long-1000',
+        targets: [{session_id:'session-long-1000', turn_id:'1', agent_id:'writer'}],
+        device_id: 'device-long-1000',
+        invites: [{id:'invite-long-1000', created_by:'user-long-1000', code:'KEEP-CODE'}],
+        operation_id: 'upgrade-long-1000', proposal_id: 'proposal-long-1000',
+        participants: [{ type: 'user', id: 'user-long-1000' }, { type: 'agent', id: 'writer' }],
+      },
+    };
+    const projected = refs.result('pa', 'crewden', result) as typeof result;
+    const focus=refs.result('pa','crewden',{next_cursors:{active:'opaque-page-token',stashed:null}}) as any;
+    expect(focus.next_cursors).toEqual({active:expect.stringMatching(/^p_/),stashed:null});
+    const page={action:'query',operation:'task.focus',args:{scope:'assignee',assignee_type:'user',
+      assignee_id:projected.result.participants[0].id,section:'active',cursor:focus.next_cursors.active}};
+    expect(refs.arguments('pa','crewden',page).args).toMatchObject({assignee_id:'user-long-1000',cursor:'opaque-page-token'});
+    expect(refs.arguments('pa','crewden',{...page,args:{assignee_type:'agent',assignee_id:'writer'}}).args)
+      .toMatchObject({assignee_id:'writer'});
+    expect(projected.operation_ref.length).toBeLessThanOrEqual(8);
+    expect(projected.result.created_source_id).toBe(projected.result.source_id);
+    expect(projected.result.invites[0]).toMatchObject({created_by:projected.result.participants[0].id, code:'KEEP-CODE'});
+    const invite_id = projected.result.invites[0].id;
+    expect(refs.arguments('pa','crewden',{args:{invite_id}}).args).toEqual({invite_id:'invite-long-1000'});
+    expect(() => refs.arguments('pa','crewden',{args:{device_id:invite_id}})).toThrow('scope');
+    expect(JSON.stringify(projected)).not.toContain('long-1000');
+    expect(refs.arguments('pa', 'crewden', { action: 'status', operation_ref: projected.operation_ref }))
+      .toEqual({ action: 'status', operation_ref: result.operation_ref });
+    expect(refs.arguments('pa', 'crewden', { action: 'request', args: projected.result }).args).toEqual(result.result);
+    expect(() => refs.arguments('other', 'crewden', { action: 'status', operation_ref: projected.operation_ref })).toThrow('scope');
+  } finally { store.close(); }
 });

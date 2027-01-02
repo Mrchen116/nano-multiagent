@@ -1,3 +1,4 @@
+import {paOperationCard} from './pa-operation.js';
 import {agentWait} from './work-progress.js';
 import { readHistoryText } from './read-history.js';
 import {contactKind, contact, humanContact, agentContact} from './im-contacts.js';
@@ -221,7 +222,7 @@ const message = z.object({
   id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
   sticker:messageStickerSchema.nullish(),
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
-  event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,quoted_text:string.optional(),attachments:z.array(attachment),sticker:messageStickerSchema.nullish()}).optional(),
+  pa_operation:paOperationCard.optional(),event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,quoted_text:string.optional(),attachments:z.array(attachment),sticker:messageStickerSchema.nullish()}).optional(),
   attachment_annotation:attachmentAnnotationRef.optional(),
   attachment_annotations:z.array(attachmentAnnotationBatchItemRef).min(1).max(50).optional(),
   thread_root_message_id:string.optional(),thread:z.object({

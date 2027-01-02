@@ -347,7 +347,7 @@ export function splitFoldedMessageContent(
 /** Return whether a confirmed message is eligible for Copy Link and Forward. */
 export function canShareMessage(message: Message): boolean {
   if (message.sender.type === "system") return false;
-  if (message.system_notice) return false;
+  if (message.system_notice || message.pa_operation) return false;
   if ((message.credential_requests?.length ?? 0) > 0) return false;
   if (!["completed", "sent", "pending"].includes(message.delivery_status)) return false;
   return Boolean(message.id);

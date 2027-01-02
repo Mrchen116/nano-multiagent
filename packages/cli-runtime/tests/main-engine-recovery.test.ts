@@ -697,3 +697,22 @@ it('retries only a failed acknowledgement before preparing the next ACP input', 
   expect(prompts[0]).toContain('first history');
   expect(prompts[1]).not.toContain('first history');
 });
+
+it('interrupts only the matched main turn and retains an already queued Inbox prompt', async () => {
+  const f = fixture();
+  f.mode('restore-silent');
+  await f.start();
+  await f.submit('first');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+  const target={agentId:'a',sessionId:'s',turnId:'1',ownerId:'owner',nodeEpoch:3,lifecycle_revision:1,operationId:'interrupt'};
+  expect(await f.rt.request('session.interruptTurn',{...target,turnId:'2'})).toEqual({status:'stale'});
+  expect(f.wire().some(m=>m.method==='session/cancel')).toBe(false);
+  await f.submit('next');
+  expect(await f.rt.request('session.cancel',{sessionId:'s',expectedTurnId:'99'})).toEqual({stopped:true,wasRunning:false});
+  f.mode('ok');
+  expect(await f.rt.request('session.interruptTurn',target)).toEqual({status:'interrupted'});
+  await f.rt.drainAgent('a');
+  expect((await f.observe()).filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind)).toEqual(['cancelled','completed']);
+  expect(f.wire().filter(m=>m.method==='session/prompt')).toHaveLength(2);
+  expect(await f.rt.request('session.interruptTurn',target)).toEqual({status:'ended'});
+});

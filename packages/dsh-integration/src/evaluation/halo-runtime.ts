@@ -289,6 +289,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     'send_message',
     'send_user_message',
     'personal_sources',
+    'crewden',
     'agent_creation',
     'agent_management',
     'node_management',

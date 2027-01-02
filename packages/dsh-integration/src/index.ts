@@ -1916,6 +1916,43 @@ export default class NanoRuntime {
       },
       'task.execution.changed': value=>{this.tasks.changed(value.agentId);return {ok:true};},
       'task.execution.block': value=>{this.tasks.block(value.sessionId,value.blocked,value.workOperationId);return {ok:true};},
+      'session.interruptTurn': async ({sessionId,agentId,ownerId,turnId,lifecycle_revision,operationId}) => {
+        const agent=ctx.agents.get(SessionId(sessionId));
+        const state=lifecycle.current(agentId), binding=this.bindings.get(sessionId);
+        if (binding?.ownerId!==ownerId || binding.agentId!==agentId || state.disabled || state.revision!==lifecycle_revision ||
+            this.tasks.workStop(sessionId)) return {status:'stale'};
+        if (!agent || agent.status!=='running') return {status:'ended'};
+        const native=progress.snapshot(sessionId)?.native_turn;
+        if (native===undefined || agent.session.header.parentSession || configurationService.forAgent(agent)?.mode!=='global' ||
+            !updateServices) return {status:'unavailable'};
+        if (String(updateServices.models.fallback.workModel(sessionId,native)?.turn ?? native)!==turnId) return {status:'stale'};
+
+        // Listen to this exact native boundary. Waiting for session idle can include a successor.
+        const terminal=Promise.withResolvers<boolean>();
+        const dispose=ctx.on('session/event',(session,event)=>{
+          if (session!==agent.session || event.type!=='turn/end' || event.data.turn!==native) return;
+          const {reason}=event.data;
+          terminal.resolve(reason.kind==='aborted' && reason.reason.kind==='user');
+        });
+        try {
+          // No await from checking the running handle through issuing the scoped user cancellation.
+          agent.cancel({kind:'user'},{keepInbox:true});
+          // DSH parks pre-cancel inputs until its next wake. Latch a wake behind this
+          // abort, removing only the wake marker before any input can be claimed.
+          // Never reinsert an actual pending message: that would record it as discarded.
+          if (agent.inbox.nextTurn.length || agent.inbox.nextStep.some(m=>m.source.kind==='nano-system' && m.source.channel==='inbox')) {
+            const id=MessageId('interrupt-wake:'+operationId);
+            agent.followup(freezeMessage({id,role:'user',content:[],source:{
+              kind:'nano-system',actorId:agentId,channel:'interrupt-wake',messageId:id,lifecycle_revision,
+            }}));
+            agent.inbox.remove(id);
+          }
+          const interrupted=await Promise.race([terminal.promise,agent.whenIdle().then(()=>false)]);
+          if (!interrupted) return {status:'pending'};
+          await this.flush(agent);
+          return {status:'interrupted'};
+        } finally { dispose(); }
+      },
       'session.cancelRetry': ({sessionId,agentId,target,operationId,stoppedAt,lifecycle_revision}) => {
         const agent=ctx.agents.get(SessionId(sessionId));
         const state=lifecycle.current(agentId);
@@ -1945,7 +1982,16 @@ export default class NanoRuntime {
         return {ok:true};
       },
       'session.cancel': async value => {
-        const { sessionId,stoppedAt,settleTaskContext } = value;
+        const { sessionId,stoppedAt,settleTaskContext,expectedTurnId } = value;
+        if (expectedTurnId!==undefined) {
+          const current=ctx.agents.get(SessionId(sessionId));
+          const native=progress.snapshot(sessionId)?.native_turn;
+          if (current?.status!=='running' || native===undefined || !updateServices ||
+              String(updateServices.models.fallback.workModel(sessionId,native)?.turn ?? native)!==expectedTurnId)
+            return {stopped:true,wasRunning:false};
+          // Issue the bound cancellation before any asynchronous cleanup can admit a successor.
+          current.cancel({kind:'user'},{keepInbox:true});
+        }
         this.interruptedWork.stop(sessionId,stoppedAt);
         await workers.stopRoot(sessionId, { keepThreadDelegated: true });
         this.tasks.interrupt(sessionId,stoppedAt);
@@ -1953,8 +1999,8 @@ export default class NanoRuntime {
         (await models).cancelCommands(sessionId);
         (await models).fallback.interrupt(agent);
         const workflowCount = await (await workflow).stopSession(sessionId);
-        const wasRunning = agent.status === 'running' || workflowCount > 0;
-        agent.cancel({ kind: 'user' }, { keepInbox: true });
+        const wasRunning = expectedTurnId!==undefined || agent.status === 'running' || workflowCount > 0;
+        if (expectedTurnId===undefined) agent.cancel({ kind: 'user' }, { keepInbox: true });
         await agent.whenIdle();
         await this.flush(agent);
         if (settleTaskContext) await taskContext.reconcile(agent);

@@ -1,3 +1,6 @@
+import {taskRemovalScope} from './task-removal.js';
+import {publicationResult,requirePublicationDecision} from './pa-publication.js';
+import {PaOperations} from './pa-operations.js';
 import { assertThreadQuote, threadRootOrFail } from './threads.js';
 import type { ChatMessage } from '@nano/product-contracts';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
@@ -303,7 +306,7 @@ export class PersonalActions {
       args={...args,conversation_id:destination,content:'Shared task change',task:{action:command.action,arguments:command.arguments,...(command.source_message_id?{source_message_id:command.source_message_id}:{})}};
     }
     const destinationDomain=this.classifyDestination(b,args.conversation_id);
-    const isOwnerExternalTransport=Boolean(args.transport) && !args.task && destinationDomain==='owner_external_dm';
+    const isOwnerExternalTransport=Boolean(args.transport) && !args.task&&!args.owner_card_source && destinationDomain==='owner_external_dm';
     const taskCards = this.authorizedTaskCards(b,args.task_cards);
     if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||!args.content.trim()&&args.interactive===undefined&&!taskCards?.length&&!(isOwnerExternalTransport&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'concrete_proposal_required');
     this.requireWritableScope(b,args.conversation_id);
@@ -325,6 +328,10 @@ export class PersonalActions {
     if(previous) {
       const samePayload=previous.payload_digest===hash || oldPayload.representation===undefined && digest({representation:'self',...oldPayload})===hash;
       if(!samePayload)fail(409,'operation_key_content_conflict');
+      if(args.owner_card_source){
+        const card=one(this.db,"SELECT id,status FROM pa_delegated_operations WHERE binding_id=? AND operation='message.send' AND json_extract(args_json,'$.proposal_ref')=?",b.binding_id,previous.operation_id);
+        if(card)return {state:'pending_approval',operation_ref:card.id,status:card.status};
+      }
       if(['confirmed','sending','unknown','deny','needs_owner'].includes(previous.state)) {
         if(['deny','needs_owner'].includes(previous.state))this.validate(b,previous);
         return {...this.project(previous),message_id:previous.message_id,result:previous.result_json?JSON.parse(previous.result_json):undefined,conversation_id:previous.conversation_id};
@@ -419,6 +426,7 @@ export class PersonalActions {
     const payload = {
       ...(threadRoot ? {in_thread_of: threadRoot} : {}),
       ...(replyTo ? {reply_to: replyTo} : {}),
+      ...(args.owner_card_source?{owner_card_source:args.owner_card_source}:{}),
       representation: args.representation ?? 'self',
       content: args.content,
       attachments: attachments.items,
@@ -596,10 +604,37 @@ export class PersonalActions {
   /** Decode images once at prepare; commit uses the frozen hash and checked bytes. */
   async prepareChecked(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args);
-    if(args.transport && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
+    if(args.decision_ref){
+      const op=this.operation(b,args.proposal_ref);
+      const decision=requirePublicationDecision(this.pa,b,op,args.decision_ref);
+      if(op.state!=='prepared')fail(409,'review_already_settled');
+      try{
+        this.validate(b,op);
+        const proposal=this.project(op);
+        proposal.evidence.owner_decision=decision;
+        return proposal;
+      }catch(error){
+        publicationResult(this.pa,op,'not_sent');
+        throw error;
+      }
+    }
+    if(args.transport && !args.owner_card_source && !args.task && this.classifyDestination(b,args.conversation_id)==='owner_external_dm') {
       return this.prepare(principal,args,[]);
     }
-    const pureCommitted=await this.preparePureOwnerPrivate(b,args);
+    if(args.task?.action==='delete'){
+      const destination=this.resolveTaskDestination(b,args.task);
+      if(this.pa.pureOwnerPrivateDestination(b,destination)){
+        const {graph_id,node_id}=args.task.arguments;
+        const graph=one(this.db,'SELECT document_json FROM task_graphs WHERE graph_id=?',graph_id)!;
+        if(!taskRemovalScope(JSON.parse(graph.document_json),node_id,b.agent_id).own)
+          return this.deleteProposal(b,args.task,args.request_key,args.lifecycle_revision);
+      }
+    }
+    if(args.owner_card_source){
+      this.pa.ownerMessage(b,args.owner_card_source);
+      if(args.task||args.incident_ref||args.interactive||args.task_cards||args.reply_to_message_id||this.pa.pureOwnerPrivateDestination(b,args.conversation_id))fail(422,'unsupported_publication');
+    }
+    const pureCommitted=args.owner_card_source?undefined:await this.preparePureOwnerPrivate(b,args);
     if(pureCommitted)return pureCommitted;
     let interactiveSource = String(args.interactive?.source ?? '');
     if (args.interactive?.source_mode === 'patch' && typeof args.interactive?.supersedes_message_id === 'string' && typeof args.conversation_id === 'string') {
@@ -628,24 +663,57 @@ export class PersonalActions {
     evidence.payload.attachment_snapshots=evidence.payload.attachment_snapshots.map((row:Row)=>row.image?{...row,base64:this.snapshotBytes(row).toString('base64')}:row);
     return {proposal_ref:op.operation_id,payload_digest:op.payload_digest,evidence_digest:digest({evidence:op.evidence_json,policy:op.policy_revision}),evidence,policy_revision:op.policy_revision,state:op.state};
   }
+  private validateDelivery(b:Row,op:Row,decisionRef?:string) {
+    if(decisionRef)requirePublicationDecision(this.pa,b,op,decisionRef);
+    try {
+      this.validate(b,op);
+    } catch (error) {
+      // Only an authenticated card can settle a continuation. Its frozen scope cannot be retried.
+      if(decisionRef)publicationResult(this.pa,op,'not_sent');
+      throw error;
+    }
+  }
   review(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args),op=this.operation(b,args.proposal_ref);
-    this.validate(b,op);
+    this.validateDelivery(b,op,op.state==='confirmed'?undefined:args.decision_ref);
     if(op.state==='confirmed')return {state:op.state,verdict_ref:null};
+    if(args.decision_ref&&op.state!=='prepared')fail(409,'review_already_settled');
     if(args.evidence_digest!==this.project(op).evidence_digest)fail(409,'review_evidence_changed');
     if(args.payload_digest!==op.payload_digest||!['allow','deny','needs_owner','unavailable'].includes(args.verdict?.decision))fail(422,'invalid_independent_verdict');
     const ref=args.verdict.decision==='allow'?randomUUID():null,state=args.verdict.decision==='allow'?'allowed':args.verdict.decision;
     this.db.prepare('UPDATE pa_operations SET verdict_json=?,verdict_ref=?,state=? WHERE operation_id=?').run(JSON.stringify(args.verdict),ref,state,op.operation_id);
+    if(args.decision_ref&&!ref)publicationResult(this.pa,op,'not_sent');
     return {verdict_ref:ref,state};
+  }
+  private async deleteProposal(b:Row,task:Row,key:string,revision:unknown,proposal_ref?:string){
+    const {graph_id,node_id,base_revision}=task.arguments;
+    const op=await new PaOperations(this.pa).handle(b,{action:'request',operation:'task.delete',
+      source_message_id:task.source_message_id,request_key:'delete:'+key,lifecycle_revision:revision,
+      args:{graph_id,node_id,base_revision,...(proposal_ref?{proposal_ref}:{})}});
+    return {state:'pending_approval' as const,operation_ref:op.operation_ref,status:op.status};
   }
   /** Verify native schedule evidence before entering the reviewed write transaction. */
   async commitChecked(principal:Row,args:Row) {
     try {
     const b=this.pa.authority(principal,args),initial=this.operation(b,args.proposal_ref);
     if(initial.state==='confirmed')return this.commit(principal,args);
-    this.validate(b,initial);
+    this.validateDelivery(b,initial,args.decision_ref);
     if(initial.state!=='allowed'||!initial.verdict_ref||initial.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
-    const original=JSON.parse(initial.payload_json).task;
+    const {owner_card_source,task:original}=JSON.parse(initial.payload_json);
+    if(owner_card_source&&!args.decision_ref){
+      const card=await new PaOperations(this.pa).handle(b,{action:'request',operation:'message.send',args:{proposal_ref:args.proposal_ref},
+        source_message_id:owner_card_source,request_key:initial.request_key,lifecycle_revision:args.lifecycle_revision});
+      return {state:'pending_approval',operation_ref:card.operation_ref,status:card.status};
+    }
+    if(original?.action==='delete'&&args.decision_ref){
+      const row=one(this.db,'SELECT snapshot_json FROM pa_delegated_operations WHERE id=? AND binding_id=?',args.decision_ref,b.binding_id)!;
+      const {byAgent,cid}=JSON.parse(row.snapshot_json);
+      if(!this.pa.sourceAllowed(b,cid,'write'))fail(403,'source_excluded');
+      const result=this.commit(principal,args,[],{id:args.decision_ref,byAgent});
+      publicationResult(this.pa,initial,result.state,'result' in result?result.result:undefined);
+      return result;
+    }
+    if(original?.action==='delete')return await this.deleteProposal(b,original,initial.request_key,args.lifecycle_revision,args.proposal_ref);
     const waits=original?await this.pa.ctx.gateway.tasks.prepareWaits({kind:'agent',id:b.agent_id,node_id:b.node_id},original.action,original.arguments,{ownerUserId:b.owner_user_id,sourceAllowed:id=>this.pa.sourceAllowed(b,id)}):[];
     return this.commit(principal,args,waits);
     } catch(error) {
@@ -653,7 +721,7 @@ export class PersonalActions {
       throw error;
     }
   }
-  commit(principal:Row,args:Row,waits:{node_id:string;wait:Row}[] = []) {
+  commit(principal:Row,args:Row,waits:{node_id:string;wait:Row}[] = [],approval?:{id:string;byAgent:boolean}) {
     const b=this.pa.authority(principal,args), initial=this.operation(b,args.proposal_ref);
     requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
     if(initial.state==='confirmed')return {state:'confirmed',message_id:initial.message_id,result:initial.result_json?JSON.parse(initial.result_json):undefined,conversation_id:initial.conversation_id};
@@ -666,9 +734,11 @@ export class PersonalActions {
       const op=this.operation(b,args.proposal_ref);const snapshots=this.validate(b,op);
       if(op.state!=='allowed'||!op.verdict_ref||op.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
       const payload=JSON.parse(op.payload_json);
+      if(payload.owner_card_source)requirePublicationDecision(this.pa,b,op,args.decision_ref);
       if(payload.task) {
         const task=payload.task;
-        const result=this.pa.ctx.gateway.tasks.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:task.source_message_id,lifecycle_revision:args.lifecycle_revision},b.owner_user_id,task.action,task.arguments,notices,waits);
+        if(task.action==='delete'&&!approval)fail(403,'owner_card_required');
+        const result=this.pa.ctx.gateway.tasks.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:task.source_message_id,lifecycle_revision:args.lifecycle_revision,approvedDeletion:approval?.id},b.owner_user_id,task.action,task.arguments,notices,waits,approval?.byAgent===false);
         this.db.prepare("UPDATE pa_operations SET state='confirmed',result_json=?,verdict_ref=NULL WHERE operation_id=?").run(JSON.stringify(result),op.operation_id);
         return {state:'confirmed',conversation_id:op.conversation_id,result};
       }
@@ -681,6 +751,7 @@ export class PersonalActions {
       if(payload.incident_ref)this.db.prepare('UPDATE pa_incidents SET peer_notice_message_id=? WHERE id=?').run(message.id,payload.incident_ref);
       return {state:'confirmed',message_id:message.id,conversation_id:op.conversation_id};
     });
+    if(JSON.parse(initial.payload_json).owner_card_source)publicationResult(this.pa,initial,result.state);
     if(result.state==='sending')return result;
     if('result' in result){taskService.notifyChange(hint,result.result?.graph_id);this.pa.ctx.messaging.publishMessages(notices);return result;}
     const m=this.pa.ctx.messaging.message(result.message_id!);
@@ -707,6 +778,7 @@ export class PersonalActions {
     if(op.state==='not_sent' && args.state==='not_sent')return {state:'not_sent',provider_message_id:null};
     if(!['confirmed','unknown','not_sent'].includes(args.state)||(args.state==='confirmed'&&!args.provider_message_id))fail(422,'provider_receipt_required');
     this.db.prepare('UPDATE pa_operations SET state=?,message_id=? WHERE operation_id=?').run(args.state,args.state==='confirmed'?args.provider_message_id:null,op.operation_id);
+    if(payload.owner_card_source)publicationResult(this.pa,op,args.state);
     const incident=JSON.parse(op.payload_json).incident_ref;
     if(incident&&args.state==='confirmed')this.db.prepare('UPDATE pa_incidents SET peer_notice_message_id=? WHERE id=?').run(args.provider_message_id,incident);
     return {state:args.state,provider_message_id:args.state==='confirmed'?args.provider_message_id:null};

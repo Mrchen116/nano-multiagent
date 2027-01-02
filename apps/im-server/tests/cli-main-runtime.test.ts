@@ -214,6 +214,12 @@ it('creates an external CLI personal agent without forcing plugin_management and
     reasoning_effort: 'high',
   });
   expect(capturedAgents[0]?.features?.plugin_management).toBeUndefined();
+  const personal=['crewden','agent_creation','agent_management','node_management'];
+  expect(capturedAgents[0].tool_allowlist).toEqual(expect.arrayContaining(personal));
+  const saved=normalizeMainRuntimeTransition({...capturedAgents[0],personal_agent:undefined},{previousRuntime:'dsh',personal:true});
+  expect(saved.tool_allowlist).toEqual(expect.arrayContaining(personal));
+  expect(normalizeMainRuntimeTransition({...saved,tool_allowlist:['read']},{previousRuntime:'codex',personal:true}).tool_allowlist).toEqual(['read']);
+  expect(normalizeMainRuntimeTransition(saved,{previousRuntime:'dsh'}).tool_allowlist).not.toContain('crewden');
 });
 
 it('validates explicit DSH-only fields on external CLI agents and auto-normalizes on DSH -> CLI hot-switch', async () => {

@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixture, connectFixtureGateway } from './control-fixture.js';
 import { registerControlRoutes } from '../src/control-routes.js';
@@ -82,6 +83,24 @@ function seedActivePa(f: ReturnType<typeof setup>, status: 'active' | 'pending' 
       agent_deletion_v1: f.connection.agent_deletion_v1,
       pa_deletion_v1: f.connection.pa_deletion_v1,
     },
+  });
+}
+
+async function deletePa(f: ReturnType<typeof setup>) {
+  const post = await f.app.inject({
+    method: 'POST',
+    url: '/im/v1/agents/pa/deletion',
+    headers: { 'x-user': 'u1' },
+    payload: { request_id: 'del-pa-1', expected_revision: 1, expected_profile_version: 1 },
+  });
+  expect(post.statusCode, post.body).toBe(202);
+  const opId = post.json().operation.operation_id;
+  await f.reportLifecycle('pa', 2, 'disabled');
+  await f.ctx.gateway.handle(f.connection, 'agent.deletion.report', {
+    node_id: 'n',
+    agent_id: 'pa',
+    operation_id: opId,
+    state: 'deleted',
   });
 }
 
@@ -175,21 +194,7 @@ describe('PA permanent deletion, capability gates, and fresh recreation', () => 
       (await f.app.inject({ method: 'GET', url: '/im/v1/agents/pa/deletion', headers: { 'x-user': 'u2' } })).statusCode,
     ).toBe(403);
 
-    const post = await f.app.inject({
-      method: 'POST',
-      url: '/im/v1/agents/pa/deletion',
-      headers: { 'x-user': 'u1' },
-      payload: { request_id: 'del-pa-1', expected_revision: 1, expected_profile_version: 1 },
-    });
-    expect(post.statusCode, post.body).toBe(202);
-    const opId = post.json().operation.operation_id;
-    await f.reportLifecycle('pa', 2, 'disabled');
-    await f.ctx.gateway.handle(f.connection, 'agent.deletion.report', {
-      node_id: 'n',
-      agent_id: 'pa',
-      operation_id: opId,
-      state: 'deleted',
-    });
+    await deletePa(f);
 
     const paState = await f.app.inject({ method: 'GET', url: '/im/v1/personal-agent', headers: { 'x-user': 'u1' } });
     expect(paState.json()).toEqual({ binding: null, policy: null, creation: null });
@@ -227,5 +232,84 @@ describe('PA permanent deletion, capability gates, and fresh recreation', () => 
         )
         .run(),
     ).not.toThrow();
+  });
+
+  it('keeps owner-only read-only cards after deletion and rejects old decisions and receipts after recreation', async () => {
+    const f = setup();
+    seedActivePa(f);
+    await f.reportLifecycle('pa', 1, 'enabling');
+    await f.reportLifecycle('pa', 1, 'enabled');
+    f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='pa'").run('["crewden","node_management"]');
+    f.db.prepare("UPDATE users SET password_hash='fixture-auth' WHERE id='u1'").run();
+    const source = f.ctx.messaging.insertMessage('pa-chat','u1','user','Update policy, remove my avatar and manage workspaces');
+    const request = (operation: string, args = {}) => f.ctx.personal!.handle(f.connection, 'pa.operation', {
+      agent_id:'pa', binding_id:'b-pa', action:'request', source_message_id:source.id, operation, request_key:operation, args,
+    });
+    const policy = await request('account.update_policies', {retention_days:45});
+    const confirm = (ref: string) => f.app.inject({method:'POST', url:`/im/v1/pa/operations/${ref}/decision`,
+      payload:{revision:1, decision:'confirm'}});
+    const completed = (await confirm(policy.operation_ref)).json();
+    expect(completed.status).toBe('completed');
+    const pending = await request('account.clear_avatar');
+    const desktop = await request('desktop.manage_workspaces');
+    expect(desktop.status).toBe('needs_owner');
+    const inflight = await request('desktop.clone_agent');
+    vi.spyOn(f.ctx.identity, 'accessSession').mockImplementation(sid => ({sid}));
+    vi.mocked(f.ctx.gateway.request).mockResolvedValueOnce({verified:true});
+    const claim = await f.app.inject({method:'POST', url:`/im/v1/pa/operations/${inflight.operation_ref}/desktop/claim`,
+      headers:{authorization:'Bearer session'}, payload:{operation:'desktop.clone_agent', node_id:'n', revision:1, context_epoch:1, proof:'a'.repeat(64)}});
+    expect(claim.statusCode,claim.body).toBe(200);
+    const url = '/im/v1/conversations/pa-chat/messages';
+    const readPage = async (path: string) => chatHttp.listMessages.response.parse((await f.app.inject({url:path})).json());
+    const before = await readPage(url);
+    const avatar = before.items.flatMap(item => item.type === 'message' ? [item.message] : [])
+      .find(m => m.pa_operation?.operation_ref === pending.operation_ref)!;
+    expect(avatar.pa_operation!.actions).toContain('confirm');
+
+    await deletePa(f);
+    expect(f.db.prepare('SELECT * FROM pa_delegated_operations').all()).toEqual([]);
+    const page = await readPage(url+'?view=summary');
+    expect(page.execution_cleanup_revision).toBe(1);
+    const cards = page.items.flatMap(item => item.type === 'message' && item.message.pa_operation ? [item.message.pa_operation] : []);
+    expect(cards).toMatchObject([
+      {operation_ref:policy.operation_ref, status:'completed', impact:completed.impact},
+      {operation_ref:pending.operation_ref, status:'stale', revision:2, title:avatar.pa_operation!.title, impact:pending.impact},
+      {operation_ref:desktop.operation_ref, status:'stale', revision:2},
+      {operation_ref:inflight.operation_ref, status:'unknown', revision:3},
+    ]);
+    for (const card of cards) {
+      expect(card.actions).toEqual([]);
+      expect(card.expires_at).toBeNull();
+      expect(card).not.toHaveProperty('confirm_label');
+      expect(card).not.toHaveProperty('settings_url');
+    }
+    const events = f.db.prepare(`SELECT payload_json FROM conversation_events
+      WHERE json_type(payload_json,'$.pa_operation') IS NOT NULL`).all();
+    expect(events.length).toBeGreaterThanOrEqual(cards.length);
+    for (const e of events) expect(cards).toContainEqual(JSON.parse(String(e.payload_json)).pa_operation);
+
+    f.ctx.gateway.request = async (_node,method,payload) => {
+      if (method === 'node.capabilities.resolve') return {capabilities:{models:['model'],platform_default_model:'model',tools:[]}};
+      expect(method).toBe('agent.create');
+      return {status:'applied', operation_id:payload.operation_id, candidate_fingerprint:payload.candidate_fingerprint,
+        agent:{...payload.agent,workspace_root:'/private/pa-new',workspace_is_default:true}};
+    };
+    const fresh = await f.app.inject({method:'POST',url:'/im/v1/personal-agent',
+      payload:{request_key:'second',node_id:'n',display_name:'Fresh PA'}});
+    expect(fresh.statusCode,fresh.body).toBe(201);
+    const {agent_id,binding_id} = fresh.json().binding;
+    expect(binding_id).not.toBe('b-pa');
+    expect((await f.app.inject({url:url+'/'+avatar.id})).json().message.pa_operation).toEqual(cards[1]);
+    expect((await confirm(pending.operation_ref)).statusCode).toBe(404);
+    await expect(f.ctx.personal!.handle(f.connection,'pa.operation',{
+      agent_id,binding_id,action:'status',operation_ref:policy.operation_ref,
+    })).rejects.toThrow('operation_not_found');
+    await expect(f.ctx.personal!.handle(f.connection,'pa.operation',{
+      agent_id,binding_id,action:'request',operation:'account.clear_avatar',request_key:'old',source_message_id:source.id,
+    })).rejects.toThrow('direct_owner_evidence_required');
+    f.connection.token = 'node-token';
+    const nodeHistory = await f.app.inject({url:url+'?agent_id='+agent_id,headers:{authorization:'Bearer node-token'}});
+    expect(nodeHistory.statusCode,nodeHistory.body).toBe(200);
+    expect(nodeHistory.body).not.toContain('pa_operation');
   });
 });

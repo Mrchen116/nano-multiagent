@@ -988,6 +988,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     candidate?: { channel_id:string; credential_revision:number; key_id:string; node_id:string };
   };
   const wechatSetups = new Map<string,Setup>();
+  ctx.pendingWechat = (owner, agentId) => [...wechatSetups.values()].some(setup =>
+    setup.owner === owner && setup.agentId === agentId && !setup.committed);
   function track(id:string, setup:Setup) {
     wechatSetups.set(id,setup);
     // Bound QR lifetime plus automatic renewals. The node remains authoritative for expiry.

@@ -2,7 +2,7 @@ import sharp from 'sharp';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { jsonRouteOptions } from './json-response.js';
 import { requireLifecycle } from './agent-lifecycle.js';
-import { accountEnabled, bearer, requireCompanyAdmin } from "./identity.js";
+import { accountEnabled, bearer, requireCompanyAdmin, type User } from "./identity.js";
 import {
   buildHtmlPreviewCsp,
   createHtmlPreviewBridgeTransform,
@@ -391,37 +391,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
   });
   app.route({ ...jsonRouteOptions(mediaHttp.capacity), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req);
-    requireCompanyAdmin(p);
-    ctx.identity.requireSpace(p, "company:default");
-    const service: Row = {
-        used_bytes: 0,
-        reserved_bytes: 0,
-        limit_bytes: SERVICE_LIMIT,
-      },
-      owners = new Map<string, Row>();
-    for (const r of all(
-      db,
-      "SELECT a.owner_id,a.state,SUM(a.byte_size) size,u.username,u.display_name FROM attachment_storage a LEFT JOIN users u ON u.id=a.owner_id GROUP BY a.owner_id,a.state",
-    )) {
-      const key = r.state === "stored" ? "used_bytes" : "reserved_bytes";
-      service[key] += r.size;
-      const member = r.owner_id ? one(db, "SELECT membership_status FROM users WHERE id=?", r.owner_id) : undefined;
-      if (r.owner_id && (r.owner_id === p.owner_id || member?.membership_status === "active")) {
-        const owner = owners.get(r.owner_id) ?? {
-          owner_id: r.owner_id,
-          username: r.username,
-          display_name: r.display_name,
-          used_bytes: 0,
-          reserved_bytes: 0,
-          limit_bytes: OWNER_LIMIT,
-        };
-        owner[key] += r.size;
-        owners.set(r.owner_id, owner);
-      }
-    }
-    for (const item of [service, ...owners.values()])
-      item.full = item.used_bytes + item.reserved_bytes >= item.limit_bytes;
-    return { service, owners: [...owners.values()] };
+    return teamStorage(ctx, p);
   } });
   app.route({ ...jsonRouteOptions(mediaHttp.target), handler: (req) => {
     const p = ctx.messaging.principal(req),
@@ -659,4 +629,40 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     uploads.route({...jsonRouteOptions(mediaHttp.uploadImage), handler: upload});
     uploads.route({...jsonRouteOptions(mediaHttp.uploadFile), handler: upload});
   });
+}
+
+/** Project service and active member capacity for an authenticated team administrator. */
+export function teamStorage(ctx: ImContext, p: User) {
+    const {db} = ctx;
+    requireCompanyAdmin(p);
+    ctx.identity.requireSpace(p, "company:default");
+    const service: Row = {
+        used_bytes: 0,
+        reserved_bytes: 0,
+        limit_bytes: SERVICE_LIMIT,
+      },
+      owners = new Map<string, Row>();
+    for (const r of all(
+      db,
+      "SELECT a.owner_id,a.state,SUM(a.byte_size) size,u.username,u.display_name FROM attachment_storage a LEFT JOIN users u ON u.id=a.owner_id GROUP BY a.owner_id,a.state",
+    )) {
+      const key = r.state === "stored" ? "used_bytes" : "reserved_bytes";
+      service[key] += r.size;
+      const member = r.owner_id ? one(db, "SELECT membership_status FROM users WHERE id=?", r.owner_id) : undefined;
+      if (r.owner_id && (r.owner_id === p.owner_id || member?.membership_status === "active")) {
+        const owner = owners.get(r.owner_id) ?? {
+          owner_id: r.owner_id,
+          username: r.username,
+          display_name: r.display_name,
+          used_bytes: 0,
+          reserved_bytes: 0,
+          limit_bytes: OWNER_LIMIT,
+        };
+        owner[key] += r.size;
+        owners.set(r.owner_id, owner);
+      }
+    }
+    for (const item of [service, ...owners.values()])
+      item.full = item.used_bytes + item.reserved_bytes >= item.limit_bytes;
+    return { service, owners: [...owners.values()] };
 }

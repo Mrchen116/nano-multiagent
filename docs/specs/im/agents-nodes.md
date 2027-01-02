@@ -1,6 +1,6 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: feat-1252
+> 对齐: feat-1270
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -1718,3 +1718,14 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 #### Scenario: 双平台组件未启动时提供一键重试恢复
 - **WHEN** macOS 或 Windows 节点的 `desktop_permissions.state` 为 `start_failed` 或 `not_installed`
 - **THEN** 卡片与生效提示均不引导用户手工安装或寻找 `CuaDriver`，而是提供「重试」按钮调用 `POST /im/v1/nodes/:node_id/desktop-control/ensure` 触发节点修复并刷新能力状态（Windows 不展示 macOS 系统权限项或「打开系统设置」入口）。
+
+### Requirement: 主 PA 可受托直接暂停一条已有监听
+
+#### Scenario: 明确暂停与调整事件源分开
+- **WHEN** 主人直接要求自己的主 PA 只暂停一条已确定、本人有权管理的事件源
+- **THEN** 校验主人原话、目标、版本及工具授权后，仅停用该监听并报告实际状态和漏收影响，不要求再次点卡。离线时区分已保存与节点已停。
+- **AND** 该动作不改写配置或脚本、不删除或重新启用来源，不接受外部事件授权。对话提案仍须本人确认，不得把接入、变更或授权伪装成暂停。
+
+#### Scenario: 需要本人在设置中登录或取令牌
+- **WHEN** 接入或重新授权渠道、登录 Gmail 或轮换 webhook 令牌需要本人完成
+- **THEN** PA 在私聊直接提供对应设置入口和影响，不要求为打开设置先批准。卡片可以取消或过期，登录和取令牌仍在本人入口完成。仅按原对象的实际结果报告完成。

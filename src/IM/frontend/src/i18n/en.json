@@ -3019,6 +3019,31 @@
     "summary_other": "{{total}} nodes · {{online}} online"
   },
   "pa": {
+    "operation": {
+      "members": "View members",
+      "memberError": "Could not load members.",
+      "pending": "Awaiting confirmation",
+      "running": "In progress",
+      "completed": "Completed",
+      "settings": "Open settings",
+      "needs_owner": "Action needed",
+      "unknown": "Awaiting verification",
+      "stopped": "Further steps stopped",
+      "cancelled": "Cancelled",
+      "expired": "Expired",
+      "stale": "New confirmation needed",
+      "failed": "Failed",
+      "confirm": "Confirm {{title}}",
+      "stop": "Stop here",
+      "open": "Open group chat",
+      "openChat": "Open chat",
+      "roles": "View settings and full responsibilities",
+      "details": "View details",
+      "expiry": "Expires {{time}}",
+      "refresh": "Refresh status",
+      "unavailable": "Refresh to check the current status before deciding.",
+      "unconfirmed": "No receipt yet. Check the current status."
+    },
     "firstChatTitle": "Start with something small",
     "firstChatHint": "Choose an example and make it yours. Clicking fills the message box without sending.",
     "examples": {

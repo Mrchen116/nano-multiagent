@@ -246,6 +246,7 @@ export class NodeRegistration {
     c.agent_lifecycle_v1 = p.capabilities?.agent_lifecycle_v1 === true;
     c.agent_deletion_v1 = p.capabilities?.agent_deletion_v1 === true;
     c.pa_deletion_v1 = p.capabilities?.pa_deletion_v1 === true;
+    c.workInterruptTurn = p.capabilities?.work_interrupt_turn_v1 === true;
     c.workEdgeRelay = p.capabilities?.work_edge_relay === true;
     this.gateway.nodes.set(c.node_id, c);
     if (old && old !== c) this.gateway.work.disconnect(old);
