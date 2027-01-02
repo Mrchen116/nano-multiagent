@@ -13,7 +13,7 @@ import type { RuntimeIdentity } from './identity.js';
 import { jsonRouteOptions } from './json-response.js';
 import { readWorkBatch } from './work.js';
 import type { Connection } from './gateway.js';
-import { workEventIdentityHash, workRedaction } from './work-records.js';
+import { pruneWorkSyncRedactions, workEventIdentityHash, workRedaction } from './work-records.js';
 
 const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
@@ -277,6 +277,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
       if (pruneFloor > 0) {
         db.prepare('DELETE FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND committed=1 AND seq<=?').run(identity.node_id, journal, pruneFloor);
         db.prepare('DELETE FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq<=?').run(identity.node_id, journal, pruneFloor);
+        pruneWorkSyncRedactions(db, { nodeId: identity.node_id, journalId: journal, throughSeq: result.through_seq });
       }
     });
     cleanup(); await new Promise<void>(resolve => setImmediate(resolve));
@@ -404,6 +405,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
           if (pruneFloor > 0) {
             db.prepare('DELETE FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND committed=1 AND seq<=?').run(identity.node_id, journal, pruneFloor);
             db.prepare('DELETE FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq<=?').run(identity.node_id, journal, pruneFloor);
+            pruneWorkSyncRedactions(db, { nodeId: identity.node_id, journalId: journal, throughSeq: committedAck.through_seq });
           }
         });
         cleanup();

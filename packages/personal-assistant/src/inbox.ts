@@ -4,7 +4,7 @@ import { sourceInstant } from './attention.js';
 import { InboxReviews } from './inbox-review.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { DatabaseSync } from 'node:sqlite';
-import { writeTransaction } from './sqlite.js';
+import { configureSqliteWalPragmas, reclaimSqliteSpace, writeTransaction } from './sqlite.js';
 import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
@@ -72,7 +72,8 @@ export class InboxStore {
     this.clockNow = clockNow;
     this.boundPayloads = options?.boundPayloads ?? true;
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    configureSqliteWalPragmas(this.db, { synchronous: 'FULL' });
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,agent_id TEXT,target TEXT,message_id TEXT,payload TEXT,attention INTEGER,consumed INTEGER DEFAULT 0,UNIQUE(agent_id,message_id));
       CREATE INDEX IF NOT EXISTS inbox_topics ON inbox(agent_id,target) WHERE json_extract(payload,'$.metadata.thread_root_message_id') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS inbox_blocking_target ON inbox(agent_id,target) WHERE consumed=0 AND attention=1;
@@ -115,7 +116,7 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS receipts(seq INTEGER PRIMARY KEY,status TEXT);
       CREATE TABLE IF NOT EXISTS relay_receipts(id TEXT PRIMARY KEY,agent_id TEXT,message_id TEXT,input TEXT,status TEXT,confirmed INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS relay_controls(agent_id TEXT,message_id TEXT,input TEXT,done INTEGER DEFAULT 0,PRIMARY KEY(agent_id,message_id));
-      CREATE TABLE IF NOT EXISTS publications(id TEXT PRIMARY KEY,target TEXT,body TEXT,state TEXT,result TEXT);
+      CREATE TABLE IF NOT EXISTS publications(id TEXT PRIMARY KEY,target TEXT,body TEXT,state TEXT,result TEXT,agent_id TEXT,source TEXT,updated_at INTEGER);
       CREATE TABLE IF NOT EXISTS inbox_seen_threads(session_id TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(session_id,target));
       CREATE TABLE IF NOT EXISTS agent_health_outbox(agent_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at INTEGER NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS inbox_dispatches(seq INTEGER PRIMARY KEY,session_id TEXT NOT NULL,input_id TEXT NOT NULL,relay_id TEXT NOT NULL);
@@ -138,16 +139,63 @@ export class InboxStore {
     const publicationColumns = (this.db.prepare('PRAGMA table_info(publications)').all() as {name:string}[]).map(column => column.name);
     if (!publicationColumns.includes('agent_id')) this.db.exec('ALTER TABLE publications ADD COLUMN agent_id TEXT');
     if (!publicationColumns.includes('source')) this.db.exec('ALTER TABLE publications ADD COLUMN source TEXT');
+    if (!publicationColumns.includes('updated_at')) this.db.exec('ALTER TABLE publications ADD COLUMN updated_at INTEGER');
     const journalColumns = (this.db.prepare('PRAGMA table_info(journal)').all() as {name:string}[]).map(column => column.name);
     if (!journalColumns.includes('observed_at')) {
       this.db.exec('ALTER TABLE journal ADD COLUMN observed_at TEXT');
-      // One-time backfill for pre-existing databases; skip invalid JSON without throwing.
-      this.db.exec(`UPDATE journal
-        SET observed_at = CASE
-          WHEN json_valid(event) AND json_type(event, '$.observed_at') = 'text' THEN json_extract(event, '$.observed_at')
-          ELSE NULL
-        END
-        WHERE observed_at IS NULL`);
+    }
+    const BACKFILL_DONE_KEY = 'journal_observed_at_backfill_v1';
+    const BACKFILL_CURSOR_KEY = 'journal_observed_at_backfill_cursor';
+    const backfillDone = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get(BACKFILL_DONE_KEY) as { value: string } | undefined)?.value === 'done';
+    if (!backfillDone) {
+      // Resumable chunked backfill for legacy or previously interrupted databases;
+      // skip invalid JSON without throwing and persist progress atomically per chunk
+      // so a crash mid-migration never leaves trailing NULL rows deadlocking pruning.
+      const BACKFILL_CHUNK_SIZE = 5_000;
+      const savedCursor = Number(
+        (this.db.prepare('SELECT value FROM metadata WHERE key=?').get(BACKFILL_CURSOR_KEY) as { value: string } | undefined)?.value ?? 0,
+      );
+      let lastSeq = Number.isSafeInteger(savedCursor) && savedCursor > 0 ? savedCursor : 0;
+      const hasPendingNull = Boolean(
+        this.db.prepare('SELECT 1 FROM journal WHERE seq>? AND observed_at IS NULL LIMIT 1').get(lastSeq),
+      );
+      let updatedRows = 0;
+      if (hasPendingNull) {
+        const nextChunkMax = this.db.prepare(
+          'SELECT seq FROM journal WHERE seq>? ORDER BY seq ASC LIMIT 1 OFFSET ?',
+        );
+        const maxSeqStmt = this.db.prepare('SELECT coalesce(max(seq),0) AS s FROM journal WHERE seq>?');
+        const updateRange = this.db.prepare(`UPDATE journal
+          SET observed_at = CASE
+            WHEN json_valid(event) AND json_type(event, '$.observed_at') = 'text' THEN json_extract(event, '$.observed_at')
+            ELSE NULL
+          END
+          WHERE seq>? AND seq<=? AND observed_at IS NULL`);
+        const saveCursor = this.db.prepare(
+          'INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        );
+        for (;;) {
+          const boundary = nextChunkMax.get(lastSeq, BACKFILL_CHUNK_SIZE - 1) as { seq: number } | undefined;
+          const upperSeq = boundary
+            ? boundary.seq
+            : Number((maxSeqStmt.get(lastSeq) as { s: number }).s);
+          if (upperSeq <= lastSeq) break;
+          writeTransaction(this.db, () => {
+            const res = updateRange.run(lastSeq, upperSeq);
+            updatedRows += Number(res.changes ?? 0);
+            saveCursor.run(BACKFILL_CURSOR_KEY, String(upperSeq));
+          });
+          lastSeq = upperSeq;
+          if (!boundary) break;
+        }
+      }
+      writeTransaction(this.db, () => {
+        this.db
+          .prepare('INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+          .run(BACKFILL_DONE_KEY, 'done');
+        this.db.prepare('DELETE FROM metadata WHERE key=?').run(BACKFILL_CURSOR_KEY);
+      });
+      if (updatedRows > 0) reclaimSqliteSpace(this.db, { force: true });
     }
     this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('journal', randomUUID());
     this.journalId = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal') as { value: string }).value;
@@ -157,6 +205,10 @@ export class InboxStore {
   useClock(clockNow: () => number): void {
     this.clockNow = clockNow;
     this.reviews.useClock(clockNow);
+  }
+  /** Current wall-clock timestamp in UTC milliseconds from the configured Inbox clock. */
+  now(): number {
+    return this.clockNow();
   }
   /** Read immutable admission data before deciding whether a transport duplicate is current. */
   input(agentId:string,messageId:string):RelayInput|undefined {
@@ -315,8 +367,9 @@ export class InboxStore {
       this.admitWake(agentId,this.watermark(agentId));
       this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=?').run(agentId);
       this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=?').run(agentId);
-      this.db.prepare("UPDATE publications SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE agent_id=? AND state IN ('prepared','sending')").run(agentId);
-      for(const session of sessionIds)this.db.prepare("UPDATE publications SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE agent_id IS NULL AND substr(id,1,?)=? AND state IN ('prepared','sending')").run(session.length+1,`${session}:`);
+      const nowMs = this.clockNow();
+      this.db.prepare("UPDATE publications SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled_by_disable' END, updated_at=? WHERE agent_id=? AND state IN ('prepared','sending')").run(nowMs, agentId);
+      for(const session of sessionIds)this.db.prepare("UPDATE publications SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled_by_disable' END, updated_at=? WHERE agent_id IS NULL AND substr(id,1,?)=? AND state IN ('prepared','sending')").run(nowMs, session.length+1,`${session}:`);
     });
   }
   /** Freeze the stopped Agent's journal contribution and return its exact positions. */
@@ -375,9 +428,11 @@ export class InboxStore {
         this.db.prepare('DELETE FROM work_recovery WHERE root_session_id=?').run(sessionId);
         this.db.prepare('DELETE FROM publications WHERE agent_id IS NULL AND substr(id,1,?)=?').run(sessionId.length + 1, `${sessionId}:`);
       }
+      const redactedObservedAt = new Date(this.clockNow()).toISOString();
+      // Preserve observed_at (or stamp current time when missing) so work_redacted rows never deadlock journal pruning.
       this.db.prepare(`UPDATE journal SET event=json_object('seq',seq,'event_id',event_id,'root_agent_id',?,
-        'session_id','redacted','type',?,'payload',json('{}')), observed_at=NULL WHERE json_extract(event,'$.root_agent_id')=?
-        AND json_extract(event,'$.type')!=?`).run(agentId, workRedactedType, agentId, workRedactedType);
+        'session_id','redacted','type',?,'payload',json('{}')), observed_at=COALESCE(NULLIF(observed_at,''), ?) WHERE json_extract(event,'$.root_agent_id')=?
+        AND json_extract(event,'$.type')!=?`).run(agentId, workRedactedType, redactedObservedAt, agentId, workRedactedType);
       this.db.prepare(`DELETE FROM work_journal_quarantine
         WHERE json_valid(raw_event)=1 AND json_extract(raw_event,'$.root_agent_id')=?`).run(agentId);
       this.workStore.purgeAgent(agentId, sessionIds);
@@ -2012,7 +2067,11 @@ export class InboxStore {
   acknowledge(seq: number): void { this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', String(seq)); }
   /** Enforce per-agent projection quotas (500 turns / 25 MiB) and 3-day acked raw journal pruning. */
   pruneWorkStorage(options?: Parameters<NodeWorkStore['prune']>[1]): NodeWorkPruneStats {
-    return writeTransaction(this.db, () => this.workStore.prune(this.throughSeq, options));
+    const stats = writeTransaction(this.db, () => this.workStore.prune(this.throughSeq, options));
+    if (stats.prunedTurns > 0 || stats.prunedJournalRows > 0) {
+      reclaimSqliteSpace(this.db, { force: true });
+    }
+    return stats;
   }
   /**
    * Recover cleanly when a restored IM center's cursor falls behind our pruned journal_floor:
@@ -2163,13 +2222,20 @@ export class InboxStore {
   incidentPublication(prefix: string): ({id:string} & NonNullable<ReturnType<InboxStore['publication']>>) | undefined {
     return this.db.prepare('SELECT id,target,body,state,result,source FROM publications WHERE id=? OR substr(id,1,?)=? ORDER BY rowid DESC LIMIT 1').get(prefix,prefix.length+1,prefix+':') as ReturnType<InboxStore['incidentPublication']>;
   }
-  pendingPublications(session: string): {id:string;target:string;body:string;source:string|null}[] { return this.db.prepare("SELECT id,target,body,source FROM publications WHERE state IN ('sending','unknown') AND substr(id,1,?)=?").all(session.length+1,`${session}:`) as {id:string;target:string;body:string;source:string|null}[]; }
-  preparePublication(id: string, target: string, body: string, agentId?: string, source?: {turn?: number; seq?: number; threadRoot?:string; text: string; destination?:string}): void {
-    this.db.prepare(`INSERT INTO publications(id,target,body,state,result,agent_id,source) VALUES(?,?,?,'prepared',NULL,?,?)
-      ON CONFLICT(id) DO UPDATE SET source=excluded.source WHERE publications.source IS NULL AND excluded.source IS NOT NULL`)
-      .run(id, target, body, agentId ?? null, source ? JSON.stringify(source) : null);
+  pendingPublications(session: string): {id:string;target:string;body:string;state:string;source:string|null;updated_at:number|null}[] {
+    return this.db.prepare("SELECT id,target,body,state,source,updated_at FROM publications WHERE state IN ('sending','unknown') AND substr(id,1,?)=?").all(session.length+1,`${session}:`) as {id:string;target:string;body:string;state:string;source:string|null;updated_at:number|null}[];
   }
-  settlePublication(id: string, state: string, result?: unknown): void { this.db.prepare('UPDATE publications SET state=?,result=? WHERE id=?').run(state, result === undefined ? null : JSON.stringify(result), id); }
+  preparePublication(id: string, target: string, body: string, agentId?: string, source?: {turn?: number; seq?: number; threadRoot?:string; text: string; destination?:string}): void {
+    const updatedAt = this.clockNow();
+    this.db.prepare(`INSERT INTO publications(id,target,body,state,result,agent_id,source,updated_at) VALUES(?,?,?,'prepared',NULL,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET
+        source=CASE WHEN publications.source IS NULL AND excluded.source IS NOT NULL THEN excluded.source ELSE publications.source END,
+        updated_at=COALESCE(publications.updated_at, excluded.updated_at)`)
+      .run(id, target, body, agentId ?? null, source ? JSON.stringify(source) : null, updatedAt);
+  }
+  settlePublication(id: string, state: string, result?: unknown): void {
+    this.db.prepare('UPDATE publications SET state=?,result=?,updated_at=? WHERE id=?').run(state, result === undefined ? null : JSON.stringify(result), this.clockNow(), id);
+  }
   /** Persist the send outcome and its future Work fact together, even when Work is still behind. */
   settlePublicationWithWork(id: string, state: string, result: unknown, event: WorkDraft, seq?: number): void {
     writeTransaction(this.db, () => {

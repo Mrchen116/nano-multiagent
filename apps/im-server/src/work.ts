@@ -31,7 +31,8 @@ import { conversationAccess, qualifiedUser } from "./conversation-access.js";
 import { listAgentFollowedThreads, setAgentThreadFollow, threadRootOrFail } from "./threads.js";
 import { decodeWorkBatch, WorkEventError, type WorkReadyCut, type WorkAppendAck, type WorkSessionFields, formatLocalTime, projectAttachmentAnnotationForAgent, projectChatReplyContext } from "@nano/product-contracts";
 import type { Connection } from './gateway.js';
-import { WorkRecords } from './work-records.js';
+import { pruneWorkSyncRedactions, WorkRecords } from './work-records.js';
+import { compactExpiredPaOperations, reclaimSqliteSpace } from './sqlite-maintenance.js';
 import type { WorkWindow } from './work-summaries.js';
 import type { WorkCatalogFilter, WorkFocus, WorkItemView, WorkItemsPage, WorkTurnView, WorkTurnsPage, WorkView } from './work-record-types.js';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
@@ -189,6 +190,10 @@ export class Work {
       edgeRingBuffer: prev?.edgeRingBuffer ?? false,
     });
     return result;
+  }
+  /** Consume any pending space-reclamation mark recorded by hot-path ring-buffer pruning. */
+  consumeReclaimPending(): boolean {
+    return this.records.consumeReclaimPending();
   }
   private shouldPruneRingBuffer(
     root: string,
@@ -1357,10 +1362,25 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     }
   }, 60_000);
   slimTimer.unref();
+  // Ongoing 10-minute sweep keeps redaction tombstones, terminal PA evidence, and deferred
+  // ring-buffer WAL/freelist reclamation bounded without blocking live work-sync HTTP requests.
+  let periodicMaintenanceTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+    try {
+      const cleaned = pruneWorkSyncRedactions(db) + compactExpiredPaOperations(db);
+      if (cleaned > 0 || w.consumeReclaimPending()) reclaimSqliteSpace(db, { force: true });
+    } catch {
+      // Best-effort background maintenance; never fail requests.
+    }
+  }, 10 * 60_000);
+  periodicMaintenanceTimer.unref();
   app.addHook('onClose', async () => {
     if (slimTimer) {
       clearInterval(slimTimer);
       slimTimer = null;
+    }
+    if (periodicMaintenanceTimer) {
+      clearInterval(periodicMaintenanceTimer);
+      periodicMaintenanceTimer = null;
     }
   });
   function profile(req: any, owner = false) {

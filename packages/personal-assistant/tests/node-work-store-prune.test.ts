@@ -65,7 +65,7 @@ describe('NodeWorkStore O(1) journal prune, migration & dedup index (R2-P09)', (
     }
   });
 
-  it('halts prefix pruning at out-of-order timestamps, work_redacted (NULL), and empty-string observed_at barriers', () => {
+  it('preserves observed_at on purgeAgent redactions and halts prefix pruning at non-redacted NULL, empty-string, and out-of-order barriers', () => {
     const baseMs = Date.parse('2026-12-10T00:00:00Z');
     let nowMs = baseMs;
     const dir = mkdtempSync(join(tmpdir(), 'nano-prune-barriers-'));
@@ -93,7 +93,7 @@ describe('NodeWorkStore O(1) journal prune, migration & dedup index (R2-P09)', (
         observed_at: oldIso,
         payload: { origin: 'inbox' },
       });
-      // seq 3: agent a2 -> will be redacted (observed_at becomes NULL)
+      // seq 3: agent a2 -> redacted by purgeAgent; observed_at is preserved so it never deadlocks pruning
       inbox.append({
         event_id: 'e3',
         root_agent_id: 'a2',
@@ -102,7 +102,7 @@ describe('NodeWorkStore O(1) journal prune, migration & dedup index (R2-P09)', (
         observed_at: oldIso,
         payload: { scope: 'global_main' },
       });
-      // seq 4: expired row behind redacted barrier
+      // seq 4: expired row behind redacted entry
       inbox.append({
         event_id: 'e4',
         root_agent_id: 'a1',
@@ -118,72 +118,80 @@ describe('NodeWorkStore O(1) journal prune, migration & dedup index (R2-P09)', (
 
       const raw = new DatabaseSync(dbPath);
       const redactedObs = raw.prepare('SELECT observed_at FROM journal WHERE seq=3').get() as { observed_at: string | null };
-      expect(redactedObs.observed_at).toBeNull();
+      expect(redactedObs.observed_at).toBe(oldIso);
 
-      // seq 5: empty-string observed_at barrier, seq 6: old, seq 7: fresh out-of-order, seq 8: old
+      // seq 5: non-redacted NULL observed_at barrier, seq 6: empty-string barrier, seq 7: old, seq 8: fresh out-of-order, seq 9: old
       raw
         .prepare('INSERT INTO journal(seq,event_id,event,observed_at) VALUES(?,?,?,?)')
         .run(
           5,
           'e5',
-          JSON.stringify({ seq: 5, event_id: 'e5', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: '', payload: {} }),
-          '',
+          JSON.stringify({ seq: 5, event_id: 'e5', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', payload: {} }),
+          null,
         );
       raw
         .prepare('INSERT INTO journal(seq,event_id,event,observed_at) VALUES(?,?,?,?)')
         .run(
           6,
           'e6',
-          JSON.stringify({ seq: 6, event_id: 'e6', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: oldIso, payload: {} }),
-          oldIso,
+          JSON.stringify({ seq: 6, event_id: 'e6', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: '', payload: {} }),
+          '',
         );
       raw
         .prepare('INSERT INTO journal(seq,event_id,event,observed_at) VALUES(?,?,?,?)')
         .run(
           7,
           'e7',
-          JSON.stringify({ seq: 7, event_id: 'e7', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: freshIso, payload: {} }),
-          freshIso,
+          JSON.stringify({ seq: 7, event_id: 'e7', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: oldIso, payload: {} }),
+          oldIso,
         );
       raw
         .prepare('INSERT INTO journal(seq,event_id,event,observed_at) VALUES(?,?,?,?)')
         .run(
           8,
           'e8',
-          JSON.stringify({ seq: 8, event_id: 'e8', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: oldIso, payload: {} }),
+          JSON.stringify({ seq: 8, event_id: 'e8', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: freshIso, payload: {} }),
+          freshIso,
+        );
+      raw
+        .prepare('INSERT INTO journal(seq,event_id,event,observed_at) VALUES(?,?,?,?)')
+        .run(
+          9,
+          'e9',
+          JSON.stringify({ seq: 9, event_id: 'e9', root_agent_id: 'a1', session_id: 's1', type: 'turn_end', observed_at: oldIso, payload: {} }),
           oldIso,
         );
       raw.close();
 
-      inbox.acknowledge(8);
+      inbox.acknowledge(9);
       nowMs = baseMs + 4 * 86_400_000;
 
-      // Barrier at seq 3 (work_redacted NULL): only seq 1..2 are pruned.
+      // Redacted seq 3 is pruned cleanly along with seq 1..4; halts at non-redacted NULL barrier (seq 5).
       const firstPass = inbox.pruneWorkStorage({ nowMs });
-      expect(firstPass.prunedJournalRows).toBe(2);
-      expect(firstPass.journalFloor).toBe(2);
-      expect(inbox.journalSeq).toBe(8);
+      expect(firstPass.prunedJournalRows).toBe(4);
+      expect(firstPass.journalFloor).toBe(4);
+      expect(inbox.journalSeq).toBe(9);
 
-      // Remove seq 3 barrier -> seq 4 pruned, stops at seq 5 (empty string observed_at).
+      // Remove seq 5 NULL barrier -> seq 5 pruned, stops at seq 6 (empty-string observed_at).
       const raw2 = new DatabaseSync(dbPath);
-      raw2.prepare('UPDATE journal SET observed_at=? WHERE seq=3').run(oldIso);
+      raw2.prepare('UPDATE journal SET observed_at=? WHERE seq=5').run(oldIso);
       raw2.close();
       const secondPass = inbox.pruneWorkStorage({ nowMs });
-      expect(secondPass.prunedJournalRows).toBe(2); // seq 3 & 4
-      expect(secondPass.journalFloor).toBe(4);
+      expect(secondPass.prunedJournalRows).toBe(1); // seq 5
+      expect(secondPass.journalFloor).toBe(5);
 
-      // Remove seq 5 empty barrier -> seq 5 & 6 pruned, stops at seq 7 (out-of-order fresh timestamp, blocking seq 8).
+      // Remove seq 6 empty barrier -> seq 6 & 7 pruned, stops at seq 8 (out-of-order fresh timestamp, blocking seq 9).
       const raw3 = new DatabaseSync(dbPath);
-      raw3.prepare('UPDATE journal SET observed_at=? WHERE seq=5').run(oldIso);
+      raw3.prepare('UPDATE journal SET observed_at=? WHERE seq=6').run(oldIso);
       raw3.close();
       const thirdPass = inbox.pruneWorkStorage({ nowMs });
-      expect(thirdPass.prunedJournalRows).toBe(2); // seq 5 & 6
-      expect(thirdPass.journalFloor).toBe(6);
+      expect(thirdPass.prunedJournalRows).toBe(2); // seq 6 & 7
+      expect(thirdPass.journalFloor).toBe(7);
 
       const rawCheck = new DatabaseSync(dbPath);
       const remainingSeqs = (rawCheck.prepare('SELECT seq FROM journal ORDER BY seq').all() as { seq: number }[]).map(r => r.seq);
       rawCheck.close();
-      expect(remainingSeqs).toEqual([7, 8]);
+      expect(remainingSeqs).toEqual([8, 9]);
     } finally {
       inbox.close();
       rmSync(dir, { recursive: true, force: true });

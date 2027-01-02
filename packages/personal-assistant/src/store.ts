@@ -4,7 +4,7 @@ import type { ScheduleDeletionIntent } from './schedule-deletions.js';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { ControlIntent } from './session-controls.js';
 import { DatabaseSync } from 'node:sqlite';
-import { writeTransaction } from './sqlite.js';
+import { configureSqliteWalPragmas, reclaimSqliteSpace, writeTransaction } from './sqlite.js';
 import type { RuntimeSwitch } from './configuration.js';
 import { isMainAgentRuntime, type MainAgentRuntime, type AgentConfiguration } from '@nano/product-contracts';
 import type { DeliveryState, RelayInput, RuntimeEvent, SessionBinding } from '@nano/product-contracts';
@@ -79,12 +79,11 @@ export class NodeStore {
   readonly threadDelegations: ThreadDelegationStore;
   constructor(path: string, readonly ownerId: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA busy_timeout=5000;');
+    configureSqliteWalPragmas(this.db, { synchronous: 'FULL', foreignKeys: true });
     const migrateInputs=!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_lifecycles'").get();
     this.db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=FULL;
-      PRAGMA foreign_keys=ON;
+      DROP INDEX IF EXISTS usage_reports_pending;
+      DROP TABLE IF EXISTS usage_reports;
       CREATE TABLE IF NOT EXISTS migration_relay_keys(idempotency_key TEXT PRIMARY KEY,expires_at REAL,seen_at REAL);
       CREATE TABLE IF NOT EXISTS node_owner (owner_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS owner_timezone (owner_id TEXT PRIMARY KEY, timezone TEXT NOT NULL);
@@ -1037,24 +1036,35 @@ export class NodeStore {
   /**
    * Safely prune old runtime_events for global sessions past checkpoint.replayFrom & tail window,
    * never deleting sessionMaxSeq (preserving cursor()), never touching single_thread sessions,
-   * and skipping sessions with unsourced pendingPublications.
+   * and respecting active unsourced pendingPublications (boolean block or protected seq floor).
    */
   pruneGlobalRuntimeEvents(
     sessionId: string,
     checkpointReplayFrom: number,
     checkpointThroughSeq: number,
     tail = 200,
-    hasUnsourcedPendingPublications = false,
+    hasUnsourcedPendingPublications: boolean | { protectedBeforeSeq?: number } = false,
   ): number {
-    if (hasUnsourcedPendingPublications) return 0;
+    if (hasUnsourcedPendingPublications === true) return 0;
     const binding = this.db.prepare('SELECT conversation_id FROM sessions WHERE session_id=?').get(sessionId) as { conversation_id: string } | undefined;
     if (!binding || !binding.conversation_id.startsWith('global:')) return 0;
     const maxSeq = this.cursor(sessionId);
     if (maxSeq <= 0) return 0;
-    const ceiling = Math.min(checkpointReplayFrom, Math.max(0, checkpointThroughSeq - tail), maxSeq);
+    let ceiling = Math.min(checkpointReplayFrom, Math.max(0, checkpointThroughSeq - tail), maxSeq);
+    if (
+      typeof hasUnsourcedPendingPublications === 'object' &&
+      hasUnsourcedPendingPublications !== null &&
+      typeof hasUnsourcedPendingPublications.protectedBeforeSeq === 'number' &&
+      Number.isFinite(hasUnsourcedPendingPublications.protectedBeforeSeq)
+    ) {
+      ceiling = Math.min(ceiling, hasUnsourcedPendingPublications.protectedBeforeSeq);
+    }
     if (ceiling <= 0) return 0;
     const res = this.db.prepare('DELETE FROM runtime_events WHERE session_id=? AND seq<?').run(sessionId, ceiling);
-    return Number(res.changes ?? 0);
+    const deleted = Number(res.changes ?? 0);
+    // Throttled per DatabaseSync handle so hot projectRootPage() turns do not fsync on every page.
+    if (deleted > 0) reclaimSqliteSpace(this.db);
+    return deleted;
   }
 
   prepareDelivery(sessionId: string, turn: number): Delivery {
