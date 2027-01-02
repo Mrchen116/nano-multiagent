@@ -5,7 +5,7 @@ import { interactiveTextProjection } from "./interactive-source.js";
 import { ensureMessageFtsIndex, syncMessageFts } from "./lexical-search.js";
 import { initializeWorkLifetimeUsage } from "./work-lifetime-usage.js";
 import { parseRegistrationMode } from "./auth-config.js";
-import { isRelayAddressedToAgent } from "./agent-health.js";
+import { isPassiveUnaddressedGroupRelay } from "./agent-health.js";
 import type { RegistrationMode } from '@nano/product-contracts/im-identity-http';
 /** Open and migrate the center's business database without replacing its data.
  *
@@ -429,7 +429,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       }>;
       if (!stuck.length) return;
       const settle = db.prepare(
-        "UPDATE relay_tasks SET status='completed', receipt_detail=COALESCE(receipt_detail, 'passive_observed'), updated_at=? WHERE relay_task_id=?",
+        "UPDATE relay_tasks SET status='completed', receipt_detail='passive_observed', updated_at=? WHERE relay_task_id=?",
       );
       const ts = new Date().toISOString();
       for (const row of stuck) {
@@ -439,9 +439,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
         } catch {
           continue;
         }
-        const meta = (payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}) as Record<string, unknown>;
-        if (meta.task_context || meta.failure_bounce || meta.addressed_to_agent === true) continue;
-        if (isRelayAddressedToAgent(payload, row)) continue;
+        if (!isPassiveUnaddressedGroupRelay(payload, row)) continue;
         settle.run(ts, row.relay_task_id);
       }
     });

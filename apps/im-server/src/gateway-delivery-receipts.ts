@@ -2,6 +2,7 @@ import { receiptStatus } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, reconcileMessageDeliveryStatus } from './collaboration.js';
 import {
   desensitizedFailureNoticeContent,
+  isPassiveUnaddressedGroupRelay,
   isRelayAddressedToAgent,
   recordBounceIfAllowed,
   shouldAdvanceCoalescedAnchor,
@@ -494,8 +495,13 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
       s.event(relay.conversation_id, null, 'message.receipts_changed', {});
   }
   if (p.delivery_status === 'read') return { relay_task_id: p.relay_task_id };
+  const isPassiveObservedFailure =
+    p.delivery_status === 'failed'
+    && relay.status === 'completed'
+    && relay.receipt_status === 'sent'
+    && relay.receipt_detail === 'passive_observed';
   if (
-    relay.status === 'completed' ||
+    (!isPassiveObservedFailure && relay.status === 'completed') ||
     relay.status === 'failed' ||
     relay.receipt_status === p.delivery_status ||
     (relay.receipt_status === 'sent' && p.delivery_status === 'accepted')
@@ -523,7 +529,6 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
   } else if (targetAgent.work_mode === 'global' && p.delivery_status === 'failed' && !isInterruptedReceipt) {
     settleGlobalFailure(settlement, input);
   } else {
-    const meta = (input.metadata && typeof input.metadata === 'object' ? input.metadata : {}) as Record<string, unknown>;
     const relayKey = String(relay.idempotency_key ?? '');
     const eligibleForPassiveSettlement =
       conversation.type === 'group'
@@ -531,19 +536,17 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
       && p.delivery_status === 'sent'
       && !retryNoticeRow
       && !relayKey.startsWith('retry:')
-      && !relayKey.startsWith('failure-bounce:')
-      && !meta.task_context
-      && !meta.failure_bounce
-      && meta.addressed_to_agent !== true;
+      && !relayKey.startsWith('failure-bounce:');
     const sourceMsg = eligibleForPassiveSettlement
       ? one(db, 'SELECT sender_type, thread_root_id, system_notice_json FROM messages WHERE id=?', relay.message_id)
       : undefined;
     // Unaddressed passive group messages (attention=0) may legitimately never be opened via
     // inbox(action="read"); once model notification ('sent') is confirmed and message_receipts
     // has advanced to stage 1, settle relay_tasks to 'completed' so it never sticks in 'sent'.
-    // A later 'read' receipt still advances message_receipts to stage 2 independently.
+    // A later 'read' receipt still advances message_receipts to stage 2 independently, and a
+    // later 'failed' receipt (if the Agent opened it and crashed) still flows into failure handling.
     const settlePassiveObserved = Boolean(
-      eligibleForPassiveSettlement && !isRelayAddressedToAgent(input, sourceMsg),
+      eligibleForPassiveSettlement && isPassiveUnaddressedGroupRelay(input, sourceMsg),
     );
     effectiveStatus = settlePassiveObserved ? 'completed' : String(p.delivery_status);
     db.prepare(
@@ -551,7 +554,7 @@ export function deliveryReceipt(gateway: Delivery, c: Connection, p: Row): Row {
     ).run(
       effectiveStatus,
       p.delivery_status,
-      isInterruptedReceipt ? String(p.error_code) : (p.detail ?? (settlePassiveObserved ? 'passive_observed' : null)),
+      isInterruptedReceipt ? String(p.error_code) : (settlePassiveObserved ? 'passive_observed' : (p.detail ?? null)),
       now(),
       p.relay_task_id,
     );

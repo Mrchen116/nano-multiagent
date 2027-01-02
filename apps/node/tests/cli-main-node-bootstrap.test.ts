@@ -11,7 +11,7 @@ import { NodeConfiguration } from '../src/configuration.js';
 import { ModelSetup } from '../src/model-setup.js';
 import { RuntimePartitions, type PartitionRuntime } from '../src/runtime-partitions.js';
 import { WorkerModelCatalogManager, writeWorkerModelsCache } from '../src/worker-models.js';
-import { reapTestProcesses } from './process-cleanup.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 const tempDirs: string[] = [];
 

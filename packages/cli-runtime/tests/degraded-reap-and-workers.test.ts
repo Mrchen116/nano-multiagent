@@ -7,7 +7,7 @@ import type { AgentConfiguration } from '@nano/product-contracts';
 import { CliMainRuntime, LocalCliWorkers, type HostEventLedger } from '../src/index.js';
 import * as driversMod from '../src/drivers/drivers.js';
 import * as reportBridgeMod from '../src/drivers/report-bridge.js';
-import { reapCliTestProcesses } from './process-cleanup.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 const tempDirs: string[] = [];
 
@@ -21,7 +21,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   const dirs = tempDirs.splice(0, tempDirs.length);
   if (dirs.length > 0) {
-    await reapCliTestProcesses({ markerPaths: dirs });
+    await reapTestProcesses({ markerPaths: dirs });
   }
   for (const dir of dirs) {
     rmSync(dir, { recursive: true, force: true });

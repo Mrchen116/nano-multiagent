@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { onTestFinished } from 'vitest';
 import { DESKTOP_SHELL_PROTOCOL, type NodeUpdateOperation, type ReleaseManifest } from '@nano/product-contracts';
 import { gatewayState } from '../src/lifecycle.js';
-import { reapTestProcesses } from './process-cleanup.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 const exec = promisify(execFile);
 const descriptorName = 'desktop-darwin-arm64.json';

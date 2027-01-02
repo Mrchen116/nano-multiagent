@@ -2478,11 +2478,12 @@ export class CliMainRuntime {
       return;
     }
 
+    const hasLivePid = this.hasLiveTrackedPid(slot);
     const hasActiveRuntime = Boolean(slot.driver || slot.process || slot.gateway || slot.controller);
-    const hasOwnedResources = hasActiveRuntime || Boolean(slot.retiring || slot.closing);
+    const hasOwnedResources = hasActiveRuntime || Boolean(slot.retiring || slot.closing) || hasLivePid;
     slot.state = hasOwnedResources ? 'idle_warm' : 'hibernated';
     this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
-    if (!slot.interrupting && hasActiveRuntime) {
+    if (!slot.interrupting && (hasActiveRuntime || (hasLivePid && !slot.retiring && !slot.closing))) {
       void this.detachDriver(slot).then(
         () => {
           this.markHibernatedIfDetached(slot);
@@ -2747,10 +2748,10 @@ export class CliMainRuntime {
       ownerId: sessionHeader?.ownerId || cfg.personal?.ownerId || undefined,
     });
 
-    const launchDriver = async (cliSessionId?: string) =>
+    const launchDriver = async (cliSessionId?: string, retryDelaysOverride?: readonly number[]) =>
       openCliWorker({
         signal, onActivity,
-        resumeRetryDelaysMs: this.options.resumeRetryDelaysMs,
+        resumeRetryDelaysMs: retryDelaysOverride ?? this.options.resumeRetryDelaysMs,
         onBeforeResumeRetry: async () => {
           await this.reapTrackedPids(slot, cliSessionId, {
             excludePid: slot.process?.pid,
@@ -2944,10 +2945,14 @@ export class CliMainRuntime {
       let attempt = 0;
       for (;;) {
         try {
-          return await launchDriver(cliSessionId);
+          return await launchDriver(cliSessionId, delays.slice(attempt));
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
-          const exhausted = Boolean((err as { codexActiveWriterRetriesExhausted?: unknown }).codexActiveWriterRetriesExhausted);
+          const meta = err as {
+            codexActiveWriterRetriesExhausted?: unknown;
+            codexActiveWriterRetriesUsed?: unknown;
+          };
+          const exhausted = Boolean(meta.codexActiveWriterRetriesExhausted);
           if (
             signal.aborted
             || !cliSessionId
@@ -2956,6 +2961,13 @@ export class CliMainRuntime {
           ) {
             throw err;
           }
+          const used =
+            typeof meta.codexActiveWriterRetriesUsed === 'number'
+            && Number.isInteger(meta.codexActiveWriterRetriesUsed)
+            && meta.codexActiveWriterRetriesUsed > 0
+              ? meta.codexActiveWriterRetriesUsed
+              : 0;
+          attempt += used;
           if (attempt >= delays.length) {
             throw Object.assign(
               new Error(`Codex thread "${cliSessionId}" writer lock persisted after ${delays.length} retries: ${err.message}`),
@@ -3634,19 +3646,29 @@ export class CliMainRuntime {
       if (this.hasLiveTrackedPid(slot)) {
         try {
           await this.reapTrackedPids(slot, slot.trackedCliSessionId);
-          // Re-run close once after forced kill so CliProcess/driver finishes cleanup cleanly.
-          if (retiring.driver) {
-            await retiring.driver.close();
-            retiring.driver = undefined;
-            retiring.process = undefined;
-            runtimeError = undefined;
-          } else if (retiring.process) {
-            await retiring.process.close();
-            retiring.process = undefined;
-            runtimeError = undefined;
-          }
         } catch (reapError) {
-          runtimeError ??= reapError;
+          if (runtimeError && reapError instanceof Error && !('cause' in reapError)) {
+            (reapError as Error & { cause?: unknown }).cause = runtimeError;
+          }
+          // Preserve cli_writer_lock from forced-reap failure over an earlier untyped close timeout.
+          runtimeError = reapError;
+        }
+        if (!this.hasLiveTrackedPid(slot)) {
+          try {
+            // Re-run close once after forced kill so CliProcess/driver finishes cleanup cleanly.
+            if (retiring.driver) {
+              await retiring.driver.close();
+              retiring.driver = undefined;
+              retiring.process = undefined;
+              runtimeError = undefined;
+            } else if (retiring.process) {
+              await retiring.process.close();
+              retiring.process = undefined;
+              runtimeError = undefined;
+            }
+          } catch (closeRetryError) {
+            runtimeError ??= closeRetryError;
+          }
         }
       }
 
@@ -3967,7 +3989,6 @@ export function normalizeTurnUsage(raw: number | WorkUsage | null | undefined): 
     && totalTokens === 0
     && cacheRead === undefined
     && contextUsed === undefined
-    && contextWindow === undefined
   ) return undefined;
   return {
     inputTokens,

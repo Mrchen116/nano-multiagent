@@ -8,7 +8,7 @@ import {
   MemoryDocuments,
   createNodeDocumentFileSystem,
 } from '../src/index.js';
-import { reapCliTestProcesses } from './process-cleanup.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 export function createTempDirTracker() {
   const tempDirs: string[] = [];
@@ -31,7 +31,7 @@ export function createTempDirTracker() {
       const files = pidFiles.splice(0, pidFiles.length);
       const tracked = pids.splice(0, pids.length);
       if (dirs.length > 0 || files.length > 0 || tracked.length > 0) {
-        await reapCliTestProcesses({ markerPaths: dirs, pidFiles: files, pids: tracked });
+        await reapTestProcesses({ markerPaths: dirs, pidFiles: files, pids: tracked });
       }
       for (const dir of dirs) {
         rmSync(dir, { recursive: true, force: true });

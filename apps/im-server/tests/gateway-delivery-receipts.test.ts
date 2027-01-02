@@ -110,6 +110,105 @@ it('settles passive unaddressed group relays to completed on sent without breaki
     expect(receiptStage.get(passiveMsg.id)).toEqual({ status: 2 });
     expect(relayRow('relay-passive').status).toBe('completed');
 
+    // 1b. If the Agent actually opened that passive message and later crashed, the subsequent
+    //     'failed' receipt MUST NOT be swallowed: it transitions relay to 'failed' and degrades
+    //     agent_health without posting a noisy public failure notice.
+    const passiveFailMsg = app.im.messaging.insertMessage('c_grp', 'u_owner', 'user', 'passive then crash', [], null, 'pending');
+    db.prepare(
+      `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+       VALUES('relay-passive-fail',?,'c_grp','node-1',?,'key-passive-fail','queued',?,?)`,
+    ).run(
+      passiveFailMsg.id,
+      JSON.stringify({
+        agent_id: 'agent_b',
+        message: passiveFailMsg,
+        metadata: { conversation_type: 'group', mentioned_agent_ids: [], agent_receipt: true, addressed_to_agent: false },
+      }),
+      ts,
+      ts,
+    );
+    await gateway.handle(nodeConn, 'node.delivery_receipt', {
+      node_id: 'node-1',
+      relay_task_id: 'relay-passive-fail',
+      delivery_status: 'sent',
+    });
+    expect(relayRow('relay-passive-fail')).toEqual({
+      status: 'completed',
+      receipt_status: 'sent',
+      receipt_detail: 'passive_observed',
+    });
+    await gateway.handle(nodeConn, 'node.delivery_receipt', {
+      node_id: 'node-1',
+      relay_task_id: 'relay-passive-fail',
+      delivery_status: 'failed',
+      failure_category: 'execution_failed',
+      detail: 'crashed while reading passive group message',
+    });
+    expect(relayRow('relay-passive-fail')).toMatchObject({ status: 'failed', receipt_status: 'failed' });
+    expect(db.prepare("SELECT state FROM agent_health WHERE agent_id='agent_b'").get()).toEqual({ state: 'degraded' });
+    expect(
+      db.prepare("SELECT 1 FROM agent_failure_notices WHERE relay_task_id='relay-passive-fail'").get(),
+    ).toBeUndefined();
+    db.prepare("DELETE FROM agent_health WHERE agent_id='agent_b'").run();
+
+    // 1c. PA @owner wake in a group chat (addressed_to_owner=true, addressed_to_agent=false) MUST stay 'sent'.
+    const ownerWakeMsg = app.im.messaging.insertMessage('c_grp', 'u_owner', 'user', '@owner urgent', [], null, 'pending');
+    db.prepare(
+      `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+       VALUES('relay-pa-owner',?,'c_grp','node-1',?,'key-pa-owner','queued',?,?)`,
+    ).run(
+      ownerWakeMsg.id,
+      JSON.stringify({
+        agent_id: 'agent_b',
+        message: ownerWakeMsg,
+        metadata: {
+          conversation_type: 'group',
+          mentioned_agent_ids: [],
+          addressed_to_agent: false,
+          addressed_to_owner: true,
+        },
+      }),
+      ts,
+      ts,
+    );
+    await gateway.handle(nodeConn, 'node.delivery_receipt', {
+      node_id: 'node-1',
+      relay_task_id: 'relay-pa-owner',
+      delivery_status: 'sent',
+    });
+    expect(relayRow('relay-pa-owner')).toMatchObject({ status: 'sent', receipt_status: 'sent' });
+
+    // 1d. Real-time task_graph system notice in a group chat (without meta.task_context) MUST stay 'sent'.
+    const taskNoticeMsg = app.im.messaging.insertMessage(
+      'c_grp',
+      'u_owner',
+      'system',
+      'Task updated',
+      [],
+      null,
+      'completed',
+      { system_notice: { kind: 'task_graph', graph_id: 'g-1', change_kinds: ['node_updated'] } },
+    );
+    db.prepare(
+      `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+       VALUES('relay-task-live',?,'c_grp','node-1',?,'key-task-live','queued',?,?)`,
+    ).run(
+      taskNoticeMsg.id,
+      JSON.stringify({
+        agent_id: 'agent_b',
+        message: taskNoticeMsg,
+        metadata: { conversation_type: 'group', mentioned_agent_ids: [], addressed_to_agent: false },
+      }),
+      ts,
+      ts,
+    );
+    await gateway.handle(nodeConn, 'node.delivery_receipt', {
+      node_id: 'node-1',
+      relay_task_id: 'relay-task-live',
+      delivery_status: 'sent',
+    });
+    expect(relayRow('relay-task-live')).toMatchObject({ status: 'sent', receipt_status: 'sent' });
+
     // 2. Addressed group message (attention=1 via @mention): MUST stay in status='sent' until 'completed'!
     const addressedMsg = app.im.messaging.insertMessage('c_grp', 'u_owner', 'user', '@agent_b please help', [], null, 'pending');
     const addressedPayload = {
@@ -225,6 +324,10 @@ it('migrates pre-existing stuck passive sent relays to completed while leaving a
     db1.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('m_ctx','c_grp','u1','system','ctx','completed',?)").run(ts);
     db1.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('m_dm_legacy','c_dm','u1','user','dm hi','completed',?)").run(ts);
     db1.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('m_bounce','c_grp','u1','system','bounce','completed',?)").run(ts);
+    db1.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('m_pa_owner','c_grp','u1','user','@owner hi','completed',?)").run(ts);
+    db1.prepare(
+      "INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,system_notice_json,created_at) VALUES('m_task_live','c_grp','u1','system','task update','completed',?,?)",
+    ).run(JSON.stringify({ kind: 'task_graph', graph_id: 'g-1' }), ts);
 
     const ins = db1.prepare(
       "INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,receipt_status,created_at,updated_at) VALUES(?,?,?,?,?,?,'sent','sent',?,?)",
@@ -234,6 +337,8 @@ it('migrates pre-existing stuck passive sent relays to completed while leaving a
     ins.run('r_ctx', 'm_ctx', 'c_grp', 'n1', JSON.stringify({ agent_id: 'g1', metadata: { conversation_type: 'group', task_context: true, context_only: true } }), 'k3', ts, ts);
     ins.run('r_dm_legacy', 'm_dm_legacy', 'c_dm', 'n1', JSON.stringify({ agent_id: 'g1', metadata: {} }), 'k4', ts, ts);
     ins.run('r_bounce', 'm_bounce', 'c_grp', 'n1', JSON.stringify({ agent_id: 'g1', metadata: { conversation_type: 'group', failure_bounce: true, addressed_to_agent: true } }), 'failure-bounce:g1:1', ts, ts);
+    ins.run('r_pa_owner', 'm_pa_owner', 'c_grp', 'n1', JSON.stringify({ agent_id: 'g1', metadata: { conversation_type: 'group', addressed_to_agent: false, addressed_to_owner: true } }), 'k6', ts, ts);
+    ins.run('r_task_live', 'm_task_live', 'c_grp', 'n1', JSON.stringify({ agent_id: 'g1', metadata: { conversation_type: 'group', addressed_to_agent: false } }), 'k7', ts, ts);
     db1.close();
 
     const db2 = openDatabase(dbPath);
@@ -245,6 +350,8 @@ it('migrates pre-existing stuck passive sent relays to completed while leaving a
       expect(statusOf('r_ctx')).toEqual({ status: 'sent', receipt_status: 'sent', receipt_detail: null });
       expect(statusOf('r_dm_legacy')).toEqual({ status: 'sent', receipt_status: 'sent', receipt_detail: null });
       expect(statusOf('r_bounce')).toEqual({ status: 'sent', receipt_status: 'sent', receipt_detail: null });
+      expect(statusOf('r_pa_owner')).toEqual({ status: 'sent', receipt_status: 'sent', receipt_detail: null });
+      expect(statusOf('r_task_live')).toEqual({ status: 'sent', receipt_status: 'sent', receipt_detail: null });
     } finally {
       db2.close();
     }

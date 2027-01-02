@@ -12,7 +12,7 @@ import {
   PROACTIVITY_SIGNALS_REL,
   shouldDeferProactiveNightly,
 } from '../src/index.js';
-import { reapCliTestProcesses } from './process-cleanup.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -83,7 +83,7 @@ rl.on('line', line => {
 afterEach(async () => {
   const dirs = tempDirs.splice(0, tempDirs.length);
   if (dirs.length > 0) {
-    await reapCliTestProcesses({ markerPaths: dirs });
+    await reapTestProcesses({ markerPaths: dirs });
   }
   for (const dir of dirs) {
     rmSync(dir, { recursive: true, force: true });

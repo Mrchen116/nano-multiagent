@@ -558,11 +558,18 @@ async function codex(options: CliWorkerOptions, executable: string) {
               { code: 'cli_writer_lock', codexActiveWriterRetriesExhausted: true },
             );
           }
+          if (proc.ended) {
+            // Do not spin against a dead process; report retries already spent so caller respawns within budget.
+            throw Object.assign(err, { codexActiveWriterRetriesUsed: attempt });
+          }
           const delayMs = retryDelays[attempt]!;
           attempt += 1;
           await options.onBeforeResumeRetry?.(attempt, err);
           if (options.signal?.aborted) throw err;
           await sleepWithAbort(delayMs, options.signal);
+          if (proc.ended) {
+            throw Object.assign(err, { codexActiveWriterRetriesUsed: attempt });
+          }
         }
       }
     } else {

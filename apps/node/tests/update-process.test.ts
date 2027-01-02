@@ -10,7 +10,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { gatewayState, processBirth } from '../src/lifecycle.js';
 import { downloadCommand, releaseCommand, releaseEnvironment, releasePreload } from './release-fixture.js';
 import { installedDesktopUpdate } from './desktop-update-fixture.js';
-import { reapTestProcesses } from './process-cleanup.js';
+import { reapTestProcesses } from '../../../tests/process-cleanup.js';
 import type { NodeUpdateOperation, ReleaseManifest } from '@nano/product-contracts';
 const exec = promisify(execFile);
 const moduleUrl = (name: string) => JSON.stringify(pathToFileURL(resolve(`apps/node/lib/${name}.js`)).href);
