@@ -709,6 +709,10 @@ CREATE TABLE IF NOT EXISTS pa_operations (
  verdict_json TEXT, verdict_ref TEXT, expires_at TEXT, state TEXT NOT NULL DEFAULT 'prepared',
  message_id TEXT, result_json TEXT, created_at TEXT NOT NULL, UNIQUE(binding_id,request_key)
 );
+CREATE INDEX IF NOT EXISTS pa_operations_compaction
+ ON pa_operations(state, created_at)
+ WHERE evidence_json != '{"compacted":true}'
+   AND state IN ('confirmed','invalidated','not_sent');
 CREATE TABLE IF NOT EXISTS pa_delegated_messages (
  message_id TEXT PRIMARY KEY, binding_id TEXT NOT NULL, agent_id TEXT NOT NULL,
  authorized_by TEXT NOT NULL, display_name TEXT NOT NULL,

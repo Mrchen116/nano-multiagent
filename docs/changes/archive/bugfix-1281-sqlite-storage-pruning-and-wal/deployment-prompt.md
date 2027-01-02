@@ -17,7 +17,9 @@
 
 ## 执行顺序与停启关系
 
-> **前提检查**：磁盘可用空间须至少大于待处理单库当前主文件 + WAL 体积之和的 **2.2 倍**（`VACUUM` 需要临时重写整份库文件 + 备份副本）。若磁盘空间不足，须先将备份写入独立卷或扩容后再操作。
+> **前提检查**：
+> 1. **数据卷可用空间**须至少大于待处理单库当前主文件 + WAL 体积之和的 **2.2 倍**（`VACUUM` 需要临时重写整份库文件 + 备份副本）。若空间不足，须先将备份写入独立卷或扩容后再操作。
+> 2. **SQLite 临时目录空间（`SQLITE_TMPDIR`）**：Linux / Docker 环境下 `VACUUM` 默认在 `/tmp`（常见小容量 `tmpfs`）写入临时库，容易因 `/tmp` 满触发 `SQLITE_FULL`（`database or disk is full`）。执行 `VACUUM` 前务必显式指定 `SQLITE_TMPDIR` 到剩余空间充足的数据盘目录（例如 `dirname "<db_path>"`）。
 
 1. **防重检核（避免重复执行）**：
    - 先查阅受保护的本地部署记录，并对目标库以只读方式检查 `PRAGMA auto_vacuum;`：
@@ -25,33 +27,35 @@
      sqlite3 "file:<db_path>?mode=ro" "PRAGMA auto_vacuum; PRAGMA freelist_count; PRAGMA page_count;"
      ```
    - 若部署记录已登记本 unit 完成且 `auto_vacuum = 2`、`freelist_count` 处于正常低位，则跳过该库，不重复停服 `VACUUM`。
-2. **先部署代码并按服务边界停止写进程**：
-   - 按 `prod-fleet-deploy` 维护窗口分别停止对应服务（IM 侧停 `im-server`，节点侧停 `nano-node`），确认无任何残留进程持有目标 SQLite 文件句柄（`lsof <db_path>` 输出为空）。**严禁在服务仍在写入或两份进程并发打开时执行离线 `VACUUM`**。
-3. **先落盘一次性热/冷备份**：
+2. **先部署新版本代码并按服务边界停止写进程（切勿在 `VACUUM` 前提前启动新版本）**：
+   - 按 `prod-fleet-deploy` 维护窗口分别停止对应服务（IM 侧停 `im-server`，节点侧停 `nano-node`），确认无任何残留进程持有目标 SQLite 文件句柄（`lsof <db_path>` 输出为空）。**严禁在服务仍在写入或两份进程并发打开时执行离线 `VACUUM`**，也不要在面对数百 MB 历史 WAL 时先启动新版本再停服。
+3. **先落盘一次性冷备份**：
    - 停服确认无写入后，将主库及同目录 `-wal`/`-shm` 完整备份到受保护本地备份目录（保留时间戳与来源标识），并在备份副本上核对 `sqlite3 <backup_db> "PRAGMA integrity_check;"` 返回 `ok`。
-4. **启动一次新版本完成自动 schema 清理，或直接对停服库执行 `VACUUM` 切换**：
-   - **推荐顺序**（收益最大，先让新版本去掉僵尸表、压缩/清理过期积压后再做 `VACUUM`，或停服后先切换 `auto_vacuum=INCREMENTAL` + `VACUUM` 再启动新版本让增量真空接管）：
-     - 若需**单次停服即刻回收全部历史 freelist 与 906 MB WAL**，在停服且备份完成后对每个目标库依次执行：
-       ```bash
-       sqlite3 "<db_path>" "
-         PRAGMA busy_timeout = 30000;
-         PRAGMA wal_checkpoint(TRUNCATE);
-         PRAGMA auto_vacuum = INCREMENTAL;
-         VACUUM;
-         PRAGMA journal_mode = WAL;
-         PRAGMA journal_size_limit = 67108864;
-         PRAGMA integrity_check;
-       "
-       ```
-     - 说明：
-       1. `PRAGMA wal_checkpoint(TRUNCATE)` 先把历史 `-wal` 全部合入主库并清空 WAL；
-       2. `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;` 一次性重建页面、回收既有 ~2.95 GB freelist 并将数据库头永久切换为 `auto_vacuum = 2`；
-       3. `PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864;` 恢复 WAL 模式与 64 MiB 上界；
-       4. `PRAGMA integrity_check;` 立即校验页结构完整性。
-   - **启动新版本服务**：启动包含 `bugfix-1281` 的 `im-server` 与各 `nano-node`。启动时新版本会自动：
+4. **单次停服内执行离线 `auto_vacuum=INCREMENTAL` 切换与 `VACUUM`**：
+   - 在停服且备份完成后，为 `sqlite3` 指定大盘临时目录 `SQLITE_TMPDIR`，对每个目标库依次执行：
+     ```bash
+     SQLITE_TMPDIR="$(dirname "<db_path>")" sqlite3 "<db_path>" "
+       PRAGMA busy_timeout = 30000;
+       PRAGMA wal_checkpoint(TRUNCATE);
+       PRAGMA auto_vacuum = INCREMENTAL;
+       VACUUM;
+       PRAGMA journal_mode = WAL;
+       PRAGMA journal_size_limit = 67108864;
+       PRAGMA integrity_check;
+     "
+     ```
+   - 说明：
+     1. `SQLITE_TMPDIR="$(dirname "<db_path>")"` 将 `VACUUM` 临时文件定向到数据盘，避免 `/tmp` 小分区触发 `SQLITE_FULL`；
+     2. `PRAGMA wal_checkpoint(TRUNCATE)` 先把历史 `-wal` 全部合入主库并清空 WAL；
+     3. `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;` 一次性重建页面、回收既有 ~2.95 GB freelist 并将数据库头永久切换为 `auto_vacuum = 2`；
+     4. `PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864;` 恢复 WAL 模式与 64 MiB 上界；
+     5. `PRAGMA integrity_check;` 立即校验页结构完整性。
+5. **启动新版本服务**：
+   - 离线 `VACUUM` 与 `integrity_check` 全部返回 `ok` 后，启动包含 `bugfix-1281` 的 `im-server` 与各 `nano-node`。启动时新版本会自动：
      - 删除退役僵尸表（IM：`usage_metrics` / `usage_receipts`；Node：`usage_reports`）；
+     - 创建 `pa_operations_compaction` 部分索引并完成断点可续的 `journal.observed_at` 回填校验；
      - 解除 `global.sqlite3` `journal` 遗留 `work_redacted` 清理死锁与 Mini `node.sqlite3` 陈旧 `unknown` 发布清理死锁；
-     - 在后续清理周期中通过 `PRAGMA incremental_vacuum(1000)` + 非阻塞 `wal_checkpoint(TRUNCATE)` 持续归还新产生的空闲页。
+     - 在后续周期维护与节流回收中通过 `PRAGMA incremental_vacuum(1000)` + 非阻塞 `wal_checkpoint(TRUNCATE)` 持续归还新产生的空闲页。
 
 ## 验证方法与完成判据
 

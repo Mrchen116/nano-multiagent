@@ -16,7 +16,12 @@
 
 ## Findings
 
-无阻塞或存活问题。
+PR #1088 复审（`v2`）发现的 5 项工程与运维手册问题均已核实并完成根因修复与回归覆盖：
+1. **Blocking-1（已修复）**：`pruneWorkSyncRedactions` 旧日志裁剪改为仅清理已在 `agent_work_journals` 中存在且 `old.rowid < MAX(latest.rowid WHERE through_seq > 0)` 的旧日志墓碑，避免误删刚 rollover 尚未完成首同步的新 journal 墓碑。
+2. **Major-1（已修复）**：`InboxStore` `journal.observed_at` 分块回填改为在 `metadata` 原子记录 `journal_observed_at_backfill_cursor` 与 `journal_observed_at_backfill_v1=done`，支持断点续跑与半回填历史库自愈。
+3. **Major-2（已修复）**：`reclaimSqliteSpace()` 内置按 `DatabaseSync` 实例 5 分钟节流（支持 `{ force: true }` 与可注入时钟），并将 `WorkRecords.pruneAgentRingBuffer()` 的空间回收下沉至 `slimLegacyBatch()` / 10 分钟常驻维护定时器，消除热路径同步 `F_FULLFSYNC` 风险。
+4. **Minor-1（已修复）**：`deployment-prompt.md` 统一为单一无歧义停服 `VACUUM` 顺序，并补充 `SQLITE_TMPDIR` 临时空间防 `SQLITE_FULL` 要求。
+5. **Minor-2（已修复）**：`pruneWorkSyncRedactions` 增加默认 1,000 行单批上限，`schema.sql` 增加 `pa_operations_compaction` 部分索引并使 `compactExpiredPaOperations` 命中索引检索。
 
 ## 流程收口
 

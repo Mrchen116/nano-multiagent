@@ -143,33 +143,59 @@ export class InboxStore {
     const journalColumns = (this.db.prepare('PRAGMA table_info(journal)').all() as {name:string}[]).map(column => column.name);
     if (!journalColumns.includes('observed_at')) {
       this.db.exec('ALTER TABLE journal ADD COLUMN observed_at TEXT');
-      // One-time chunked backfill for pre-existing databases; skip invalid JSON without throwing
-      // and avoid one unbounded WAL transaction on large historical journals.
+    }
+    const BACKFILL_DONE_KEY = 'journal_observed_at_backfill_v1';
+    const BACKFILL_CURSOR_KEY = 'journal_observed_at_backfill_cursor';
+    const backfillDone = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get(BACKFILL_DONE_KEY) as { value: string } | undefined)?.value === 'done';
+    if (!backfillDone) {
+      // Resumable chunked backfill for legacy or previously interrupted databases;
+      // skip invalid JSON without throwing and persist progress atomically per chunk
+      // so a crash mid-migration never leaves trailing NULL rows deadlocking pruning.
       const BACKFILL_CHUNK_SIZE = 5_000;
-      const nextChunkMax = this.db.prepare(
-        'SELECT seq FROM journal WHERE seq>? ORDER BY seq ASC LIMIT 1 OFFSET ?',
+      const savedCursor = Number(
+        (this.db.prepare('SELECT value FROM metadata WHERE key=?').get(BACKFILL_CURSOR_KEY) as { value: string } | undefined)?.value ?? 0,
       );
-      const maxSeqStmt = this.db.prepare('SELECT coalesce(max(seq),0) AS s FROM journal WHERE seq>?');
-      const updateRange = this.db.prepare(`UPDATE journal
-        SET observed_at = CASE
-          WHEN json_valid(event) AND json_type(event, '$.observed_at') = 'text' THEN json_extract(event, '$.observed_at')
-          ELSE NULL
-        END
-        WHERE seq>? AND seq<=? AND observed_at IS NULL`);
-      let lastSeq = 0;
-      for (;;) {
-        const boundary = nextChunkMax.get(lastSeq, BACKFILL_CHUNK_SIZE - 1) as { seq: number } | undefined;
-        const upperSeq = boundary
-          ? boundary.seq
-          : Number((maxSeqStmt.get(lastSeq) as { s: number }).s);
-        if (upperSeq <= lastSeq) break;
-        writeTransaction(this.db, () => {
-          updateRange.run(lastSeq, upperSeq);
-        });
-        lastSeq = upperSeq;
-        if (!boundary) break;
+      let lastSeq = Number.isSafeInteger(savedCursor) && savedCursor > 0 ? savedCursor : 0;
+      const hasPendingNull = Boolean(
+        this.db.prepare('SELECT 1 FROM journal WHERE seq>? AND observed_at IS NULL LIMIT 1').get(lastSeq),
+      );
+      let updatedRows = 0;
+      if (hasPendingNull) {
+        const nextChunkMax = this.db.prepare(
+          'SELECT seq FROM journal WHERE seq>? ORDER BY seq ASC LIMIT 1 OFFSET ?',
+        );
+        const maxSeqStmt = this.db.prepare('SELECT coalesce(max(seq),0) AS s FROM journal WHERE seq>?');
+        const updateRange = this.db.prepare(`UPDATE journal
+          SET observed_at = CASE
+            WHEN json_valid(event) AND json_type(event, '$.observed_at') = 'text' THEN json_extract(event, '$.observed_at')
+            ELSE NULL
+          END
+          WHERE seq>? AND seq<=? AND observed_at IS NULL`);
+        const saveCursor = this.db.prepare(
+          'INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        );
+        for (;;) {
+          const boundary = nextChunkMax.get(lastSeq, BACKFILL_CHUNK_SIZE - 1) as { seq: number } | undefined;
+          const upperSeq = boundary
+            ? boundary.seq
+            : Number((maxSeqStmt.get(lastSeq) as { s: number }).s);
+          if (upperSeq <= lastSeq) break;
+          writeTransaction(this.db, () => {
+            const res = updateRange.run(lastSeq, upperSeq);
+            updatedRows += Number(res.changes ?? 0);
+            saveCursor.run(BACKFILL_CURSOR_KEY, String(upperSeq));
+          });
+          lastSeq = upperSeq;
+          if (!boundary) break;
+        }
       }
-      if (lastSeq > 0) reclaimSqliteSpace(this.db);
+      writeTransaction(this.db, () => {
+        this.db
+          .prepare('INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+          .run(BACKFILL_DONE_KEY, 'done');
+        this.db.prepare('DELETE FROM metadata WHERE key=?').run(BACKFILL_CURSOR_KEY);
+      });
+      if (updatedRows > 0) reclaimSqliteSpace(this.db, { force: true });
     }
     this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('journal', randomUUID());
     this.journalId = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal') as { value: string }).value;
@@ -2043,7 +2069,7 @@ export class InboxStore {
   pruneWorkStorage(options?: Parameters<NodeWorkStore['prune']>[1]): NodeWorkPruneStats {
     const stats = writeTransaction(this.db, () => this.workStore.prune(this.throughSeq, options));
     if (stats.prunedTurns > 0 || stats.prunedJournalRows > 0) {
-      reclaimSqliteSpace(this.db);
+      reclaimSqliteSpace(this.db, { force: true });
     }
     return stats;
   }

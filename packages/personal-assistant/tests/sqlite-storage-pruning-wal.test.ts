@@ -9,7 +9,7 @@ import {
   resolveUnsourcedPublicationPruneGuard,
 } from '../src/global-agent.js';
 import { InboxStore } from '../src/inbox.js';
-import { SQLITE_JOURNAL_SIZE_LIMIT_BYTES, reclaimSqliteSpace } from '../src/sqlite.js';
+import { SQLITE_JOURNAL_SIZE_LIMIT_BYTES, SQLITE_RECLAIM_MIN_INTERVAL_MS, reclaimSqliteSpace } from '../src/sqlite.js';
 import { NodeStore } from '../src/store.js';
 
 describe('SQLite storage pruning deadlocks & WAL bounds (bugfix-1281)', () => {
@@ -130,12 +130,51 @@ describe('SQLite storage pruning deadlocks & WAL bounds (bugfix-1281)', () => {
       const check = new DatabaseSync(dbPath);
       const populated = check.prepare('SELECT COUNT(*) AS n FROM journal WHERE observed_at=?').get(oldIso) as { n: number };
       const corrupt = check.prepare('SELECT observed_at FROM journal WHERE seq=2500').get() as { observed_at: string | null };
+      const doneFlag = check.prepare("SELECT value FROM metadata WHERE key='journal_observed_at_backfill_v1'").get() as { value: string };
+      const cursorRow = check.prepare("SELECT value FROM metadata WHERE key='journal_observed_at_backfill_cursor'").get();
       check.close();
       expect(populated.n).toBe(5_399);
       expect(corrupt.observed_at).toBeNull();
+      expect(doneFlag.value).toBe('done');
+      expect(cursorRow).toBeUndefined();
     } finally {
       inbox.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Simulate interrupted backfill: observed_at column already exists, first half populated, tail still NULL.
+    const resumeDir = mkdtempSync(join(tmpdir(), 'nano-1281-resume-'));
+    const resumePath = join(resumeDir, 'global.sqlite3');
+    const partial = new DatabaseSync(resumePath);
+    partial.exec(`
+      CREATE TABLE journal(seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE, event TEXT, observed_at TEXT);
+      CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+      INSERT INTO metadata VALUES('journal', 'partial-j'), ('through', '20'), ('journal_observed_at_backfill_cursor', '10');
+    `);
+    const insPartial = partial.prepare('INSERT INTO journal(seq,event_id,event,observed_at) VALUES(?,?,?,?)');
+    for (let seq = 1; seq <= 20; seq++) {
+      const ev = JSON.stringify({ seq, event_id: `p-${seq}`, root_agent_id: 'a1', session_id: 's1', type: 'message', observed_at: oldIso, payload: {} });
+      insPartial.run(seq, `p-${seq}`, ev, seq <= 10 ? oldIso : null);
+    }
+    partial.close();
+    const resumed = new InboxStore(resumePath, () => baseMs + 5 * 86_400_000);
+    try {
+      const count = resumed.handoffDb.prepare('SELECT COUNT(*) AS n FROM journal WHERE observed_at=?').get(oldIso) as { n: number };
+      expect(count.n).toBe(20);
+      expect(resumed.handoffDb.prepare("SELECT value FROM metadata WHERE key='journal_observed_at_backfill_cursor'").get()).toBeUndefined();
+      // Also verify legacy half-backfilled DB without any saved cursor self-heals on open.
+      resumed.handoffDb.prepare("DELETE FROM metadata WHERE key='journal_observed_at_backfill_v1'").run();
+      resumed.handoffDb.prepare('UPDATE journal SET observed_at=NULL WHERE seq>15').run();
+    } finally {
+      resumed.close();
+    }
+    const selfHealed = new InboxStore(resumePath, () => baseMs + 5 * 86_400_000);
+    try {
+      expect((selfHealed.handoffDb.prepare('SELECT COUNT(*) AS n FROM journal WHERE observed_at=?').get(oldIso) as { n: number }).n).toBe(20);
+      expect(selfHealed.pruneWorkStorage({ nowMs: baseMs + 5 * 86_400_000 }).prunedJournalRows).toBe(20);
+    } finally {
+      selfHealed.close();
+      rmSync(resumeDir, { recursive: true, force: true });
     }
   });
 
@@ -202,6 +241,11 @@ describe('SQLite storage pruning deadlocks & WAL bounds (bugfix-1281)', () => {
       expect(statSync(nodeWal).size).toBeGreaterThan(0);
       expect(store.pruneGlobalRuntimeEvents('g1', 35, 38, 5, false)).toBe(32);
       expect(existsSync(nodeWal) ? statSync(nodeWal).size : 0).toBe(0);
+      // Subsequent automatic reclaims within the throttle window are skipped; force or elapsed window re-enables.
+      const now = Date.now();
+      expect(reclaimSqliteSpace(store.handoffDb, { nowMs: now + 1_000 })).toBe(false);
+      expect(reclaimSqliteSpace(store.handoffDb, { nowMs: now + SQLITE_RECLAIM_MIN_INTERVAL_MS + 1_000 })).toBe(true);
+      expect(reclaimSqliteSpace(store.handoffDb, { nowMs: now + SQLITE_RECLAIM_MIN_INTERVAL_MS + 2_000, force: true })).toBe(true);
     } finally {
       inbox.close();
       store.close();

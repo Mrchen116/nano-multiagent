@@ -10,7 +10,9 @@ import {
   COMPACTED_PA_EVIDENCE_JSON,
   PA_OPERATION_EVIDENCE_TTL_MS,
   SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
+  SQLITE_RECLAIM_MIN_INTERVAL_MS,
   compactExpiredPaOperations,
+  reclaimSqliteSpace,
 } from "../src/sqlite-maintenance.js";
 import { formatStartupError } from "../src/startup-error.js";
 import { WorkRecords, pruneWorkSyncRedactions } from "../src/work-records.js";
@@ -113,6 +115,113 @@ describe("IM SQLite storage pruning, WAL bounds & startup error logging (bugfix-
       expect(afterGlobal).toEqual(["ev-active-old", "ev-done-recent"]);
     } finally {
       db.close();
+    }
+  });
+
+  it("preserves redaction tombstones for a rolled-over journal not yet synced so WorkRecords.append accepts work_redacted", () => {
+    const db = openDatabase(":memory:");
+    try {
+      const records = new WorkRecords(db);
+      // Node previously synced old journal j0.
+      db.prepare("INSERT INTO agent_work_journals(node_id,journal_id,through_seq) VALUES(?,?,?)").run("n1", "j0", 100);
+      db.prepare(
+        `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at)
+         VALUES('a-new-j','u1','n1','NewJ','global','2026-01-01','2026-01-01')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO agent_deletions(agent_id,operation_id,request_id,owner_id,node_id,node_epoch,revision,profile_version,state)
+         VALUES('a-new-j','op-new-j','r-new','u1','n1',1,1,1,'deleted')`,
+      ).run();
+      // Node rolled over to fresh journal j1 (not yet in agent_work_journals) and registered redactions before j1's first sync.
+      db.prepare(
+        "INSERT INTO work_sync_redactions(node_id,journal_id,seq,event_id,root_agent_id,operation_id) VALUES(?,?,?,?,?,?)",
+      ).run("n1", "j1", 1, "ev-j1-redacted", "a-new-j", "op-new-j");
+
+      // Background sweep MUST NOT delete j1's tombstone (or j0's while j1 has through_seq=0).
+      expect(pruneWorkSyncRedactions(db)).toBe(0);
+      db.prepare("INSERT INTO agent_work_journals(node_id,journal_id,through_seq) VALUES(?,?,?)").run("n1", "j1", 0);
+      expect(pruneWorkSyncRedactions(db)).toBe(0);
+      expect(
+        db.prepare("SELECT event_id FROM work_sync_redactions WHERE journal_id='j1'").all(),
+      ).toEqual([{ event_id: "ev-j1-redacted" }]);
+
+      // Subsequent first sync of j1 carrying work_redacted succeeds instead of throwing 409 work_redaction_required.
+      const appended = records.append("n1", {
+        journal_id: "j1",
+        from_seq: 1,
+        events: [
+          {
+            seq: 1,
+            event_id: "ev-j1-redacted",
+            root_agent_id: "a-new-j",
+            session_id: "redacted",
+            type: "work_redacted",
+            payload: {},
+          },
+        ],
+      });
+      expect(appended.ack).toEqual({ journal_id: "j1", through_seq: 1 });
+
+      // Once j1 has through_seq > 0, older j0 redactions can be pruned in bounded batches while j1 stays intact.
+      const ins = db.prepare(
+        "INSERT INTO work_sync_redactions(node_id,journal_id,seq,event_id,root_agent_id,operation_id) VALUES(?,?,?,?,?,?)",
+      );
+      ins.run("n1", "j0", 1, "ev-j0-1", "a-new-j", "op-new-j");
+      ins.run("n1", "j0", 2, "ev-j0-2", "a-new-j", "op-new-j");
+      ins.run("n1", "j0", 3, "ev-j0-3", "a-new-j", "op-new-j");
+      expect(pruneWorkSyncRedactions(db, undefined, 2)).toBe(2);
+      expect(pruneWorkSyncRedactions(db, undefined, 2)).toBe(1);
+      expect(
+        db.prepare("SELECT event_id FROM work_sync_redactions ORDER BY event_id").all(),
+      ).toEqual([{ event_id: "ev-j1-redacted" }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("uses pa_operations_compaction partial index, throttles reclaimSqliteSpace, and defers hot-path ring-buffer reclaim", () => {
+    const dir = mkdtempSync(join(tmpdir(), "im-1281-throttle-"));
+    const dbPath = join(dir, "im.sqlite3");
+    const db = openDatabase(dbPath);
+    try {
+      const plan = db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT operation_id FROM pa_operations
+           WHERE evidence_json != '${COMPACTED_PA_EVIDENCE_JSON}'
+             AND state IN ('confirmed','invalidated','not_sent')
+             AND octet_length(evidence_json) > ?
+             AND (datetime(created_at) < datetime(?) OR (state IN ('invalidated','not_sent') AND expires_at IS NOT NULL AND datetime(expires_at) < datetime(?)))
+           LIMIT ?`,
+        )
+        .all(128, "2026-12-13T00:00:00.000Z", "2026-12-20T00:00:00.000Z", 200) as Array<{ detail: string }>;
+      expect(plan.some(step => step.detail.includes("pa_operations_compaction"))).toBe(true);
+
+      const t0 = 1_700_000_000_000;
+      expect(reclaimSqliteSpace(db, { nowMs: t0 })).toBe(true);
+      expect(reclaimSqliteSpace(db, { nowMs: t0 + 1_000 })).toBe(false);
+      expect(reclaimSqliteSpace(db, { nowMs: t0 + SQLITE_RECLAIM_MIN_INTERVAL_MS })).toBe(true);
+      expect(reclaimSqliteSpace(db, { nowMs: t0 + SQLITE_RECLAIM_MIN_INTERVAL_MS + 1, force: true })).toBe(true);
+
+      const records = new WorkRecords(db);
+      db.prepare(
+        "INSERT INTO agent_work_sessions VALUES('s1','a1','n1','global_main',NULL,'{\"scope\":\"global_main\"}')",
+      ).run();
+      for (let i = 1; i <= 5; i++) {
+        db.prepare("INSERT INTO agent_work_turns VALUES('s1',?,?,?)").run(
+          `t-${i}`,
+          i,
+          JSON.stringify({ status: "completed", started_at: "2026-01-01T00:00:00.000Z", finished_at: "2026-01-01T00:00:01.000Z" }),
+        );
+      }
+      const pruned = records.pruneAgentRingBuffer("a1", { maxTurns: 1, mainTurns: 1 });
+      expect(pruned.evictedTurns).toBe(4);
+      // Hot-path prune defers WAL/freelist reclamation to periodic maintenance instead of fsyncing inline.
+      expect(records.consumeReclaimPending()).toBe(true);
+      expect(records.consumeReclaimPending()).toBe(false);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

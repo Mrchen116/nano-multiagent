@@ -191,6 +191,10 @@ export class Work {
     });
     return result;
   }
+  /** Consume any pending space-reclamation mark recorded by hot-path ring-buffer pruning. */
+  consumeReclaimPending(): boolean {
+    return this.records.consumeReclaimPending();
+  }
   private shouldPruneRingBuffer(
     root: string,
     deltaEvents: number,
@@ -1358,15 +1362,16 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     }
   }, 60_000);
   slimTimer.unref();
-  // Ongoing hourly sweep keeps redaction tombstones and terminal PA evidence bounded across long uptimes.
+  // Ongoing 10-minute sweep keeps redaction tombstones, terminal PA evidence, and deferred
+  // ring-buffer WAL/freelist reclamation bounded without blocking live work-sync HTTP requests.
   let periodicMaintenanceTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
     try {
       const cleaned = pruneWorkSyncRedactions(db) + compactExpiredPaOperations(db);
-      if (cleaned > 0) reclaimSqliteSpace(db);
+      if (cleaned > 0 || w.consumeReclaimPending()) reclaimSqliteSpace(db, { force: true });
     } catch {
       // Best-effort background maintenance; never fail requests.
     }
-  }, 60 * 60_000);
+  }, 10 * 60_000);
   periodicMaintenanceTimer.unref();
   app.addHook('onClose', async () => {
     if (slimTimer) {

@@ -1062,6 +1062,7 @@ export class NodeStore {
     if (ceiling <= 0) return 0;
     const res = this.db.prepare('DELETE FROM runtime_events WHERE session_id=? AND seq<?').run(sessionId, ceiling);
     const deleted = Number(res.changes ?? 0);
+    // Throttled per DatabaseSync handle so hot projectRootPage() turns do not fsync on every page.
     if (deleted > 0) reclaimSqliteSpace(this.db);
     return deleted;
   }

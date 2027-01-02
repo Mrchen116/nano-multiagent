@@ -91,46 +91,61 @@ export function workRedaction(db: DatabaseSync, node: string, journal: string, s
   return row.root_agent_id;
 }
 
+/** Default per-call upper bound on `work_sync_redactions` rows deleted per maintenance sweep. */
+export const WORK_SYNC_REDACTION_PRUNE_BATCH_LIMIT = 1_000;
+
 /** Prune superseded `work_sync_redactions` tombstones below the committed receipt floor
  * once their deletion operation is no longer in-flight.
  */
 export function pruneWorkSyncRedactions(
   db: DatabaseSync,
   scope?: { nodeId: string; journalId: string; throughSeq: number },
+  limit = WORK_SYNC_REDACTION_PRUNE_BATCH_LIMIT,
 ): number {
   const keep = WORK_STORAGE_BOUNDS.imWorkSyncReceiptsKeep;
+  const batchLimit = Math.max(1, Math.floor(limit));
   if (scope) {
     const pruneFloor = scope.throughSeq - keep;
     if (pruneFloor <= 0) return 0;
     const res = db
       .prepare(
         `DELETE FROM work_sync_redactions
-         WHERE node_id=? AND journal_id=? AND seq<=?
-           AND NOT EXISTS (
-             SELECT 1 FROM agent_deletions d
-             WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
-           )`,
+         WHERE rowid IN (
+           SELECT work_sync_redactions.rowid FROM work_sync_redactions
+           WHERE node_id=? AND journal_id=? AND seq<=?
+             AND NOT EXISTS (
+               SELECT 1 FROM agent_deletions d
+               WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+             )
+           LIMIT ?
+         )`,
       )
-      .run(scope.nodeId, scope.journalId, pruneFloor);
+      .run(scope.nodeId, scope.journalId, pruneFloor, batchLimit);
     return Number(res.changes ?? 0);
   }
   let removed = 0;
   const resFloor = db
     .prepare(
       `DELETE FROM work_sync_redactions
-       WHERE EXISTS (
-         SELECT 1 FROM agent_work_journals j
-         WHERE j.node_id=work_sync_redactions.node_id
-           AND j.journal_id=work_sync_redactions.journal_id
-           AND work_sync_redactions.seq <= j.through_seq - ?
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM agent_deletions d
-         WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+       WHERE rowid IN (
+         SELECT work_sync_redactions.rowid FROM work_sync_redactions
+         WHERE EXISTS (
+           SELECT 1 FROM agent_work_journals j
+           WHERE j.node_id=work_sync_redactions.node_id
+             AND j.journal_id=work_sync_redactions.journal_id
+             AND work_sync_redactions.seq <= j.through_seq - ?
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM agent_deletions d
+           WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+         )
+         LIMIT ?
        )`,
     )
-    .run(keep);
+    .run(keep, batchLimit);
   removed += Number(resFloor.changes ?? 0);
+  const remaining = batchLimit - removed;
+  if (remaining <= 0) return removed;
   const hasUploadsTable = Boolean(
     one(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_sync_uploads'"),
   );
@@ -142,29 +157,37 @@ export function pruneWorkSyncRedactions(
            AND u.committed=0
        )`
     : '';
+  // Only prune tombstones for journals that already exist in `agent_work_journals` with a rowid
+  // strictly earlier than the node's newest synced journal (`through_seq > 0`). Brand-new
+  // rolled-over journals that have not completed their first sync are absent from
+  // `agent_work_journals` and must keep their redactions intact.
   const resSuperseded = db
     .prepare(
       `DELETE FROM work_sync_redactions
-       WHERE EXISTS (
-         SELECT 1 FROM agent_work_journals j
-         WHERE j.node_id=work_sync_redactions.node_id AND j.through_seq > 0
-       )
-       AND work_sync_redactions.journal_id != (
-         SELECT latest.journal_id FROM agent_work_journals latest
-         WHERE latest.node_id=work_sync_redactions.node_id AND latest.through_seq > 0
-         ORDER BY latest.rowid DESC LIMIT 1
-       )
-       ${uploadGuardSql}
-       AND NOT EXISTS (
-         SELECT 1 FROM agent_deletions d
-         WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
-       )
-       AND EXISTS (
-         SELECT 1 FROM agent_deletions d
-         WHERE d.operation_id=work_sync_redactions.operation_id AND d.state='deleted'
+       WHERE rowid IN (
+         SELECT work_sync_redactions.rowid FROM work_sync_redactions
+         WHERE EXISTS (
+           SELECT 1 FROM agent_work_journals old
+           WHERE old.node_id=work_sync_redactions.node_id
+             AND old.journal_id=work_sync_redactions.journal_id
+             AND old.rowid < (
+               SELECT MAX(latest.rowid) FROM agent_work_journals latest
+               WHERE latest.node_id=work_sync_redactions.node_id AND latest.through_seq > 0
+             )
+         )
+         ${uploadGuardSql}
+         AND NOT EXISTS (
+           SELECT 1 FROM agent_deletions d
+           WHERE d.operation_id=work_sync_redactions.operation_id AND d.state!='deleted'
+         )
+         AND EXISTS (
+           SELECT 1 FROM agent_deletions d
+           WHERE d.operation_id=work_sync_redactions.operation_id AND d.state='deleted'
+         )
+         LIMIT ?
        )`,
     )
-    .run();
+    .run(remaining);
   removed += Number(resSuperseded.changes ?? 0);
   return removed;
 }
@@ -172,6 +195,7 @@ export function pruneWorkSyncRedactions(
 /** Own the atomic Work journal and its persisted public projection. */
 export class WorkRecords {
   readonly summaries: WorkSummaries;
+  private reclaimPending = false;
 
   constructor(readonly db: DatabaseSync) {
     this.summaries = new WorkSummaries(db);
@@ -1546,6 +1570,7 @@ export class WorkRecords {
       nowMs?: number;
       pruneCompletedNonIndexEvents?: boolean;
       skipReclaim?: boolean;
+      forceReclaim?: boolean;
     },
   ): { evictedTurns: number; prunedEvents: number } {
     const maxTurnsCap = options?.maxTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMaxTurnsPerAgent;
@@ -1744,11 +1769,25 @@ export class WorkRecords {
       prunedEvents += Number(expiredRes.changes ?? 0);
     });
 
-    if (!options?.skipReclaim && (evictedTurns > 0 || prunedEvents > 0)) {
-      reclaimSqliteSpace(this.db);
+    if (evictedTurns > 0 || prunedEvents > 0) {
+      if (options?.forceReclaim) {
+        this.reclaimPending = false;
+        reclaimSqliteSpace(this.db, { force: true });
+      } else if (!options?.skipReclaim) {
+        // Defer incremental vacuum + WAL truncation off the live work-sync HTTP hot path;
+        // periodic maintenance and slimLegacyBatch drain `reclaimPending`.
+        this.reclaimPending = true;
+      }
     }
 
     return { evictedTurns, prunedEvents };
+  }
+
+  /** Return whether hot-path ring-buffer pruning generated freelist/WAL work awaiting periodic reclamation. */
+  consumeReclaimPending(): boolean {
+    if (!this.reclaimPending) return false;
+    this.reclaimPending = false;
+    return true;
   }
 
   /** Incrementally slim legacy databases in small batches without blocking or touching deleting Agents. */
@@ -1806,8 +1845,9 @@ export class WorkRecords {
     }
     processed += pruneWorkSyncRedactions(this.db);
     processed += compactExpiredPaOperations(this.db, { limit: itemBatchLimit });
-    if (processed > 0) {
-      reclaimSqliteSpace(this.db);
+    if (processed > 0 || this.reclaimPending) {
+      this.reclaimPending = false;
+      reclaimSqliteSpace(this.db, { force: true });
     }
     return processed;
   }
