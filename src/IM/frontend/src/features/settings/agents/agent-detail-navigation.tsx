@@ -306,6 +306,7 @@ export function AgentSettingsSidebarNav({
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const nav = useRef<HTMLElement>(null);
+  const pendingGroupRef = useRef<string | null>(null);
   const [activeGroup, setActiveGroup] = useState("identity");
   const groups = [
     ["identity", zh ? "基本资料" : "Profile"],
@@ -327,7 +328,12 @@ export function AgentSettingsSidebarNav({
       const current = sections.filter((section) => last || section.getBoundingClientRect().top <= start).pop();
       setActiveGroup(current?.dataset.group ?? "identity");
     };
-    update();
+    if (pendingGroupRef.current) {
+      setActiveGroup(pendingGroupRef.current);
+      pendingGroupRef.current = null;
+    } else {
+      update();
+    }
     scroller.addEventListener("scroll", update);
     return () => scroller.removeEventListener("scroll", update);
   }, [activeSection]);
@@ -347,6 +353,7 @@ export function AgentSettingsSidebarNav({
       section?.focus({ preventScroll: true });
       return;
     }
+    pendingGroupRef.current = id;
     onSelectConfigGroup(id);
   }
 

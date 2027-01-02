@@ -281,6 +281,7 @@ describe("feat-1275: focused assistant settings IA and directory UX", () => {
       },
       contacts: [
         { user_id: "u-pa", kind: "agent", agent_id: "my-pa", owner_id: "user-1", owner_user_id: "user-1", display_name: "Personal Agent", role: "personal", node_name: "MacBook-Air", status: "online" },
+        { user_id: "u-colleague-pa", kind: "agent", agent_id: "colleague-pa", owner_id: "user-2", owner_user_id: "user-2", display_name: "Personal Agent", role: "personal", node_name: "Colleague-Mac", status: "online" },
         { user_id: "u-zen", kind: "agent", agent_id: "daily-zen", owner_id: "user-1", owner_user_id: "user-1", display_name: "禅", signature: "发现产品问题", node_name: "MacBook-Air", status: "online" },
         { user_id: "u-growth", kind: "agent", agent_id: "daily-growth", owner_id: "user-1", owner_user_id: "user-1", display_name: "Nano Growth", signature: "读懂用户反馈", node_name: "MacBook-Air", status: "online" },
       ],

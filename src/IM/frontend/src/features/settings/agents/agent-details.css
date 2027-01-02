@@ -85,11 +85,6 @@
   cursor: pointer;
   transition: background-color .14s ease, border-color .14s ease, color .14s ease;
 }
-.agent-focused-return:hover {
-  background: var(--im-tint);
-  border-color: var(--im-tint-border);
-  color: var(--im-action);
-}
 .agent-focused-chat {
   display: inline-flex;
   align-items: center;
@@ -108,9 +103,16 @@
   cursor: pointer;
   transition: background-color .14s ease, color .14s ease, border-color .14s ease;
 }
-.agent-focused-chat:hover:not(:disabled) {
-  background: var(--im-surface-2);
-  color: var(--im-text);
+@media (hover: hover) {
+  .agent-focused-return:hover {
+    background: var(--im-tint);
+    border-color: var(--im-tint-border);
+    color: var(--im-action);
+  }
+  .agent-focused-chat:hover:not(:disabled) {
+    background: var(--im-surface-2);
+    color: var(--im-text);
+  }
 }
 .agent-focused-chat:disabled {
   opacity: .5;

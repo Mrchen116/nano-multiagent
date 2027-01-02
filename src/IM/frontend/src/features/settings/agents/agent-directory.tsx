@@ -47,7 +47,7 @@ export function AgentDirectory({ agents, activeId, rail = false, isMobile, onSel
     recordOwned(binding.agent_id, binding.display_name, bound?.node_name ?? null);
   }
   for (const agent of agents) {
-    if (mine(agent) || agent.role === "personal") {
+    if (mine(agent)) {
       recordOwned(agent.agent_id, agent.display_name, agent.node_name ?? null);
     }
   }

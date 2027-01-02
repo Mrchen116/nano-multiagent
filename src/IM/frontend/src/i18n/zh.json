@@ -984,7 +984,7 @@
         "roleAgreement": {
           "title": "角色约定",
           "help": "写下助手的职责和你的偏好。助手会在对话和整理记忆时参考这份约定。",
-          "unset": "尚未设置角色约定。Agent 会主动询问。",
+          "unset": "尚未设置角色约定。助手会主动询问。",
           "saved": "角色约定已保存。",
           "loading": "正在读取角色约定…",
           "unavailable": "暂时无法读取当前角色约定。",
@@ -1182,8 +1182,8 @@
         "parentUnusable": "{{node}} 上的父目录不可用。",
         "targetNotDirectory": "目标已存在，但不是目录。",
         "initializationFailed": "无法在所选节点上准备这个文件夹，请检查路径和读写权限。",
-        "alreadyAssigned": "该目录已经归属 Agent {{agent}}。请更换路径。",
-        "unknownAgent": "其他 Agent",
+        "alreadyAssigned": "该目录已经归属助手 {{agent}}。请更换路径。",
+        "unknownAgent": "其他助手",
         "existingTitle": "使用已有文件夹？",
         "existingBody": "创建助手时不会覆盖已有文件。之后执行任务时，助手可能会修改这里的文件。",
         "existingConfirm": "允许助手使用这个文件夹",
@@ -1593,7 +1593,7 @@
       "description": "当前浏览器版本过低，无法显示聊天。请将 Safari 更新至 16.4 或更高版本，或在电脑上用最新版 Chrome 打开 Crewden。",
       "backToChats": "返回聊天列表"
     },
-    "deletedAgent": "Agent 已删除",
+    "deletedAgent": "助手已删除",
     "messageReference": {
       "linkPlaceholder": "[消息链接]",
       "restricted": "仅原会话成员可查看此消息",
