@@ -1273,6 +1273,11 @@ export class Dreaming {
     return {active:this.active.has(agentId),backlog:{state:pending?'pending':blocked.length?'blocked':'no_eligible_increment',scope:'frozen_sources',
       global:{pending:batch.units.length>0,units:batch.units.length},children,blocked},reviews:(await this.reviews()).filter(run=>run.agentId===agentId).map(({status,summary,at,endedAt})=>({status,summary,at,endedAt}))};
   }
+  /** Canonicalize a path for cross-symlink and Windows case-insensitive set comparisons. */
+  private async canonicalDirKey(path: string): Promise<string> {
+    const resolved = await realpath(path).catch(() => resolve(path));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
   /** Remove expired (>7d terminal) run directories and orphaned entries under `maintenance/dreaming/`. */
   private async pruneDreamingDirectories(agentHomes: Iterable<string>): Promise<void> {
     const domain = await this.domain;
@@ -1283,29 +1288,31 @@ export class Dreaming {
         run.endedAt !== undefined &&
         nowMs - run.endedAt > DREAMING_RUN_DIR_RETENTION_MS &&
         TERMINAL_DREAMING_STATES.has(run.state);
-      if (expired) {
+      if (expired && run.directory) {
         await rm(run.directory, { recursive: true, force: true }).catch(() => {});
       } else if (run.directory) {
-        keepDirs.add(resolve(run.directory));
+        keepDirs.add(await this.canonicalDirKey(run.directory));
       }
     }
     for (const active of this.active.values()) {
-      if (active.run?.directory) keepDirs.add(resolve(active.run.directory));
-      if (active.childRun?.directory) keepDirs.add(resolve(active.childRun.directory));
+      if (active.run?.directory) keepDirs.add(await this.canonicalDirKey(active.run.directory));
+      if (active.childRun?.directory) keepDirs.add(await this.canonicalDirKey(active.childRun.directory));
     }
     const visitedRoots = new Set<string>();
     for (const agentHome of agentHomes) {
       if (!agentHome) continue;
-      const dreamingRoot = resolve(join(agentHome, 'maintenance/dreaming'));
-      if (visitedRoots.has(dreamingRoot)) continue;
-      visitedRoots.add(dreamingRoot);
+      const dreamingRoot = join(agentHome, 'maintenance/dreaming');
+      const dreamingRootKey = await this.canonicalDirKey(dreamingRoot);
+      if (visitedRoots.has(dreamingRootKey)) continue;
+      visitedRoots.add(dreamingRootKey);
       const entries = await readdir(dreamingRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
         throw error;
       });
       for (const entry of entries) {
-        const entryPath = resolve(join(dreamingRoot, entry.name));
-        if (!keepDirs.has(entryPath)) {
+        const entryPath = join(dreamingRoot, entry.name);
+        const entryKey = await this.canonicalDirKey(entryPath);
+        if (!keepDirs.has(entryKey)) {
           await rm(entryPath, { recursive: true, force: true }).catch(() => {});
         }
       }
@@ -1327,7 +1334,7 @@ export class Dreaming {
       }
       if(run.childSessionId&&!run.identityRecorded)await this.repairIdentity(run);
       // Only the formal worktree is reused by a fresh batch after interruption.
-      if(run.endedAt!==undefined&&this.now()-run.endedAt>DREAMING_RUN_DIR_RETENTION_MS&&TERMINAL_DREAMING_STATES.has(run.state)){
+      if(run.endedAt!==undefined&&this.now()-run.endedAt>DREAMING_RUN_DIR_RETENTION_MS&&TERMINAL_DREAMING_STATES.has(run.state)&&run.directory){
         await rm(run.directory,{recursive:true,force:true});
       }
       if(run.stage==='consolidate'&&run.state==='completed'){

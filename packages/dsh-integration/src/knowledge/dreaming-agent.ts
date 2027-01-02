@@ -265,6 +265,7 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
   signal.addEventListener('abort', cancel, { once: true });
   if (signal.aborted) cancel();
   let skipFinalIdleWait = false;
+  let consolidationTurnStarted = false;
   let commitStarted = false;
   let rolledBack = false;
   const ensureIdleBeforeTeardown = async () => {
@@ -280,6 +281,7 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       return estimateInputTokens(JSON.stringify({system:renderPrompt(assembly),messages:[{role:'user',content:renderContextSnapshot(assembly)},{role:'user',content:content(text)}],tools:assembly.tools}))+512;
     }});
     await options.save();
+    if (!extraction) consolidationTurnStarted = true;
     handle.agent.followup(createUserMessage({source:{kind:'nano-system',actorId:config.agentId,channel:extraction?'dreaming-extraction':'dreaming',messageId:run.id},content:content(text)}));
     let feedback=0;
     while(true){
@@ -347,9 +349,9 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       }));
     }
   } catch (error) {
-    // Roll back uncommitted working-tree edits when a consolidation turn aborts or fails before host commit,
-    // so dirty/untracked files never remain on disk to poison subsequent retries.
-    if (!extraction && start && !commitStarted && !rolledBack && !options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {
+    // Roll back uncommitted working-tree edits only after this consolidation turn has started
+    // (before host commit), so a pre-followup failure cannot wipe preexisting tracked edits from a prior partial run.
+    if (consolidationTurnStarted && !extraction && start && !commitStarted && !rolledBack && !options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {
       rolledBack = true;
       await ensureIdleBeforeTeardown();
       if (!options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {

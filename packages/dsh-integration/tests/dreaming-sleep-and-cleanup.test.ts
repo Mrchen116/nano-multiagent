@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SleepInhibitor } from '@nano/cli-runtime';
@@ -254,5 +254,111 @@ describe('Dreaming sleep inhibitor, publish ordering, rollback, and run director
     expect(await exists(recentDir)).toBe(true);
     expect(await exists(join(recentDir, 'manifest.json'))).toBe(true);
     expect(await exists(consolidateDir)).toBe(true);
+  });
+
+  it('preserves recent, non-terminal, and active run directories when config.agentHome accesses library.agentHome via symlink', async () => {
+    const now = Date.UTC(2027, 0, 20, 0, 0, 0);
+    const eightDaysAgo = now - 8 * 86_400_000;
+    const twoDaysAgo = now - 2 * 86_400_000;
+
+    const f = await makeDreamingWatchdogFixture(cleanups, {
+      nowMs: () => now,
+      sleepInhibitor: createSpySleepInhibitor().inhibitor,
+    });
+    const symlinkHome = join(f.workspace, 'agent-home-symlink');
+    await symlink(f.library.agentHome, symlinkHome, process.platform === 'win32' ? 'junction' : 'dir');
+    f.config.agentHome = symlinkHome;
+
+    const canonicalDreamingRoot = join(f.library.agentHome, 'maintenance/dreaming');
+    const recentDir = join(canonicalDreamingRoot, 'recent-symlink-run');
+    const nonTerminalDir = join(canonicalDreamingRoot, 'non-terminal-symlink-run');
+    const activeDir = join(canonicalDreamingRoot, 'active-symlink-run');
+    const expiredDir = join(canonicalDreamingRoot, 'expired-symlink-run');
+    const orphanDir = join(canonicalDreamingRoot, 'orphan-symlink-dir');
+    for (const dir of [recentDir, nonTerminalDir, activeDir, expiredDir, orphanDir]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'manifest.json'), '{"versions":{},"legacy":[]}');
+    }
+
+    const baseRun = {
+      agentId: 'a',
+      rootSessionId: 'root-a',
+      mode: 'automatic',
+      stage: 'consolidate',
+      cycleId: 'c1',
+      generation: 0,
+      batch: { id: 'b', units: [], ranges: [], blocked: [], filtered: 0, inputTokens: 0 },
+      target: { roots: {}, children: {}, blocked: [], generation: 0, activationAt: 0 },
+      summaries: [],
+      receipts: [],
+    };
+    f.runs.set('recent-symlink-run', {
+      ...baseRun,
+      id: 'recent-symlink-run',
+      state: 'completed',
+      at: twoDaysAgo - 1000,
+      endedAt: twoDaysAgo,
+      directory: recentDir,
+    });
+    f.runs.set('non-terminal-symlink-run', {
+      ...baseRun,
+      id: 'non-terminal-symlink-run',
+      state: 'running',
+      at: twoDaysAgo,
+      directory: nonTerminalDir,
+    });
+    f.runs.set('expired-symlink-run', {
+      ...baseRun,
+      id: 'expired-symlink-run',
+      state: 'completed',
+      at: eightDaysAgo - 1000,
+      endedAt: eightDaysAgo,
+      directory: expiredDir,
+    });
+    (f.dreaming as any).active.set('other-active-agent', {
+      run: { directory: activeDir },
+    });
+
+    await f.dreaming.recover();
+    (f.dreaming as any).active.delete('other-active-agent');
+
+    expect(await exists(recentDir)).toBe(true);
+    expect(await exists(nonTerminalDir)).toBe(true);
+    expect(await exists(activeDir)).toBe(true);
+    expect(await exists(expiredDir)).toBe(false);
+    expect(await exists(orphanDir)).toBe(false);
+  });
+
+  it('does not roll back preexisting dirty tracked edits when failure occurs before consolidation followup starts', async () => {
+    let followupCalls = 0;
+    const f = await makeDreamingWatchdogFixture(cleanups, {
+      sleepInhibitor: createSpySleepInhibitor().inhibitor,
+      agentCreate: async sessionId => {
+        const fake = makeFakeAgentHandle({ sessionId, cwd: f.workspace, completeImmediately: true });
+        const origFollowup = fake.handle.agent.followup;
+        fake.handle.agent.followup = (msg: unknown) => {
+          followupCalls++;
+          origFollowup(msg);
+        };
+        return fake.handle;
+      },
+    });
+    f.owners.set(Buffer.from('a').toString('base64url'), {
+      protocol: 2,
+      activationAt: 0,
+      streams: { 'root-a': { baseline: -1, cursor: -1 } },
+      integrated: {},
+      rotation: 0,
+      failures: 0,
+    });
+
+    const preservedPartialEdit = '# Preserved prior partial edit\n';
+    await writeFile(join(f.library.root, 'MEMORY.md'), preservedPartialEdit);
+    vi.spyOn(f.dreaming as any, 'renderInput').mockRejectedValueOnce(new Error('pre-followup input failure'));
+
+    const result = await f.dreaming.start(f.parent, false) as { state: string };
+    expect(result.state).toBe('failed');
+    expect(followupCalls).toBe(0);
+    expect(await readFile(join(f.library.root, 'MEMORY.md'), 'utf8')).toBe(preservedPartialEdit);
   });
 });
