@@ -82,11 +82,19 @@ export function spawnWindowsSafe(
   });
 }
 
+/** Typed error raised when a CLI protocol request exceeds its acknowledgment deadline. */
+export class CliAckTimeoutError extends Error {
+  constructor(readonly action: string, message = `Timed out waiting for ${action}`) {
+    super(message);
+    this.name = 'CliAckTimeoutError';
+  }
+}
+
 /** A request deadline bounds protocol acknowledgments, never the worker's model turn. */
 export async function acknowledged<T>(promise: Promise<T>, action: string, timeout = 60_000): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${action}`)), timeout);
+    timer = setTimeout(() => reject(new CliAckTimeoutError(action)), timeout);
     timer.unref();
   });
   try {
@@ -254,11 +262,11 @@ export class CliProcess {
     );
   }
 
-  async request<T>(id: string | number, frame: unknown, action: string) {
+  async request<T>(id: string | number, frame: unknown, action: string, timeout?: number) {
     const response = Promise.withResolvers<unknown>();
     this.pending.set(id, response);
     try {
-      const [, result] = await acknowledged(Promise.all([this.write(frame), response.promise]), action);
+      const [, result] = await acknowledged(Promise.all([this.write(frame), response.promise]), action, timeout);
       return result as T;
     } finally {
       this.pending.delete(id);

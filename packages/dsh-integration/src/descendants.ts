@@ -1,7 +1,7 @@
 /** Keep Work lineage and durable cuts without retaining native history bodies. */
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionId, SessionLogOffset, type Session, type SessionEvent } from '@deepseek-ai/dsh-session';
-import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence';
+import { SessionHandleClosedError, type SessionPersistenceRevision, type SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence';
 import { defineDomain, domainTable, type DomainSpec, type DomainTableSpec } from '@deepseek-ai/dsh-storage-domain';
 import { SubagentError, type SubagentCatalogEntry, type SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent';
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query';
@@ -32,6 +32,13 @@ interface Edge {
   pendingSeq?: number;
 }
 const key = (id: string) => Buffer.from(id).toString('base64url');
+function isSessionHandleClosedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (error instanceof SessionHandleClosedError) return true;
+  const { name, message } = error as { name?: unknown; message?: unknown };
+  if (name === 'SessionHandleClosedError') return true;
+  return typeof message === 'string' && /on a closed handle\b/i.test(message);
+}
 const witness = (snapshot?: SessionPersistenceSnapshot): Witness | undefined => snapshot?.header &&
   (snapshot.eventCount !== undefined || snapshot.sizeBytes !== undefined)
   ? {header:JSON.stringify(snapshot.header),eventCount:snapshot.eventCount,sizeBytes:snapshot.sizeBytes} : undefined;
@@ -122,9 +129,16 @@ export class DescendantReader {
   private async confirm(edge: Edge): Promise<void> {
     if (edge.pendingSeq === undefined) return;
     const parent = this.ctx.sessions.get(edge.parent);
+    let flushedLive = false;
     if (parent) {
-      if (!await this.ctx.sessions.flush(parent)) throw new RpcError(-32005,'Parent catalog has no persistence barrier');
-    } else {
+      try {
+        if (!await this.ctx.sessions.flush(parent)) throw new RpcError(-32005,'Parent catalog has no persistence barrier');
+        flushedLive = true;
+      } catch (error) {
+        if (!isSessionHandleClosedError(error)) throw error;
+      }
+    }
+    if (!flushedLive) {
       const stored = await this.ctx.sessionPersistence.open(edge.parent,'read');
       try {
         const event = (await stored.read(SessionLogOffset(edge.pendingSeq),1)).events[0];
@@ -276,10 +290,17 @@ export class DescendantReader {
     livePage: (session: Session, head: number) => Promise<RuntimeWorkPage>,
     coldPage: (cut: SessionObservation) => Promise<RuntimeWorkPage>): Promise<RuntimeWorkPage | undefined> {
     await this.ready;
-    const readLive = async (session: Session) => {
+    const tryReadLive = async (session: Session): Promise<{ closed: true } | { closed: false; page: RuntimeWorkPage }> => {
       const head = session.seq - 1;
-      if (!await this.ctx.sessions.flush(session)) throw new RpcError(-32005,'Child Session has no persistence barrier');
-      return livePage(session,head);
+      let flushed: boolean;
+      try {
+        flushed = await this.ctx.sessions.flush(session);
+      } catch (error) {
+        if (isSessionHandleClosedError(error)) return { closed: true };
+        throw error;
+      }
+      if (!flushed) throw new RpcError(-32005,'Child Session has no persistence barrier');
+      return { closed: false, page: await livePage(session,head) };
     };
     if (!this.edges.has(id)) {
       const maintenance = await this.maintenanceEdge(root, id);
@@ -287,7 +308,8 @@ export class DescendantReader {
         const live = this.ctx.sessions.get(id);
         if (live) {
           this.assertMaintenanceHeader(live.header, live.inheritedEventCount, root);
-          return readLive(live);
+          const attempt = await tryReadLive(live);
+          if (!attempt.closed) return attempt.page;
         }
         const persistence = this.ctx.sessionPersistence;
         const snapshot = await persistence.stat(id);
@@ -299,40 +321,61 @@ export class DescendantReader {
         const covered = cached && cached.root === root && snapshot &&
           (cached.identity === persistence.identity && cached.revision === snapshot.revision || sameWitness(cached.witness, snapshot));
         if (!modelChanged && covered && cached.cursor === afterSeq) return;
-        using cut = await this.ctx.sessionQuery.observeSession(id,{projectionMode:'none'});
-        if (cut.source === 'live') {
-          const activated = this.ctx.sessions.get(id);
-          if (!activated) throw new RpcError(-32005,'Child Session changed during Work observation');
-          this.assertMaintenanceHeader(activated.header, activated.inheritedEventCount, root);
-          return readLive(activated);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          using cut = await this.ctx.sessionQuery.observeSession(id,{projectionMode:'none'});
+          if (cut.source === 'live') {
+            const activated = this.ctx.sessions.get(id);
+            if (!activated) {
+              if (attempt === 0) continue;
+              throw new RpcError(-32005,'Child Session changed during Work observation');
+            }
+            this.assertMaintenanceHeader(activated.header, activated.inheritedEventCount, root);
+            const liveResult = await tryReadLive(activated);
+            if (!liveResult.closed) return liveResult.page;
+            if (attempt === 0) continue;
+            throw new RpcError(-32005,'Child Session changed during Work observation');
+          }
+          this.assertMaintenanceHeader(cut.header, cut.inheritedEventCount, root);
+          const page = await coldPage(cut);
+          const after = await persistence.stat(id);
+          if (cut.revision !== undefined && after && after.revision === cut.revision && !this.ctx.sessions.get(id)) {
+            this.maintenanceCuts.set(id, {root,cursor:cut.cursor,identity:persistence.identity,revision:after.revision,witness:witness(after)});
+          } else {
+            this.maintenanceCuts.delete(id);
+          }
+          return page;
         }
-        this.assertMaintenanceHeader(cut.header, cut.inheritedEventCount, root);
-        const page = await coldPage(cut);
-        const after = await persistence.stat(id);
-        if (cut.revision !== undefined && after && after.revision === cut.revision && !this.ctx.sessions.get(id)) {
-          this.maintenanceCuts.set(id, {root,cursor:cut.cursor,identity:persistence.identity,revision:after.revision,witness:witness(after)});
-        } else {
-          this.maintenanceCuts.delete(id);
-        }
-        return page;
+        throw new RpcError(-32005,'Child Session changed during Work observation');
       }
     }
     const edge = (await this.workLineage(root, id)).at(-1);
     if (!edge) throw new RpcError(-32004,'Child has no readable Work trajectory');
     await this.confirm(edge);
     const live = this.ctx.sessions.get(id);
-    if (live) return readLive(live);
+    if (live) {
+      const attempt = await tryReadLive(live);
+      if (!attempt.closed) return attempt.page;
+    }
     const cached = this.catalogs.get(id);
     const covered = cached && await this.unchanged(id,cached);
     if (!modelChanged && covered && !cached.active && cached.cursor === afterSeq) return;
     // The native prepared body cache is independent of projection mode.
-    using cut = await this.ctx.sessionQuery.observeSession(id,{projectionMode:'none'});
-    if (cut.source === 'live') {
-      const activated = this.ctx.sessions.get(id);
-      if (!activated) throw new RpcError(-32005,'Child Session changed during Work observation');
-      return readLive(activated);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      using cut = await this.ctx.sessionQuery.observeSession(id,{projectionMode:'none'});
+      if (cut.source === 'live') {
+        const activated = this.ctx.sessions.get(id);
+        if (!activated) {
+          if (attempt === 0) continue;
+          throw new RpcError(-32005,'Child Session changed during Work observation');
+        }
+        const liveResult = await tryReadLive(activated);
+        if (!liveResult.closed) return liveResult.page;
+        if (attempt === 0) continue;
+        throw new RpcError(-32005,'Child Session changed during Work observation');
+      }
+      return coldPage(cut);
     }
-    return coldPage(cut);
+    throw new RpcError(-32005,'Child Session changed during Work observation');
   }
 
   private async *scan(rootId: SessionId, purpose: 'work' | 'recovery'): AsyncGenerator<Descendant> {
@@ -385,31 +428,58 @@ export class DescendantReader {
     if(cached?.rootId===rootId && (!requireInterruption || cached.interruptedTurnEnd !== undefined) &&
       (!cached.active || this.ctx.agents?.get(id)?.status==='running') && await this.unchanged(id,cached))
       return {catalog:cached};
-    const live=this.ctx.sessions.get(id);
-    if(live && !await this.ctx.sessions.flush(live))throw new RpcError(-32005,'Child Session has no persistence barrier');
-    const before=await this.ctx.sessionPersistence.stat(id);
-    using observation=await this.ctx.sessionQuery.observeSession(id);
-    const children=observation.projections?.values.subagentCatalog;
-    if(!children)throw new SubagentError('Descendant reads require the subagentCatalog projection','SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE');
-    const agent=this.ctx.agents?.get(id);
-    const lastBoundary=observation.events.findLast(event=>event.seq>=observation.inheritedEventCount && (event.type==='turn/start'||event.type==='turn/end'));
-    const interruptedTurnEnd=lastBoundary?.type==='turn/end' && lastBoundary.data.reason.kind==='interrupted' ? lastBoundary.seq : null;
-    const inbox=observation.projections?.values.inbox;
-    const active=(agent ? agent.status==='running' : lastBoundary?.type==='turn/start') || !inbox || inbox['next-turn'].length>0 || inbox['next-step'].length>0;
-    // An observation can acquire later live events than the first flush. Certify
-    // that immutable cut too; never advance the consumer over unflushed events.
-    const observedLive = observation.source === 'live' ? this.ctx.sessions.get(id) : undefined;
-    if (observation.source === 'live' && (!observedLive || observedLive.seq <= observation.cursor ||
-      !await this.ctx.sessions.flush(observedLive))) throw new RpcError(-32005,'Child Session has no persistence barrier');
-    const after=await this.ctx.sessionPersistence.stat(id);
-    const stable=before && after && before.revision===after.revision &&
-      (observation.source==='live' ? observedLive?.seq===observation.cursor+1 : observation.revision===after.revision);
-    const catalog:Catalog={rootId,cursor:observation.cursor,children,active:!!active,interruptedTurnEnd,...(stable?{witness:witness(after)}:{})};
-    this.catalogs.set(id,catalog);this.owners.set(id,rootId);
-    this.indexEdges(id,catalog);
-    if(stable)this.revisions.set(id,{identity:this.ctx.sessionPersistence.identity,revision:after.revision});
-    else this.revisions.delete(id);
-    await (await this.storage).table('sessions').put(key(id),catalog);
-    return {catalog};
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const live=this.ctx.sessions.get(id);
+      if(live) {
+        try {
+          if(!await this.ctx.sessions.flush(live))throw new RpcError(-32005,'Child Session has no persistence barrier');
+        } catch (error) {
+          if (!isSessionHandleClosedError(error)) throw error;
+          // Handle closed concurrently while flushing; proceed to cold persistence observation below.
+        }
+      }
+      const before=await this.ctx.sessionPersistence.stat(id);
+      using observation=await this.ctx.sessionQuery.observeSession(id);
+      const children=observation.projections?.values.subagentCatalog;
+      if(!children)throw new SubagentError('Descendant reads require the subagentCatalog projection','SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE');
+      const agent=this.ctx.agents?.get(id);
+      const lastBoundary=observation.events.findLast(event=>event.seq>=observation.inheritedEventCount && (event.type==='turn/start'||event.type==='turn/end'));
+      const interruptedTurnEnd=lastBoundary?.type==='turn/end' && lastBoundary.data.reason.kind==='interrupted' ? lastBoundary.seq : null;
+      const inbox=observation.projections?.values.inbox;
+      const active=(agent ? agent.status==='running' : lastBoundary?.type==='turn/start') || !inbox || inbox['next-turn'].length>0 || inbox['next-step'].length>0;
+      // An observation can acquire later live events than the first flush. Certify
+      // that immutable cut too; never advance the consumer over unflushed events.
+      const observedLive = observation.source === 'live' ? this.ctx.sessions.get(id) : undefined;
+      if (observation.source === 'live') {
+        if (!observedLive) {
+          if (attempt === 0) continue;
+          throw new RpcError(-32005,'Child Session has no persistence barrier');
+        }
+        let flushed = false;
+        if (observedLive.seq > observation.cursor) {
+          try {
+            flushed = await this.ctx.sessions.flush(observedLive);
+          } catch (error) {
+            if (isSessionHandleClosedError(error)) {
+              if (attempt === 0) continue;
+              throw new RpcError(-32005,'Child Session has no persistence barrier');
+            }
+            throw error;
+          }
+        }
+        if (!flushed) throw new RpcError(-32005,'Child Session has no persistence barrier');
+      }
+      const after=await this.ctx.sessionPersistence.stat(id);
+      const stable=before && after && before.revision===after.revision &&
+        (observation.source==='live' ? observedLive?.seq===observation.cursor+1 : observation.revision===after.revision);
+      const catalog:Catalog={rootId,cursor:observation.cursor,children,active:!!active,interruptedTurnEnd,...(stable?{witness:witness(after)}:{})};
+      this.catalogs.set(id,catalog);this.owners.set(id,rootId);
+      this.indexEdges(id,catalog);
+      if(stable)this.revisions.set(id,{identity:this.ctx.sessionPersistence.identity,revision:after.revision});
+      else this.revisions.delete(id);
+      await (await this.storage).table('sessions').put(key(id),catalog);
+      return {catalog};
+    }
+    throw new RpcError(-32005,'Child Session has no persistence barrier');
   }
 }

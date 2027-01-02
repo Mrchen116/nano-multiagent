@@ -179,7 +179,7 @@ const schedule: HostSchedule = createHostSchedule({
     return globalProduct;
   },
 });
-const { hostScheduler } = schedule;
+const { hostScheduler, cliDreamingRunner } = schedule;
 const hosts: RuntimeHosts = createRuntimeHosts({
   configuration,
   configPath,
@@ -741,6 +741,7 @@ const stop = createNodeShutdown({
     () => paRuntime.stopWatchers(),
     () => heartbeat.stop(),
     () => Promise.resolve(hostScheduler.stop()),
+    () => Promise.resolve(cliDreamingRunner.dispose()),
     () => knowledge.stop(),
     () => workflows.stop(),
   ],

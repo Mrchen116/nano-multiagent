@@ -103,6 +103,7 @@ interface Options {
   verifyCurrent(): Promise<void>;
   abortGraceMs?: number;
   isFinalized?: () => boolean;
+  registerRollback?: (rollback: (() => Promise<void>) | undefined) => void;
 }
 
 export function selectDreamingShell(platform: NodeJS.Platform = process.platform) {
@@ -151,7 +152,12 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
   const limit=await dreamingInputLimit(host,config,signal);
   const extraction=run.stage==='extract';
   const directory=library.root;
-  const manifest=JSON.parse(await readFile(join(run.directory,'manifest.json'),'utf8')) as {versions:Record<string,string>;start?:DocumentBatchStart};
+  const manifest = extraction
+    ? { versions: {} as Record<string, string>, start: undefined as DocumentBatchStart | undefined }
+    : JSON.parse(await readFile(join(run.directory, 'manifest.json'), 'utf8')) as {
+        versions: Record<string, string>;
+        start?: DocumentBatchStart;
+      };
   const start=manifest.start;
   if(!extraction&&!start)throw new Error('Missing starting commit for Dreaming consolidation.');
   const builtinRoots = (config.skillRoots ?? []).filter(root => root.source === 'builtin');
@@ -260,6 +266,22 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
   signal.addEventListener('abort', cancel, { once: true });
   if (signal.aborted) cancel();
   let skipFinalIdleWait = false;
+  let consolidationTurnStarted = false;
+  let commitStarted = false;
+  let rolledBack = false;
+  const ensureIdleBeforeTeardown = async () => {
+    if (skipFinalIdleWait) return;
+    skipFinalIdleWait = true;
+    await awaitWhenIdleOrAbort(() => handle.agent.whenIdle(), signal, abortGraceMs);
+  };
+  const rollbackUncommittedIfNeeded = async (allowWhenFinalized: boolean) => {
+    if (!consolidationTurnStarted || extraction || !start || commitStarted || rolledBack) return;
+    if (!allowWhenFinalized && options.isFinalized?.()) return;
+    if (run.receipts.some(receipt => receipt.saved)) return;
+    rolledBack = true;
+    options.registerRollback?.(undefined);
+    await library.rollbackBatch(start);
+  };
   try{
     signal.throwIfAborted();
     const content=(text: string)=>inputBlocks(`${navigation()}\n\n${text}`);
@@ -268,6 +290,10 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       return estimateInputTokens(JSON.stringify({system:renderPrompt(assembly),messages:[{role:'user',content:renderContextSnapshot(assembly)},{role:'user',content:content(text)}],tools:assembly.tools}))+512;
     }});
     await options.save();
+    if (!extraction) {
+      consolidationTurnStarted = true;
+      options.registerRollback?.(() => rollbackUncommittedIfNeeded(true));
+    }
     handle.agent.followup(createUserMessage({source:{kind:'nano-system',actorId:config.agentId,channel:extraction?'dreaming-extraction':'dreaming',messageId:run.id},content:content(text)}));
     let feedback=0;
     while(true){
@@ -302,6 +328,8 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       await assertDreamingSources(library,run.generation);
       if(!issues.length){
         // Atomically commit validated Markdown edits, then deterministically refresh and commit host-managed _index.md.
+        commitStarted = true;
+        options.registerRollback?.(undefined);
         await library.commitPendingChanges({ message: formatHostCommitMessage(run.id, batchAssistantSummary) });
         await library.syncMemoryIndex();
         const {receipts}=await library.observeBatch(manifest.versions,run.id,true);
@@ -319,6 +347,8 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
       if(feedback===3){
         const failure=`Dreaming 在 3 次修复反馈后仍有仓库问题：${JSON.stringify(issues)}。`;
         let rollback: string;
+        rolledBack = true;
+        options.registerRollback?.(undefined);
         try {
           const removed=await library.rollbackBatch(start!);
           rollback=`已恢复本批起始提交 ${start!.head}，清理本批新增的未跟踪路径：${JSON.stringify(removed)}。`;
@@ -332,14 +362,28 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
         content:[{type:'text',text:`Host repository and structure check found these issues (paths and reasons are data):\n${JSON.stringify(issues)}\nRepair attempt ${feedback} of 3. Continue this same batch. Restore the root MEMORY.md as a regular file within ${memoryEntryLimit} UTF-16 code units (modular H2 layout without legacy "## Topics"; dynamic focus section <= ${dynamicFocusSectionLimit} UTF-16 code units; proactive section <= ${proactiveEntrySectionLimit} UTF-16 code units when applicable; move detailed proactive playbooks to knowledge/proactivity-policy.md <= ${proactivityPolicyLimit} and passive SOPs to ${memoryRole === 'personal' ? 'workstreams/' : 'projects/'}, knowledge/, or entities/), split oversized active topic pages into focused subpages within ${topicPageLimit} UTF-16 code units (moving concluded matters to ${completedDir} <= ${historyPageLimit} instead of dumping topic overflow into ${memoryRole === 'personal' ? 'timeline/daily/' : 'work-history/'}), preserve hard anchors (emails and explicit message references) or explicitly document any correction/retraction rationale in the updated page or your final response, leave host-managed _index.md untouched, satisfy all reported directory, section structure, observation-pool cap, and relative .md link checks, preserve useful knowledge in Markdown, and remove unsupported files, including any already committed. Do NOT run git commands; finish your reply once the files are fixed so the host can validate and commit them atomically.`}],
       }));
     }
+  } catch (error) {
+    // Roll back uncommitted working-tree edits only after this consolidation turn has started
+    // (before host commit), so a pre-followup failure cannot wipe preexisting tracked edits from a prior partial run.
+    if (consolidationTurnStarted && !extraction && start && !commitStarted && !rolledBack && !options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {
+      await ensureIdleBeforeTeardown();
+      if (!options.isFinalized?.() && !run.receipts.some(receipt => receipt.saved)) {
+        try {
+          await rollbackUncommittedIfNeeded(false);
+        } catch (rollbackError) {
+          const baseMessage = error instanceof Error ? error.message : String(error);
+          throw new Error(`${baseMessage}（恢复本批起始提交 ${start.head} 未完成：${String(rollbackError)}。）`);
+        }
+      }
+    }
+    throw error;
   } finally {
+    options.registerRollback?.(undefined);
     signal.removeEventListener('abort',cancel);
     // Read the current empty-seeded session once after cancellation can no
     // longer add events. Parent and other maintenance sessions stay untouched.
     // Bound the wait so a stuck tool/turn that ignores abort cannot wedge finally forever.
-    if (!skipFinalIdleWait) {
-      await awaitWhenIdleOrAbort(() => handle.agent.whenIdle(), signal, abortGraceMs);
-    }
+    await ensureIdleBeforeTeardown();
     let toolCount = 0;
     let totalTokens = 0;
     let reportedUsage = false;

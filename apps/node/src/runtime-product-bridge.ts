@@ -23,6 +23,8 @@ import { type AgentConfiguration, type ProactiveSyncObservationsInput } from '@n
 import {
   HostEventLedger,
   CliDreamingRunner,
+  DEFAULT_SLEEP_JUMP_THRESHOLD_MS,
+  detectSleepJump,
   type CliDreamingPendingTaskContext,
   type DreamingReadTaskSignal,
   type HostCredentialVault,
@@ -540,9 +542,18 @@ export function createNodeClock(options: ClockOptions) {
   });
 
   function startDreamingWatch() {
+    const watchIntervalMs = 60_000;
+    let lastTickWallMs = Date.now();
     const cliDreamingWatch = setInterval(() => {
       if (logicalClock || options.updating() || options.stopping()) return;
       const nowMs = Date.now();
+      const jumpMs = detectSleepJump(lastTickWallMs, nowMs, watchIntervalMs + DEFAULT_SLEEP_JUMP_THRESHOLD_MS);
+      lastTickWallMs = nowMs;
+      if (jumpMs !== undefined) {
+        console.warn(
+          `[CliDreamingRunner] Detected host wall-clock sleep jump of ${Math.round(jumpMs / 1000)}s during Dreaming watch tick (active=${cliDreamingRunner.busy()}).`,
+        );
+      }
       for (const agent of agents) {
         if (
           agent.mainRuntime &&
@@ -552,7 +563,7 @@ export function createNodeClock(options: ClockOptions) {
           void cliDreamingRunner.tick(agent.agentId, nowMs).catch(reportError);
         }
       }
-    }, 60_000);
+    }, watchIntervalMs);
     cliDreamingWatch.unref();
 
     return cliDreamingWatch;

@@ -52,6 +52,10 @@ export interface CliWorkerOptions {
   prohibitNativeSubagents?: boolean;
   streamPartial?: boolean;
   runtimeEnv?: Record<string, string | undefined>;
+  /** Optional timeout override in milliseconds for ACP `session/new` startup handshake (defaults to 60_000ms). */
+  sessionNewTimeoutMs?: number;
+  /** Optional retry count after an ACP `session/new` startup timeout (defaults to 0). */
+  sessionNewMaxRetries?: number;
   executableOverride?: string;
   onStreamDelta?: (turnId: string, delta: string) => void;
   onReasoningDelta?: (turnId: string, delta: string) => void;
@@ -935,6 +939,8 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     events: new TurnEvents(options),
     actionTarget,
     redact: options.redact,
+    sessionNewTimeoutMs: options.sessionNewTimeoutMs,
+    sessionNewMaxRetries: options.sessionNewMaxRetries,
   });
 }
 
@@ -954,6 +960,8 @@ async function customAcp(options: CliWorkerOptions, executable: string) {
     events: new TurnEvents(options),
     actionTarget,
     redact: options.redact,
+    sessionNewTimeoutMs: options.sessionNewTimeoutMs,
+    sessionNewMaxRetries: options.sessionNewMaxRetries,
   });
 }
 

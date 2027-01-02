@@ -21,6 +21,10 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type { CliProcess } from '../drivers/cli-process.js';
+import {
+  ACP_DREAMING_SESSION_NEW_MAX_RETRIES,
+  ACP_DREAMING_SESSION_NEW_TIMEOUT_MS,
+} from '../drivers/acp-driver-helpers.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import type { HostEventLedger, LedgerDreamingStateRecord } from '../ledger/event-ledger.js';
 import type { DreamingReadTaskSignal, DreamingReferences, DreamingRequest, DreamingTaskReadRef } from '../ledger/dreaming-sources.js';
@@ -49,6 +53,7 @@ import {
   MEMORY_INDEX_FILENAME,
 } from './memory-index.js';
 import { roleDocument, roleLimit } from './role-document.js';
+import { createMacOsSleepInhibitor, type SleepInhibitor } from './sleep-inhibitor.js';
 
 export const DEFAULT_CLI_DREAMING_TIMEOUT_MS = 60 * 60 * 1000;
 const CLI_DREAMING_TIMEOUT_CODE = 'dreaming_timeout';
@@ -142,6 +147,8 @@ export interface CliDreamingRunnerOptions {
   timeoutMs?: number;
   /** Optional grace window after timeout abort before force-releasing locks (default min(5s, max(50ms, timeoutMs))). */
   abortGraceMs?: number;
+  /** Optional sleep inhibitor held while Dreaming runs are active (defaults to macOS caffeinate helper). */
+  sleepInhibitor?: SleepInhibitor;
 }
 
 export interface CliDreamingRunResult {
@@ -416,6 +423,8 @@ async function runStatelessCliTurn(options: {
         prohibitNativeSubagents: true,
         disallowedTools: options.runtime === 'claude' ? ['Agent', 'Task'] : undefined,
         executableOverride: options.executableOverride,
+        sessionNewTimeoutMs: ACP_DREAMING_SESSION_NEW_TIMEOUT_MS,
+        sessionNewMaxRetries: ACP_DREAMING_SESSION_NEW_MAX_RETRIES,
         signal: options.signal,
         onPermission: async () => ({
           allow: false,
@@ -653,10 +662,24 @@ export class CliDreamingRunner {
   private readonly inFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly tickInFlight = new Map<string, Promise<CliDreamingRunResult>>();
   private readonly cleanups = new Map<string, Set<Promise<void>>>();
+  private readonly activeControllers = new Set<AbortController>();
+  private readonly sleepInhibitor: SleepInhibitor;
   private nowFn: () => number;
 
   constructor(private readonly options: CliDreamingRunnerOptions) {
     this.nowFn = options.now ?? (() => Date.now());
+    this.sleepInhibitor = options.sleepInhibitor ?? createMacOsSleepInhibitor();
+  }
+
+  /** Abort in-flight Dreaming runs and immediately release the sleep inhibitor. */
+  dispose(): void {
+    for (const controller of this.activeControllers) {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error('CliDreamingRunner disposed'));
+      }
+    }
+    this.activeControllers.clear();
+    this.sleepInhibitor.dispose();
   }
 
   /** Switch to a monotonic logical clock for isolated E2E runs. */
@@ -969,6 +992,7 @@ export class CliDreamingRunner {
     const abortGraceMs = positiveMs(this.options.abortGraceMs, Math.min(DEFAULT_CLI_DREAMING_ABORT_GRACE_MS, Math.max(50, timeoutMs)));
     const forceDelayMs = abortGraceMs * 3;
     const runController = new AbortController();
+    this.activeControllers.add(runController);
     const runState: {
       timedOut: boolean;
       timeoutError?: Error;
@@ -996,6 +1020,7 @@ export class CliDreamingRunner {
       rejectTask = reject;
     });
     this.inFlight.set(agentId, task);
+    const releaseSleepAssertion = this.sleepInhibitor.acquire();
     // Subscribe once at admission. A close rejection can settle before an existing
     // waiter gets another turn to look up the cleanup after the receipt.
     const pending = this.cleanups.get(agentId) ?? new Set<Promise<void>>();
@@ -1015,8 +1040,10 @@ export class CliDreamingRunner {
       if (watchdogTimer !== undefined) { clearTimeout(watchdogTimer); watchdogTimer = undefined; }
       if (forceTimer !== undefined) { clearTimeout(forceTimer); forceTimer = undefined; }
       request?.signal?.removeEventListener('abort', forwardAbort);
+      this.activeControllers.delete(runController);
     };
     const releaseInFlight = () => {
+      releaseSleepAssertion();
       if (this.inFlight.get(agentId) === task) this.inFlight.delete(agentId);
     };
     const finish = (outcome: { ok: true; value: CliDreamingRunResult } | { ok: false; error: unknown }) => {

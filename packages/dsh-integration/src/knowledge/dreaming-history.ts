@@ -6,7 +6,7 @@ import { createHistoryView, type HistoryQuery } from 'dsh-agent-context';
 import type { DreamingOwner, DreamingRun } from './dreaming-state.js';
 import type { MemoryDocuments } from './memory-documents.js';
 import { MemorySources } from './memory-sources.js';
-import { qualifiedEvents, safeBoundary } from './memory-source-view.js';
+import { normalizeConversationTarget, qualifiedEvents, safeBoundary } from './memory-source-view.js';
 import type {} from '../product-bridge.js';
 
 interface Query extends HistoryQuery {
@@ -120,7 +120,11 @@ export function registerDreamingHistory(ctx: Context, host: Context, parent: Age
     execute:async (raw,exec) => {
       await assertDreamingSources(library, run.generation);
       const args = raw as {target:string;[key:string]:unknown};
-      if (!allowedConversations().includes(args.target)) throw new Error('Conversation is outside this batch source directory.');
+      const allowed = allowedConversations();
+      const normalizedTarget = normalizeConversationTarget(args.target);
+      if (!allowed.includes(args.target) && (!normalizedTarget || !allowed.includes(normalizedTarget))) {
+        throw new Error('Conversation is outside this batch source directory.');
+      }
       const ranges = sourceDirectory(run,owner).filter(item => item.root_session_id === parent.id);
       const cutoff = Math.max(...ranges.map(item => item.cutoff));
       const result = await host.nanoProduct.call('memory.conversations',{...args,cutoff,afterTime:owner.activationAt},{...exec,agent:parent});

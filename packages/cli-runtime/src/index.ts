@@ -33,6 +33,7 @@ export * from './knowledge/dreaming-prompts.js';
 export * from './knowledge/memory-anchors.js';
 export * from './knowledge/memory-index.js';
 export * from './knowledge/dreaming-schedule.js';
+export * from './knowledge/sleep-inhibitor.js';
 export * from './knowledge/cli-dreaming-runner.js';
 export * from './scheduler/recurrence.js';
 export * from './scheduler/host-scheduler.js';
