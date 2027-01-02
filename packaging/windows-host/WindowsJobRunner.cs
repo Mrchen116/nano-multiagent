@@ -133,13 +133,22 @@ internal static class WindowsJobRunner {
             hChildThread = pi.Thread;
 
             // Attach the suspended process to the child-only Job BEFORE resuming its first instruction,
-            // then disarm hStartupJob so clean exit (0) can release hJob without hStartupJob interfering.
+            // then disarm hStartupJob explicitly so a failed disarm reports a diagnosable Win32 error
+            // before finally closes the startup handle (which would otherwise kill both processes silently).
             if (!AssignProcessToJobObject(hJob, hChildProcess)) {
                 int assignErr = Marshal.GetLastWin32Error();
                 TerminateProcess(hChildProcess, 1);
                 throw new Win32Exception(assignErr, "AssignProcessToJobObject failed");
             }
-            ReleaseJob(hStartupJob);
+            var releaseStartup = new ExtendedLimits();
+            releaseStartup.Basic.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            if (!SetInformationJobObject(hStartupJob, 9, ref releaseStartup, Marshal.SizeOf(releaseStartup))) {
+                int releaseErr = Marshal.GetLastWin32Error();
+                TerminateAndDrainJob(hJob, 1, JOB_DRAIN_TIMEOUT_MS);
+                throw new Win32Exception(
+                    releaseErr,
+                    "SetInformationJobObject(release startup) failed (Win32 error " + releaseErr + ")");
+            }
             CloseHandle(hStartupJob);
             hStartupJob = IntPtr.Zero;
 

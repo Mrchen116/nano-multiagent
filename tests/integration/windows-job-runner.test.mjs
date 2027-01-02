@@ -240,3 +240,135 @@ test(
     }
   },
 );
+
+test(
+  'WindowsJobRunner closes CliProcess cleanly across rapid startup/close race windows without leaking pipes or PIDs',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    assert.equal(existsSync(RUNNER_EXE), true, `Expected compiled ${RUNNER_EXE}`);
+    const { CliProcess } = await import('../../packages/cli-runtime/lib/drivers/cli-process.js');
+    const dir = mkdtempSync(join(tmpdir(), 'nano-win-job-race-'));
+    const recordedPids = [];
+    try {
+      const delaysMs = [0, 0, 0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 0, 10, 20];
+      for (let i = 0; i < delaysMs.length; i++) {
+        const pidFile = join(dir, `child-${i}.pid`);
+        const script = `require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 60000);`;
+        const proc = new CliProcess(process.execPath, ['-e', script, pidFile], dir, {
+          env: { ...process.env, NANO_WINDOWS_JOB_RUNNER_PATH: RUNNER_EXE },
+          closeTimeoutMs: 3_000,
+        });
+        if (delaysMs[i] > 0) {
+          await new Promise((r) => setTimeout(r, delaysMs[i]));
+        }
+        await proc.close();
+        if (existsSync(pidFile)) {
+          const pid = Number(readFileSync(pidFile, 'utf8').trim());
+          if (Number.isInteger(pid) && pid > 0) recordedPids.push(pid);
+        }
+      }
+      for (const pid of recordedPids) {
+        await waitForPidGone(pid, 4_000);
+      }
+    } finally {
+      for (const pid of recordedPids) {
+        try { process.kill(pid); } catch {}
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'WindowsJobRunner works cleanly inside a nested outer KILL_ON_JOB_CLOSE Job (GatewayHost topology)',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    assert.equal(existsSync(RUNNER_EXE), true, `Expected compiled ${RUNNER_EXE}`);
+    const { wrapWithWindowsJobRunner } = await import('../../packages/cli-runtime/lib/drivers/windows-job-runner.js');
+    const dir = mkdtempSync(join(tmpdir(), 'nano-win-job-nested-'));
+    let cleanGrandPid = 0;
+    let outerClean;
+    let outerKill;
+    try {
+      // 1. Clean exit (code 0) under an outer KILL_ON_JOB_CLOSE Job preserves intentionally launched apps.
+      const cleanPidFile = join(dir, 'nested-clean.pid');
+      const innerClean = wrapWithWindowsJobRunner(
+        {
+          command: process.execPath,
+          args: ['-e', CHILD_WITH_GRANDCHILD_SCRIPT, cleanPidFile, 'exit-now', '0'],
+          env: { ...process.env },
+          windowsVerbatimArguments: false,
+        },
+        { platform: 'win32', runnerPath: RUNNER_EXE, parentPid: process.pid },
+      );
+      const outerCleanSpec = wrapWithWindowsJobRunner(
+        {
+          command: innerClean.command,
+          args: innerClean.args,
+          env: innerClean.env,
+          windowsVerbatimArguments: innerClean.windowsVerbatimArguments,
+        },
+        { platform: 'win32', runnerPath: RUNNER_EXE, parentPid: process.pid },
+      );
+      let cleanStderr = '';
+      outerClean = spawn(outerCleanSpec.command, outerCleanSpec.args, {
+        env: outerCleanSpec.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: false,
+        windowsHide: true,
+      });
+      outerClean.stderr.on('data', (d) => { cleanStderr += d.toString(); });
+      const cleanCode = await new Promise((resolveExit, rejectExit) => {
+        outerClean.once('error', rejectExit);
+        outerClean.once('exit', (code) => resolveExit(code));
+      });
+      cleanGrandPid = Number(await waitForFileText(cleanPidFile));
+      assert.equal(cleanStderr, '', `Unexpected stderr: ${cleanStderr}`);
+      assert.equal(cleanCode, 0);
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(isPidAlive(cleanGrandPid), true, 'Nested clean exit (code 0) must keep intentionally launched child');
+
+      // 2. Stopping the outer Job reaps inner runner, child, and detached grandchild with stdio closed.
+      const killPidFile = join(dir, 'nested-kill.pid');
+      const innerKill = wrapWithWindowsJobRunner(
+        {
+          command: process.execPath,
+          args: ['-e', CHILD_WITH_GRANDCHILD_SCRIPT, killPidFile, 'stay-alive', '0'],
+          env: { ...process.env },
+          windowsVerbatimArguments: false,
+        },
+        { platform: 'win32', runnerPath: RUNNER_EXE, parentPid: process.pid },
+      );
+      const outerKillSpec = wrapWithWindowsJobRunner(
+        {
+          command: innerKill.command,
+          args: innerKill.args,
+          env: innerKill.env,
+          windowsVerbatimArguments: innerKill.windowsVerbatimArguments,
+        },
+        { platform: 'win32', runnerPath: RUNNER_EXE, parentPid: process.pid },
+      );
+      outerKill = spawn(outerKillSpec.command, outerKillSpec.args, {
+        env: outerKillSpec.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: false,
+        windowsHide: true,
+      });
+      const killGrandPid = Number(await waitForFileText(killPidFile));
+      assert.equal(isPidAlive(killGrandPid), true);
+      outerKill.kill();
+      await new Promise((r) => outerKill.once('close', r));
+      outerKill = undefined;
+      await waitForPidGone(killGrandPid, 4_000);
+    } finally {
+      outerClean?.stdin?.destroy();
+      outerClean?.stdout?.destroy();
+      outerClean?.stderr?.destroy();
+      try { outerKill?.kill(); } catch {}
+      if (cleanGrandPid > 0) {
+        try { process.kill(cleanGrandPid); } catch {}
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
