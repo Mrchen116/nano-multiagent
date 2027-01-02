@@ -9,6 +9,7 @@ import {
   HostToolSecurityGate,
   type ActiveTurnContext,
 } from '../src/index.js';
+import { reapCliTestProcesses } from './process-cleanup.js';
 
 const tempDirs: string[] = [];
 
@@ -76,9 +77,13 @@ rl.on('line', line => {
   return writeCliFixture(scriptPath, content);
 }
 
-afterEach(() => {
-  while (tempDirs.length) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+afterEach(async () => {
+  const dirs = tempDirs.splice(0, tempDirs.length);
+  if (dirs.length > 0) {
+    await reapCliTestProcesses({ markerPaths: dirs });
+  }
+  for (const dir of dirs) {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

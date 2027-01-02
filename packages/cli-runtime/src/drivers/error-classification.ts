@@ -6,12 +6,15 @@ export interface CliErrorClassification {
   category: CliFailureSignalCategory;
   /** Whether callers should re-run zero-token auth probe to confirm logout before reporting `cli_auth_required`. */
   confirmAuthWithProbe: boolean;
+  /** Optional non-degrading diagnostic code for specialized runtime recovery/observability. */
+  diagnosticCode?: 'cli_writer_lock';
 }
 
 const CODEX_AUTH_RE =
   /unauthorized|not logged in|login required|token expired|auth_failed|authentication failed|\b401\b/i;
 const CODEX_RATE_RE =
   /rate_limit|rate limit|usage_limit|usage limit|quota_exceeded|quota exceeded|too many requests|limit reached|\b429\b/i;
+const CODEX_ACTIVE_WRITER_RE = /already has an active writer/i;
 
 const CLAUDE_VERIFICATION_RE =
   /account can'?t receive replies|verification portal|portal\.anthropic\.com\/verify|verify your account/i;
@@ -51,6 +54,9 @@ export function classifyCliError(
     }
     if (rpcCode === 429 || CODEX_RATE_RE.test(text)) {
       return { category: 'cli_rate_limited', confirmAuthWithProbe: false };
+    }
+    if (CODEX_ACTIVE_WRITER_RE.test(text)) {
+      return { category: null, confirmAuthWithProbe: false, diagnosticCode: 'cli_writer_lock' };
     }
     return { category: null, confirmAuthWithProbe: false };
   }
@@ -99,4 +105,17 @@ export function isCliSessionLostError(detail: string): boolean {
   return /(?:session|thread)\b(?!\/)[^\n]*\b(?:not found|expired|missing)\b|no conversation found|unknown session|unknown thread|invalid session|corrupt.*session|does not support session\/resume/i.test(
     detail,
   );
+}
+
+/**
+ * Detect whether a Codex resume failure indicates an active writer lock held by
+ * a still-exiting or orphaned `codex app-server` process for the same thread.
+ *
+ * Args:
+ *   detail: Raw error message from Codex `thread/resume` handshake.
+ * Returns:
+ *   True when the error matches Codex's active writer lock rejection.
+ */
+export function isCodexActiveWriterError(detail: string): boolean {
+  return CODEX_ACTIVE_WRITER_RE.test(detail);
 }

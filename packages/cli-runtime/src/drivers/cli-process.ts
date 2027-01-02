@@ -213,6 +213,11 @@ export class CliProcess {
     return this.closeRequested || !!this.closing || !!this.failure;
   }
 
+  /** OS process identifier of the spawned CLI subprocess, if launch succeeded. */
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   /** Check OS exit before reuse without suppressing buffered final protocol frames. */
   get exited(): boolean {
     const { pid, exitCode, signalCode } = this.child;

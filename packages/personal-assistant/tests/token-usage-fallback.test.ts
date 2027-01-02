@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { RuntimeEvent } from '@nano/product-contracts';
 import { InboxStore } from '../src/inbox.js';
 import { tokenUsage } from '../src/presentation.js';
+import { projectWorkEvent } from '../src/work-projection.js';
 
 describe('tokenUsage fallback to turn/end', () => {
   it('reads usage from turn/end when intermediate assistant/message events omit usage', () => {
@@ -62,6 +63,89 @@ describe('tokenUsage fallback to turn/end', () => {
       context_used: 500,
       output: 100,
       total: 600,
+    });
+  });
+
+  it('prefers explicit contextUsed over cumulative input+cacheRead and propagates contextWindow when request/context omits it (OPT-09)', () => {
+    const events: RuntimeEvent[] = [
+      { seq: 1, time: 100, type: 'request/context', data: { turn: 3, model: 'gemini-3-pro' } },
+      { seq: 2, time: 110, type: 'turn/start', data: { turn: 3 } },
+      {
+        seq: 3,
+        time: 120,
+        type: 'assistant/message',
+        data: {
+          turn: 3,
+          usage: {
+            inputTokens: 20_000,
+            outputTokens: 1_500,
+            totalTokens: 201_500,
+            cacheReadTokens: 180_000,
+            contextUsed: 42_000,
+            contextWindow: 200_000,
+          },
+          message: { id: 'm3', content: [{ type: 'text', text: 'Done' }] },
+        },
+      },
+      {
+        seq: 4,
+        time: 150,
+        type: 'turn/end',
+        data: {
+          turn: 3,
+          reason: { kind: 'completed' },
+          usage: {
+            inputTokens: 20_000,
+            outputTokens: 1_500,
+            totalTokens: 201_500,
+            cacheReadTokens: 180_000,
+            contextUsed: 42_000,
+            contextWindow: 200_000,
+          },
+        },
+      },
+    ];
+    expect(tokenUsage(events, 3)).toEqual({
+      context_used: 42_000,
+      output: 1_500,
+      total: 201_500,
+      cache_read_tokens: 180_000,
+      cache_total_input_tokens: 200_000,
+      context_window: 200_000,
+    });
+
+    const projected = projectWorkEvent('sess-cli', events[3]!, events);
+    expect(projected?.type).toBe('turn_end');
+    expect(projected?.payload.usage).toEqual({
+      prompt_tokens: 42_000,
+      completion_tokens: 1_500,
+      total_tokens: 201_500,
+      context_used: 42_000,
+      output: 1_500,
+      context_window: 200_000,
+      cache_read_tokens: 180_000,
+      cache_total_input_tokens: 200_000,
+    });
+  });
+
+  it('prefers request/context contextWindow over usage.contextWindow when both are present', () => {
+    const events: RuntimeEvent[] = [
+      { seq: 1, time: 100, type: 'request/context', data: { turn: 4, contextWindow: 128_000 } },
+      { seq: 2, time: 110, type: 'turn/start', data: { turn: 4 } },
+      {
+        seq: 3,
+        time: 120,
+        type: 'assistant/message',
+        data: {
+          turn: 4,
+          usage: { inputTokens: 1_000, outputTokens: 200, totalTokens: 1_200, contextUsed: 1_000, contextWindow: 200_000 },
+          message: { id: 'm4', content: [{ type: 'text', text: 'Ok' }] },
+        },
+      },
+    ];
+    expect(tokenUsage(events, 4)).toMatchObject({
+      context_used: 1_000,
+      context_window: 128_000,
     });
   });
 });

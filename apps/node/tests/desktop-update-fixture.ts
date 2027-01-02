@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { onTestFinished } from 'vitest';
 import { DESKTOP_SHELL_PROTOCOL, type NodeUpdateOperation, type ReleaseManifest } from '@nano/product-contracts';
 import { gatewayState } from '../src/lifecycle.js';
+import { reapTestProcesses } from './process-cleanup.js';
 
 const exec = promisify(execFile);
 const descriptorName = 'desktop-darwin-arm64.json';
@@ -16,9 +17,10 @@ const protocols = { updater_protocol: 1, data_epoch: 1, shell_protocol: DESKTOP_
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const writeJson = (path: string, value: unknown) => writeFile(path, JSON.stringify(value));
 
-function gatewayProgram(failingVersion?: string) {
+function gatewayProgram(pidsFile: string, failingVersion?: string) {
   const moduleUrl = (name: string) => JSON.stringify(pathToFileURL(resolve(`apps/node/lib/${name}.js`)).href);
   return `
+import {appendFileSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {dirname, resolve, join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -28,6 +30,8 @@ import {NodeUpdater} from ${moduleUrl('node-updater')};
 import {atomicPrivate, processBirth, manageGateway, gatewayState} from ${moduleUrl('lifecycle')};
 import {loadNodeRelease} from ${moduleUrl('release')};
 
+const pidsFile = ${JSON.stringify(pidsFile)};
+const recordPid = pid => { if (typeof pid === 'number' && pid > 0) { try { appendFileSync(pidsFile, String(pid) + '\\n'); } catch {} } };
 const entry = fileURLToPath(import.meta.url);
 const config = await NodeConfiguration.read(process.argv[process.argv.indexOf('--config') + 1]);
 const release = await loadNodeRelease(resolve(dirname(entry), '../../..'));
@@ -36,6 +40,7 @@ if (process.argv[2] === 'stop') {
 } else if (process.argv[2] === 'start') {
   ${failingVersion ? `if (release.version === ${JSON.stringify(failingVersion)}) process.exit(2);` : ''}
   const child = spawn(process.execPath, [entry, 'run', '--config', config.path], { detached: true, stdio: 'ignore', env: process.env });
+  recordPid(child.pid);
   child.unref();
   const until = Date.now() + 5000;
   let ready = false;
@@ -43,8 +48,9 @@ if (process.argv[2] === 'stop') {
     if ((await gatewayState(config.path))?.ready) { ready = true; break; }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  if (!ready) process.exit(3);
+  if (!ready) { child.kill('SIGKILL'); process.exit(3); }
 } else {
+  recordPid(process.pid);
   const state = { pid: process.pid, process_start: await processBirth(process.pid), config_path: config.path,
     ready: true, connected: true, runtime_pid: process.pid, entry, node_exec: process.execPath, release };
   const updater = new NodeUpdater(config, { prepare: async () => true, resume: async () => {} });
@@ -94,6 +100,7 @@ export async function installedDesktopUpdate(options: {
 }) {
   const { installed, next, privateReleaseBase } = options;
   const home = await realpath(await mkdtemp(join(tmpdir(), privateReleaseBase ? 'nano-self-hosted-update-' : 'nano-desktop-update-')));
+  const pidsFile = join(home, 'spawned-pids.log');
   const desktopHome = join(home, 'desktop-home');
   const oldRoot = join(desktopHome, 'versions', installed.sha);
   const config = join(home, 'connections/test/config.yaml');
@@ -133,9 +140,13 @@ export async function installedDesktopUpdate(options: {
     });
   });
   onTestFinished(async () => {
+    const stateBeforeStop = await gatewayState(config).catch(() => undefined);
     await runCli('stop').catch(() => {});
+    const stateAfterStop = await gatewayState(config).catch(() => undefined);
     server.close();
-    await rm(home, { recursive: true, force: true });
+    const trackedPids = [stateBeforeStop?.pid, stateAfterStop?.pid].filter((pid): pid is number => typeof pid === 'number');
+    await reapTestProcesses({ markerPaths: [home], pidFiles: [pidsFile], pids: trackedPids });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }, 40_000); // A detached gateway can use the full 15-second stop deadline.
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -152,7 +163,7 @@ export async function installedDesktopUpdate(options: {
       installer: { download_url: url + 'Crewden-Desktop-arm64.dmg', size: 1024, sha256: installerSha },
     };
   }
-  const program = gatewayProgram(options.failStart ? next.version : undefined);
+  const program = gatewayProgram(pidsFile, options.failStart ? next.version : undefined);
   async function writeApp(root: string, ui: string, metadata: typeof oldMeta & { trusted_release_base_url?: string; allow_private_http_release_base?: boolean }) {
     await mkdir(join(root, 'apps/node/lib'), { recursive: true });
     await mkdir(join(root, 'ui'));

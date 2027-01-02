@@ -15,6 +15,7 @@ import { WorkerTurnDetails, codexItem, type CodexItem } from './work-details.js'
 import { findWindowsWorker, isWindowsBatch, resolveWorkerExecutable } from './worker-executable.js';
 import { cliSearchPath, mergeCliEnvironment, nativeCliEnvironment } from './cli-environment.js';
 import { CliProcess, acknowledged } from './cli-process.js';
+import { isCodexActiveWriterError } from './error-classification.js';
 import { runAcpV1Worker } from './acp-driver.js';
 import {
   hostedWorkerMcp,
@@ -25,6 +26,9 @@ import {
 } from './worker-permissions.js';
 import { isNativeSubagentToolName } from './auth-probe.js';
 
+/** Default bounded exponential backoff delays (ms) when Codex `thread/resume` hits an active writer lock. */
+export const DEFAULT_CODEX_RESUME_RETRY_DELAYS_MS = [500, 1000, 2000, 4000] as const;
+
 export type CliEndState = 'completed' | 'failed' | 'interrupted';
 export interface CliWorkerOptions {
   runtime: Exclude<WorkerRuntime, 'dsh'>;
@@ -33,6 +37,10 @@ export interface CliWorkerOptions {
   onActivity?: () => void;
   /** Let the owner confirm termination even before protocol initialization returns a driver. */
   onSpawn?: (process: CliProcess) => void;
+  /** Optional backoff schedule (ms) when Codex `thread/resume` encounters `already has an active writer`. */
+  resumeRetryDelaysMs?: readonly number[];
+  /** Optional hook run before each Codex `thread/resume` lock retry (e.g., to reap orphaned tracked PIDs). */
+  onBeforeResumeRetry?: (attempt: number, error: Error) => void | Promise<void>;
   /** Use restricted native settings and suppress synthetic success summaries for a disposable reply probe. */
   verification?: boolean;
   acpLaunch?: ResolvedAcpWorkerLaunchConfig;
@@ -533,10 +541,33 @@ async function codex(options: CliWorkerOptions, executable: string) {
         ),
       },
     };
-    const response = await request<{ thread: { id: string }; model?: string }>(
-      threadId ? 'thread/resume' : 'thread/start',
-      threadId ? { ...common, threadId } : common,
-    );
+    let response: { thread: { id: string }; model?: string };
+    if (threadId) {
+      const retryDelays = options.resumeRetryDelaysMs ?? DEFAULT_CODEX_RESUME_RETRY_DELAYS_MS;
+      let attempt = 0;
+      for (;;) {
+        try {
+          response = await request<{ thread: { id: string }; model?: string }>('thread/resume', { ...common, threadId });
+          break;
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          if (!isCodexActiveWriterError(err.message) || options.signal?.aborted) throw err;
+          if (attempt >= retryDelays.length) {
+            throw Object.assign(
+              new Error(`Codex thread "${threadId}" writer lock persisted after ${retryDelays.length} retries: ${err.message}`),
+              { code: 'cli_writer_lock', codexActiveWriterRetriesExhausted: true },
+            );
+          }
+          const delayMs = retryDelays[attempt]!;
+          attempt += 1;
+          await options.onBeforeResumeRetry?.(attempt, err);
+          if (options.signal?.aborted) throw err;
+          await sleepWithAbort(delayMs, options.signal);
+        }
+      }
+    } else {
+      response = await request<{ thread: { id: string }; model?: string }>('thread/start', common);
+    }
     if (!response.thread.id || (threadId && threadId !== response.thread.id))
       throw new Error('Codex returned a different or empty thread id');
     threadId = response.thread.id;
@@ -954,6 +985,23 @@ async function customAcp(options: CliWorkerOptions, executable: string) {
     events: new TurnEvents(options),
     actionTarget,
     redact: options.redact,
+  });
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('CLI operation aborted'));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('CLI operation aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 

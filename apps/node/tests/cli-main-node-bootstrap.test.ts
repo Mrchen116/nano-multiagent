@@ -11,6 +11,7 @@ import { NodeConfiguration } from '../src/configuration.js';
 import { ModelSetup } from '../src/model-setup.js';
 import { RuntimePartitions, type PartitionRuntime } from '../src/runtime-partitions.js';
 import { WorkerModelCatalogManager, writeWorkerModelsCache } from '../src/worker-models.js';
+import { reapTestProcesses } from './process-cleanup.js';
 
 const tempDirs: string[] = [];
 
@@ -20,9 +21,13 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-afterEach(() => {
-  while (tempDirs.length) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+afterEach(async () => {
+  const dirs = tempDirs.splice(0, tempDirs.length);
+  if (dirs.length > 0) {
+    await reapTestProcesses({ markerPaths: dirs });
+  }
+  for (const dir of dirs) {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

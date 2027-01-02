@@ -5,6 +5,7 @@ import { interactiveTextProjection } from "./interactive-source.js";
 import { ensureMessageFtsIndex, syncMessageFts } from "./lexical-search.js";
 import { initializeWorkLifetimeUsage } from "./work-lifetime-usage.js";
 import { parseRegistrationMode } from "./auth-config.js";
+import { isRelayAddressedToAgent } from "./agent-health.js";
 import type { RegistrationMode } from '@nano/product-contracts/im-identity-http';
 /** Open and migrate the center's business database without replacing its data.
  *
@@ -398,6 +399,47 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
            FROM auth_oauth_exchanges WHERE consumed_at IS NULL AND expires_at > ?`,
         ).run(nowSec);
         db.exec("DROP TABLE auth_oauth_exchanges; ALTER TABLE auth_oauth_exchanges_v2 RENAME TO auth_oauth_exchanges;");
+      }
+    });
+    migrate("settle-passive-sent-relays-v1", () => {
+      // Settle historical passive unaddressed global-agent relays left stuck in status='sent'
+      // after model notification without an explicit inbox(action="read").
+      const stuck = db.prepare(`
+        SELECT r.relay_task_id, r.payload_json, r.receipt_detail,
+               m.sender_type, m.thread_root_id, m.system_notice_json
+        FROM relay_tasks r
+        LEFT JOIN messages m ON m.id = r.message_id
+        WHERE r.status = 'sent' AND r.receipt_status = 'sent'
+          AND r.idempotency_key NOT LIKE 'retry:%'
+          AND EXISTS (
+            SELECT 1 FROM agent_profiles ap
+            WHERE ap.agent_id = CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.agent_id') END
+              AND ap.work_mode = 'global'
+          )
+      `).all() as Array<{
+        relay_task_id: string;
+        payload_json: string;
+        receipt_detail: string | null;
+        sender_type: string | null;
+        thread_root_id: string | null;
+        system_notice_json: string | null;
+      }>;
+      if (!stuck.length) return;
+      const settle = db.prepare(
+        "UPDATE relay_tasks SET status='completed', receipt_detail=COALESCE(receipt_detail, 'passive_observed'), updated_at=? WHERE relay_task_id=?",
+      );
+      const ts = new Date().toISOString();
+      for (const row of stuck) {
+        let payload: Record<string, unknown>;
+        try {
+          payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const meta = (payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}) as Record<string, unknown>;
+        if (meta.task_context) continue;
+        if (isRelayAddressedToAgent(payload, row)) continue;
+        settle.run(ts, row.relay_task_id);
       }
     });
     db.exec("COMMIT");
