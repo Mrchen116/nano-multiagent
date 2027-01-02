@@ -457,3 +457,33 @@ R10-C1、R10-C2、R10-W1、R10-W2 的 Author Resolutions 已在 Round 11 核实�
 
 ### Verdict
 Approved，0 CRITICAL / 0 WARNING。设计复审，运行时验证见 [审查记录](review.md)。
+
+## Round 17
+
+- reviewer: Codex 独立审查者 `/root/context_gate`
+- target: `de6513d0fe32f242af12eec03f41c0f00022953a`，[修订 13](design.md#L367)，对照 `872628ea3`
+- review_mode: delta
+- mode_reason: M3 调整主 PA 常驻指引、目录摘要及 describe 的选择范围。沿用原字段、五种动作和业务执行入口。
+- retained_from: Round 16。原子动作、审批与本人接手、恢复、客户端和迁移范围均未变。复用已有端侧旅程与录屏，不增加原型。
+- started_at: 2027-01-02T14:31:56+09:00
+- completed_at: 2027-01-02T14:32:57+09:00
+- duration: 61 s
+- Verdict: **Approved** · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- **入口与权限。** 核对 `packages/product-contracts/src/pa-operation.ts`、`runtime-product-call.ts` 和 `im-gateway-inputs.ts`，operation 允许非空字符串。现有 `apps/im-server/src/pa-operations.ts:136–162` 在角色、工具过滤后仅匹配全名，单项结果的 queries 仍取自整份目录。修订 13 在同一位置缩小两者范围即可。以 chat 为例，查询名可含 chat.contacts，不应含 work.history，单查 chat.create_group 时查询名为空。领域本身不能用于办理。禁用和降权后保留直调拒绝，旧目录不构成授权。
+- **Agent Context 设计检查。** DSH 的 `personal-security.ts:655–656,699–703` 和 CLI 的 `prompt-builder.ts:138–143`、`mcp/host-gateway.ts:471` 均已消费 product-contracts 的共享指引或定义。复用这些入口，保留主人指令、本人专属、披露和未知先查等当轮判断依据，具体步骤由操作说明或现有三个 personal-skills 提供。写作无需载入管理清单，办理时可按域查或直接查全名。与 [Gateway 增量](specs/gateway/personal-agent.md#L75) 的固定工具和按需细节一致，无需限定模型每次先查全目录或规定唯一调用顺序。
+- **验收与预算。** 核实 `7d51c2b07` 和 `f9e5c221b` 的共同基线为 `2d16a620c`。用同配置、同口径对照系统指引、工具及三份摘要的净增量，区分常驻预算与加载后内容。保留 `node-management-context.test.ts` 的前缀、禁用断言及 `pa-catalog.test.ts` 的全量路由和降权验证，再补领域和单项边界。[审查安排](design.md#L424) 与修订 13 要求双引擎真实模型原始输入、发现与执行、审批或拒绝及业务回读，覆盖 product-journey-review 和 agent-context-review。受控出站和 MCP 比较用于量化。预算达标、真实交互与完整 CI 均待实施后核验。
+
+### 历史问题闭环
+
+Round 16 无未关闭问题，本轮未改变此前裁决条件。
+
+### Issues
+
+无。
+
+### Recommendations
+
+R17-R1 · [原表](design.md#L376) 的共享说明导出位置仍写 cli-runtime，实际两端已从 `@nano/product-contracts/capabilities` 引入。后续整理文档时可按现有来源更正。
