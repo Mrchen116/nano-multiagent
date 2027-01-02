@@ -5,6 +5,7 @@ import { useTranslation } from "../../../i18n";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { classifyConversationKind } from "../chat-types";
 import { DirectConversationMenu } from "./direct-conversation-menu";
+import { AgentPermissionModeTrigger } from "./agent-permission-mode-pill";
 import { NodeChip } from "./node-chip";
 import { nodeUpdateLabel } from "../../settings/nodes/node-update-panel";
 import type { MessagePaneProps } from "./message-pane-props";
@@ -120,7 +121,15 @@ export function MessagePaneHeader({
             : <span className="chat-pane-participants">{t('chat.groupSettings.memberCount', { count: conversation.participants.length })}</span>}
         </div>}
         {kind === "direct-agent" && nodeUpdateLabel(nodeUpdate) && <NodeChip nodeName={nodeName} status={nodeStatus} nodeId={nodeId} update={nodeUpdate} />}
+        {isMobile && kind === "direct-agent" && directAgent && !conversation.is_observer && conversation.can_write !== false && (
+          <div style={{ marginTop: 3 }}>
+            <AgentPermissionModeTrigger agentId={directAgent.id} variant="pill" compact />
+          </div>
+        )}
       </div>
+      {!isMobile && kind === "direct-agent" && directAgent && !conversation.is_observer && conversation.can_write !== false && (
+        <AgentPermissionModeTrigger agentId={directAgent.id} variant="pill" />
+      )}
       {(() => {
         const canRenameDirect =
           conversation.type === "direct" && !conversation.is_observer && conversation.can_write !== false && Boolean(onRename);

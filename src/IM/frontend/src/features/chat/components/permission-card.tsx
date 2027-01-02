@@ -9,6 +9,7 @@ import { authFetch } from "../../auth/auth-fetch";
 import { useTranslation } from "../../../i18n";
 import { formatWorkerRuntimeName } from "../../settings/agents/agent-work-api";
 import type { PermissionOption, PermissionRequest } from "../chat-types";
+import { AgentPermissionModeTrigger } from "./agent-permission-mode-pill";
 import { PermissionTimeline, type PermissionTimelineProps } from "./permission-timeline";
 
 export { PermissionSource } from "./permission-timeline";
@@ -326,6 +327,13 @@ export function PermissionCard({
               </button>
             )}
           </div>
+          {request.agent_id && (
+            <AgentPermissionModeTrigger
+              agentId={request.agent_id}
+              variant="card-link"
+              disabled={disabled || isSubmitting}
+            />
+          )}
         </>
       )}
     </>

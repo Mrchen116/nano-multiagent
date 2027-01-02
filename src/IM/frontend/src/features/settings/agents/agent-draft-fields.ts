@@ -3,7 +3,7 @@ import { filterToolsForMainRuntime, sanitizeStaticToolAllowlist } from "@nano/pr
 import type { CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
 
 type EditableFields = Pick<NodeAgentCreateRequest,
-  "display_name" | "description" | "features" | "skills" | "tool_allowlist" | "work_mode" | "main_runtime" | "default_model" | "model_fallbacks" | "approval_mode" | "execution_mode" | "worker_policy"
+  "display_name" | "description" | "features" | "skills" | "tool_allowlist" | "work_mode" | "main_runtime" | "runtime_mode" | "default_model" | "model_fallbacks" | "approval_mode" | "execution_mode" | "worker_policy"
 >;
 
 /** Return the clean field patch to apply when changing `main_runtime` in Create or Edit forms. */
@@ -16,6 +16,7 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
   if (nextRuntime === "dsh") {
     return {
       main_runtime: "dsh",
+      runtime_mode: null,
       default_model: selectMainRuntime(capabilities?.model_options.map(m => m.name) ?? [],
         capabilities?.platform_default_model, undefined, "dsh")?.default_model ?? null,
       reasoning_effort: null,
@@ -26,6 +27,7 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
   const nextTools = filterToolsForMainRuntime(draft.tool_allowlist ?? [], nextRuntime, personal ? "personal" : "root");
   return {
     main_runtime: nextRuntime,
+    runtime_mode: null,
     default_model: null,
     model_fallbacks: [],
     reasoning_effort: null,
@@ -50,6 +52,7 @@ export function normalizedAgentFields(draft: EditableFields, capabilities?: Capa
     display_name: draft.display_name.trim(),
     description: draft.description.trim(),
     ...(draft.main_runtime !== undefined ? { main_runtime: draft.main_runtime } : {}),
+    ...(draft.runtime_mode !== undefined ? { runtime_mode: draft.runtime_mode ?? null } : {}),
     features,
     skills: [...new Set(draft.skills.map(name => name.trim()).filter(Boolean))],
     tool_allowlist: cleanTools,
