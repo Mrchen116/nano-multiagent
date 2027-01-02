@@ -428,4 +428,238 @@ struct AgentCapabilityQueueStoreTests {
         let legacyInvalidFence = formatAgentConfigError(code: "invalid_agent_config", detail: "Error: Agent deletion requested")
         #expect(legacyInvalidFence.recoveryAction == .viewDeletion)
     }
+
+    @Test func resetAllDiscardsLatePatchSuccessCancellationAndApiErrorWithoutResurrectingState() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        let updated = try makeConfig(version: 6, features: ["computer_use": true, "dreaming": true])
+
+        enum LateOutcome {
+            case success(AgentConfig)
+            case cancellation
+            case urlCancelled
+            case apiError
+        }
+
+        for outcome in [LateOutcome.success(updated), .cancellation, .urlCancelled, .apiError] {
+            var patchContinuation: CheckedContinuation<AgentConfig, Error>?
+            var fetchCalls = 0
+            var confirmedCalls = 0
+            var stateChangedCalls = 0
+            var verifyCalls = 0
+
+            let store = AgentCapabilityQueueStore(
+                patchConfig: { _, _ in
+                    try await withCheckedThrowingContinuation { continuation in
+                        patchContinuation = continuation
+                    }
+                },
+                fetchSettings: { _ in
+                    fetchCalls += 1
+                    return try makeSnapshot(config: updated)
+                }
+            )
+            store.busyRevealDelayNanoseconds = 20_000_000
+            store.syncContext(
+                agentID: "zen-ios",
+                serverBase: base,
+                capabilities: caps,
+                personal: false,
+                computerName: "Mac mini",
+                pendingOperation: nil,
+                client: nil,
+                onConfirmed: { _ in confirmedCalls += 1 },
+                onVerifyNeeded: { verifyCalls += 1 },
+                onStateChanged: { _ in stateChangedCalls += 1 }
+            )
+            store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+            for _ in 0..<20 where patchContinuation == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(patchContinuation != nil)
+            let stateChangesBeforeReset = stateChangedCalls
+
+            // Sign-out / server-switch resets store while PATCH is in flight.
+            store.resetAll()
+
+            switch outcome {
+            case .success(let cfg):
+                patchContinuation?.resume(returning: cfg)
+            case .cancellation:
+                patchContinuation?.resume(throwing: CancellationError())
+            case .urlCancelled:
+                patchContinuation?.resume(throwing: URLError(.cancelled))
+            case .apiError:
+                patchContinuation?.resume(throwing: APIError(status: 500, detail: "boom", code: "internal_error"))
+            }
+            try await Task.sleep(for: .milliseconds(60))
+
+            #expect(store.items(for: "zen-ios").isEmpty)
+            #expect(store.latestServerBase(for: "zen-ios") == nil)
+            #expect(confirmedCalls == 0)
+            #expect(stateChangedCalls == stateChangesBeforeReset)
+            #expect(verifyCalls == 0)
+            #expect(fetchCalls == 0)
+        }
+    }
+
+    @Test func cancellationErrorBeforeResetDoesNotFallIntoVerifyingOrTriggerBackgroundFetch() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+
+        for cancelError in [CancellationError() as Error, URLError(.cancelled) as Error] {
+            var fetchCalls = 0
+            var verifyCalls = 0
+            let store = AgentCapabilityQueueStore(
+                patchConfig: { _, _ in throw cancelError },
+                fetchSettings: { _ in
+                    fetchCalls += 1
+                    return try makeSnapshot(config: base)
+                }
+            )
+            store.syncContext(
+                agentID: "zen-ios",
+                serverBase: base,
+                capabilities: caps,
+                personal: false,
+                computerName: "Mac mini",
+                pendingOperation: nil,
+                client: nil,
+                onVerifyNeeded: { verifyCalls += 1 }
+            )
+            store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+            try await Task.sleep(for: .milliseconds(50))
+
+            #expect(store.items(for: "zen-ios").allSatisfy { $0.phase != .verifying })
+            #expect(verifyCalls == 0)
+            #expect(fetchCalls == 0)
+        }
+    }
+
+    @Test func resetAllDiscardsLateBackgroundFetchWithoutRebuildingOldState() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        let lateConfig = try makeConfig(version: 6, features: ["computer_use": true, "dreaming": true])
+        let lateSnapshot = try makeSnapshot(config: lateConfig)
+        var fetchContinuation: CheckedContinuation<AgentConfigSnapshot, Error>?
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in
+                throw APIError(
+                    status: 503,
+                    detail: "waiting",
+                    code: "config_apply_pending",
+                    operationId: "op-bg",
+                    changedKeys: ["feature:computer_use"],
+                    reason: "waiting_idle"
+                )
+            },
+            fetchSettings: { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    fetchContinuation = continuation
+                }
+            }
+        )
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: base,
+            capabilities: caps,
+            personal: false,
+            computerName: "Mac mini",
+            pendingOperation: nil,
+            client: nil
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        try await Task.sleep(for: .milliseconds(40))
+        store.detachView(agentID: "zen-ios")
+
+        let bgTask = Task { await store.reconcileInBackground(agentID: "zen-ios", client: nil) }
+        for _ in 0..<20 where fetchContinuation == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(fetchContinuation != nil)
+
+        store.resetAll()
+        fetchContinuation?.resume(returning: lateSnapshot)
+        await bgTask.value
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(store.latestServerBase(for: "zen-ios") == nil)
+        #expect(store.items(for: "zen-ios").isEmpty)
+    }
+
+    @Test func lateOldSessionPatchNeverPollutesNewSessionReusingSameAgentID() async throws {
+        let caps = makeCapabilities()
+        let oldBase = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        let oldUpdated = try makeConfig(version: 6, features: ["computer_use": true, "dreaming": true])
+        let newBase = try makeConfig(version: 10, features: ["computer_use": false, "dreaming": true])
+        let newUpdated = try makeConfig(version: 11, features: ["computer_use": true, "dreaming": true])
+
+        var continuations: [CheckedContinuation<AgentConfig, Error>] = []
+        var oldConfirmed = 0
+        var newConfirmed = 0
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    continuations.append(continuation)
+                }
+            }
+        )
+
+        // Session A starts PATCH for zen-ios (v5).
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: oldBase,
+            capabilities: caps,
+            personal: false,
+            computerName: "Old Mac",
+            pendingOperation: nil,
+            client: nil,
+            onConfirmed: { _ in oldConfirmed += 1 }
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        for _ in 0..<20 where continuations.count < 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(continuations.count == 1)
+
+        // Switch account/server -> resetAll, then Session B operates on the same agentID (v10).
+        store.resetAll()
+        store.syncContext(
+            agentID: "zen-ios",
+            serverBase: newBase,
+            capabilities: caps,
+            personal: false,
+            computerName: "New Mac",
+            pendingOperation: nil,
+            client: nil,
+            onConfirmed: { _ in newConfirmed += 1 }
+        )
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        for _ in 0..<20 where continuations.count < 2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(continuations.count == 2)
+        let newItemID = try #require(store.items(for: "zen-ios").first?.id)
+
+        // Session A's late PATCH returns v6 -> must NOT overwrite v10 or delete Session B's .applying item!
+        continuations[0].resume(returning: oldUpdated)
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(oldConfirmed == 0)
+        #expect(newConfirmed == 0)
+        #expect(store.latestServerBase(for: "zen-ios")?.profile_version == 10)
+        #expect(store.items(for: "zen-ios").count == 1)
+        #expect(store.items(for: "zen-ios").first?.id == newItemID)
+        #expect(store.items(for: "zen-ios").first?.phase == .applying)
+
+        // Session B's PATCH completes -> settles cleanly to v11.
+        continuations[1].resume(returning: newUpdated)
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(newConfirmed == 1)
+        #expect(store.latestServerBase(for: "zen-ios")?.profile_version == 11)
+        #expect(store.items(for: "zen-ios").isEmpty)
+    }
 }
