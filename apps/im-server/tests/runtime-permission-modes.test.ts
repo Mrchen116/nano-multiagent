@@ -17,6 +17,50 @@ function setup() {
   let nextTiming: 'immediate' | 'next_turn' = 'immediate';
 
   f.ctx.gateway.request = async (_node, method, args) => {
+    if (method === 'node.models.catalog') {
+      return {
+        models: [{ name: 'model' }],
+        platform_default_model: 'model',
+        worker_runtimes: [
+          {
+            runtime: 'dsh',
+            enabled: true,
+            available: true,
+            ready_for_main: true,
+            detail: 'ready',
+            resolved_path: null,
+            model_probe_status: 'ready',
+            default_model: 'model',
+            models: [],
+            checked_at: null,
+            default_mode: 'smart',
+            available_modes: [
+              { id: 'ask', name: '手动确认', risk_tier: 'conservative' },
+              { id: 'smart', name: '智能守护（推荐）', risk_tier: 'balanced' },
+              { id: 'full-auto', name: '本地全自动', risk_tier: 'elevated' },
+            ],
+          },
+          {
+            runtime: 'antigravity',
+            enabled: true,
+            available: true,
+            ready_for_main: true,
+            detail: 'ready',
+            resolved_path: '/bin/agy',
+            model_probe_status: 'ready',
+            default_model: 'gemini-4-neon',
+            models: [{ id: 'gemini-4-neon', display_name: 'Gemini Neon', is_default: true }],
+            checked_at: null,
+            default_mode: 'default',
+            available_modes: [
+              { id: 'default', name: 'Default', risk_tier: 'conservative' },
+              { id: 'accept-edits', name: 'Accept edits', risk_tier: 'balanced' },
+              { id: 'plan', name: 'Plan', risk_tier: 'conservative' },
+            ],
+          },
+        ],
+      };
+    }
     if (method === 'node.capabilities.resolve') {
       return {
         capabilities: {
@@ -203,7 +247,22 @@ describe('IM server unified runtime permission modes (feat-1280)', () => {
       }),
     ).rejects.toMatchObject({ statusCode: 409, detail: { code: 'owner_card_required' } });
 
-    // PA agent_management(list) exposes runtime_mode and effective_runtime_mode* reflecting node default override (G1-H1).
+    // Seed an inheriting antigravity agent to verify cold-cache PA list hydration (REAL-CTX-1).
+    f.db.prepare(
+      `INSERT INTO agent_profiles(
+        agent_id,owner_id,space_id,node_id,display_name,description,collaboration_scope,
+        profile_version,default_model,model_fallbacks_json,reasoning_effort,
+        skills_json,skills_selection_mode,tool_allowlist_json,features_json,
+        approval_mode,runtime_mode,work_mode,main_runtime,execution_mode,workspace_root,created_at,updated_at
+      ) VALUES(
+        'agy-cold','o1','company:default','n','AGY Cold','','owner_only',
+        1,'gemini-4-neon','[]',NULL,
+        '[]','explicit_denylist','[]','{"intelligent_ui":false,"task_graph":false,"dreaming":false,"cron_scheduling":false,"heartbeat":false,"proactive_planning":false,"plugin_management":false}',
+        NULL,NULL,'global','antigravity','native','/agents/agy-cold',datetime('now'),datetime('now')
+      )`,
+    ).run();
+
+    // PA agent_management(list) exposes runtime_mode and effective_runtime_mode* reflecting cold-hydrated node defaults (G1-H1 + REAL-CTX-1).
     const listed = await f.service.handle(f.principal, 'pa.agent.management', {
       ...f.args,
       action: 'list',
@@ -215,6 +274,14 @@ describe('IM server unified runtime permission modes (feat-1280)', () => {
       effective_runtime_mode: 'smart',
       effective_runtime_mode_label: '智能守护（推荐）',
       effective_runtime_mode_risk: 'balanced',
+    });
+    const agySummary = listed.agents.find((a: any) => a.agent_id === 'agy-cold');
+    expect(agySummary).toMatchObject({
+      main_runtime: 'antigravity',
+      runtime_mode: null,
+      effective_runtime_mode: 'default',
+      effective_runtime_mode_label: 'Default',
+      effective_runtime_mode_risk: 'conservative',
     });
 
     // PA agent_management(get) also populates effective_runtime_mode from live capabilities.

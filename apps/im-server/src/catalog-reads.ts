@@ -234,3 +234,34 @@ export function catalogReads(ctx: ImContext): CatalogReads {
   if (!reads) { reads = new CatalogReads(); contexts.set(ctx,reads); }
   return reads;
 }
+
+/** Hydrate cold/invalidated online node runtime catalogs once per node via pure-memory `node.models.catalog`. */
+export async function hydrateOnlineNodeWorkerRuntimes(
+  ctx: ImContext,
+  nodeIds: Iterable<string | null | undefined>,
+): Promise<void> {
+  const reads = catalogReads(ctx);
+  const coldNodeIds = new Set<string>();
+  for (const rawId of nodeIds) {
+    if (!rawId) continue;
+    const nodeId = String(rawId);
+    const conn = ctx.gateway.nodes.get(nodeId);
+    if (conn && !reads.peekWorkerRuntimes(nodeId, conn)) coldNodeIds.add(nodeId);
+  }
+  if (coldNodeIds.size === 0) return;
+  await Promise.allSettled([...coldNodeIds].map(async (nodeId) => {
+    const conn = ctx.gateway.nodes.get(nodeId);
+    if (!conn) return;
+    await reads.readModels(nodeId, conn, async () => {
+      const response = await ctx.gateway.request(nodeId, 'node.models.catalog', {});
+      if (!response || !Array.isArray(response.models)) throw new Error('Node model catalog is unavailable');
+      return {
+        platform_default_model: typeof response.platform_default_model === 'string' ? response.platform_default_model : null,
+        ...(response.tool_approval_model !== undefined ? { tool_approval_model: response.tool_approval_model } : {}),
+        ...(response.guardrail !== undefined ? { guardrail: response.guardrail } : {}),
+        models: response.models,
+        ...(Array.isArray(response.worker_runtimes) ? { worker_runtimes: response.worker_runtimes } : {}),
+      } as WireLiveModels;
+    });
+  }));
+}

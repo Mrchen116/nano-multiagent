@@ -26,7 +26,7 @@ import {
   settingsReadCurrent,
 } from './agent-settings.js';
 import { readAgentHealth } from './agent-health.js';
-import { catalogReads, type CatalogRead, type CatalogScope } from './catalog-reads.js';
+import { catalogReads, hydrateOnlineNodeWorkerRuntimes, type CatalogRead, type CatalogScope } from './catalog-reads.js';
 import { configurationOperations } from './configuration-assembly.js';
 import type { ConfigurationCandidate } from './configuration-input.js';
 import {
@@ -689,6 +689,7 @@ export class PersonalAgentManagement {
         ownerId,
       ).filter(row => canAccessSpace(owner, row.space_id));
 
+      await hydrateOnlineNodeWorkerRuntimes(ctx, rows.map(row => row.node_id ? String(row.node_id) : null));
       return {
         agents: rows.map(row => {
           const profile = row as unknown as AgentProfileRecord;

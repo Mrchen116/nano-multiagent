@@ -158,13 +158,14 @@ export class NodeRegistration {
             work_mode: workMode,
           });
           db.prepare(
-            'UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=?,main_runtime=?,execution_mode=?,worker_policy_json=?,workspace_root=COALESCE(?,workspace_root) WHERE agent_id=?',
+            'UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,runtime_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=?,main_runtime=?,execution_mode=?,worker_policy_json=?,workspace_root=COALESCE(?,workspace_root) WHERE agent_id=?',
           ).run(
             seed.display_name,
             seed.collaboration_scope,
             seed.default_model,
             seed.reasoning_effort,
             seed.approval_mode,
+            seed.runtime_mode ?? null,
             seed.heartbeat_json,
             JSON.stringify(seed.features),
             JSON.stringify(seed.skills ?? []),
