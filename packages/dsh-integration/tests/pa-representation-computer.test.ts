@@ -208,7 +208,7 @@ describe('PA-represented computer_use authorization and non-owner fail-closed bo
         name: 'computer_use',
         arguments: { surface: 'desktop', action: 'read_clipboard' },
       } as unknown as ToolExecution),
-    ).rejects.toThrow(/Identify one complete owner instruction/);
+    ).rejects.toThrow(/No active verified owner request/);
 
     const releaseBob = await host.bindWorker(root, 'w-bob', signal, { preserveExisting: false });
     expect(releaseBob).toBeUndefined();

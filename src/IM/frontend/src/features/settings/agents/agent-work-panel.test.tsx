@@ -413,7 +413,8 @@ describe("Agent work view", () => {
     const notice = await screen.findByTestId("work-permission-notice");
     expect(notice).toHaveAttribute("data-permission-state", "historical-pending");
     expect(notice).toHaveTextContent("历史未结算审批记录");
-    expect(notice).toHaveTextContent("bash");
+    expect(notice).toHaveTextContent("申请执行命令");
+    expect(notice).toHaveTextContent("pwd");
     expect(screen.queryByRole("button", { name: /Allow|允许|拒绝/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("work-permission-go-chat")).not.toBeInTheDocument();
   });

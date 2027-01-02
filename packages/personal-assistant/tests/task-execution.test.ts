@@ -219,3 +219,44 @@ it('cancelActiveWork scopes its fence by workOperationId, preserves fence until 
     expect(blocks.at(-1)).toEqual({blocked:false,workOperationId:'cancel-2'});
   } finally {store.close();}
 });
+
+it.each(['disconnected','pending'])('claims exactly one owner turn on %s without recovering a broad stop', async (uncertain) => {
+  const store=new NodeStore(':memory:','owner');
+  store.bind({agentId:'a',sessionId:'s',ownerId:'owner',conversationId:'global:a',cwd:'/tmp',revision:'1'});
+  const req={agent_id:'a',owner_id:'owner',session_id:'s',turn_id:'1',node_epoch:3,operation_id:'one',lifecycle_revision:1,check_only:false};
+  const calls:string[]=[];
+  const options={
+    nodeId:'n',ownerId:'owner',authorityEpoch:()=>3,store,
+    agents:[{agentId:'a',mode:'global' as const,workspace:'/tmp',revision:'1',provider:'p',model:'m'}],
+    runtime:{onNotification:()=>()=>{},request:async(method:string,args:Record<string,unknown>)=>{
+      calls.push(method);
+      expect(args).toMatchObject({agentId:'a',sessionId:'s',turnId:'1',ownerId:'owner',nodeEpoch:3,lifecycle_revision:1});
+      if(args.operationId==='one'){
+        if(uncertain==='disconnected') throw new Error('disconnected');
+        return {status:'pending'};
+      }
+      return {status:'interrupted'};
+    }},
+    relay:{request:async(method:string)=>{throw Error(method);}},
+    drain:async()=>{throw Error('unexpected drain');},
+    context:async()=>({messages:[],revoked:[]}),
+  };
+  try {
+    let service=new TaskExecution(options);
+    for(const invalid of [{owner_id:'other'},{node_epoch:4},{lifecycle_revision:2},{session_id:'old'}])
+      expect(await service.interruptTurn({...req,...invalid})).toEqual({status:'stale'});
+    expect(await service.interruptTurn({...req,check_only:true})).toEqual({status:'pending'});
+    expect(calls).toEqual([]);
+    expect(await service.interruptTurn(req)).toEqual({status:'pending'});
+    expect(store.command('interrupt-turn:result:one')).toBeUndefined();
+    service=new TaskExecution(options);
+    await service.recoverStops();
+    expect(await service.interruptTurn({...req,check_only:true})).toEqual({status:'pending'});
+    expect(await service.interruptTurn(req)).toEqual({status:'pending'});
+    expect(store.recoveryStopped('s')).toBe(false);
+    expect(await service.interruptTurn({...req,operation_id:'two'})).toEqual({status:'interrupted'});
+    expect(await service.interruptTurn({...req,operation_id:'two',check_only:true})).toEqual({status:'interrupted'});
+    expect(await service.interruptTurn({...req,operation_id:'two',turn_id:'2'})).toEqual({status:'stale'});
+    expect(calls).toEqual(['session.interruptTurn','session.interruptTurn']);
+  } finally {store.close();}
+});

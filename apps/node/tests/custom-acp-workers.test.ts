@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -442,6 +443,20 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     expect(leakProbe.detail).not.toContain(secretVal);
     expect(leakProbe.detail).toContain('[redacted]');
 
+    for (const echo of [
+      {models:[{id:'model-'+secretVal}]}, {default_model:secretVal},
+      {available_modes:[{id:secretVal}]}, {default_mode:secretVal},
+    ]) {
+      const result = await probeAcpWorkerDraft({
+        input:{runtime_id:'acp:existing',command:process.execPath,args:[FIXTURE]},
+        existingLaunches:await config.resolveAcpWorkerLaunchConfigs(),
+        baseEnv:process.env,
+        probeCustomAcp:async()=>({outcome:'ready',models:[],default_model:null,...echo}),
+      });
+      expect(result.available).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(secretVal);
+    }
+
     // Unknown/deleted runtime_id probes gracefully without throwing 404
     const unknownProbe = await probeAcpWorkerDraft({
       input: {
@@ -644,8 +659,208 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     controller.abort();
   });
 
+  it('probes before writing on non-draft upsert (offline + online), preserves existing config/secrets on 422, reuses verified probe once, and skips probe on display-name-only edit', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-probe-before-write-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    const beforeEmptyYaml = await readFile(config.path, 'utf8');
+
+    // 1. Offline create with failing probe -> 422 acp_worker_probe_failed, config.yaml & secrets untouched!
+    let probeCalls = 0;
+    const probeCustomAcp = vi.fn(async (launch) => {
+      probeCalls += 1;
+      if (launch.args.includes('--broken')) {
+        return {
+          outcome: 'handshake_failed' as const,
+          default_model: null,
+          models: [],
+          detail: 'ACP handshake failed with secret-new-token',
+        };
+      }
+      return {
+        outcome: 'ready' as const,
+        default_model: 'custom-m1',
+        models: [{ id: 'custom-m1', is_default: true }],
+        available_modes: [{ id: 'auto', name: 'Auto' }],
+        default_mode: 'auto',
+        detail: '已检测到 · ready',
+      };
+    });
+
+    await expect(
+      upsertLocalNodeAcpWorker({
+        origin: 'http://127.0.0.1:8011',
+        ownerId: 'owner-1',
+        runtimeId: 'acp:bad-create',
+        input: {
+          display_name: 'Bad Create',
+          command: process.execPath,
+          args: [FIXTURE, '--broken'],
+          env_updates: [{ key: 'API_KEY', value: 'secret-new-token' }],
+        },
+        configPath: config.path,
+        proberDeps: { probeCustomAcp },
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      errorCode: 'acp_worker_probe_failed',
+    });
+    expect(await readFile(config.path, 'utf8')).toBe(beforeEmptyYaml);
+    expect(existsSync(join(ownerRoot, 'acp-worker-secrets.json'))).toBe(false);
+    expect(probeCalls).toBe(1);
+
+    // 2. Offline create with passing probe -> writes atomically, refreshes lastProbes (available=true), and probes ONLY ONCE!
+    probeCalls = 0;
+    const created = await upsertLocalNodeAcpWorker({
+      origin: 'http://127.0.0.1:8011',
+      ownerId: 'owner-1',
+      runtimeId: 'acp:good',
+      input: {
+        display_name: 'Good ACP',
+        command: process.execPath,
+        args: [FIXTURE],
+        mode: 'auto',
+        env_updates: [{ key: 'API_KEY', value: 'secret-good-1' }],
+      },
+      configPath: config.path,
+      proberDeps: { probeCustomAcp },
+    });
+    expect(probeCalls).toBe(1);
+    expect(created.catalog_item).toMatchObject({
+      runtime: 'acp:good',
+      display_name: 'Good ACP',
+      enabled: true,
+      available: true,
+      ready_for_main: true,
+      default_model: 'custom-m1',
+    });
+    const goodYaml = await readFile(config.path, 'utf8');
+    const goodSecrets = await readFile(join(ownerRoot, 'acp-worker-secrets.json'), 'utf8');
+    expect(goodSecrets).toContain('secret-good-1');
+
+    await expect(upsertLocalNodeAcpWorker({
+      origin:'http://127.0.0.1:8011',ownerId:'owner-1',runtimeId:'acp:good',
+      input:{display_name:'Good ACP', command:process.execPath,args:[FIXTURE,'--echo'],mode:'auto'},
+      configPath:config.path,
+      proberDeps:{probeCustomAcp:async launch=>({
+        outcome:'ready',default_model:null,models:[{id:launch.env.API_KEY!}],
+      })},
+    })).rejects.toMatchObject({status:422,errorCode:'acp_worker_probe_failed'});
+    expect(await readFile(config.path, 'utf8')).toBe(goodYaml);
+    expect(await readFile(join(ownerRoot,'worker-models-cache.json'), 'utf8')).not.toContain('secret-good-1');
+
+    // 3. Offline edit with broken args + new secret -> 422, original config.yaml & secrets 100% preserved, secret scrubbed!
+    probeCalls = 0;
+    await expect(
+      upsertLocalNodeAcpWorker({
+        origin: 'http://127.0.0.1:8011',
+        ownerId: 'owner-1',
+        runtimeId: 'acp:good',
+        input: {
+          display_name: 'Broken Edit',
+          command: process.execPath,
+          args: [FIXTURE, '--broken'],
+          mode: 'auto',
+          env_updates: [{ key: 'API_KEY', value: 'secret-new-token' }],
+        },
+        configPath: config.path,
+        proberDeps: { probeCustomAcp },
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      errorCode: 'acp_worker_probe_failed',
+    });
+    expect(probeCalls).toBe(1);
+    expect(await readFile(config.path, 'utf8')).toBe(goodYaml);
+    expect(await readFile(join(ownerRoot, 'acp-worker-secrets.json'), 'utf8')).toBe(goodSecrets);
+
+    // 4. Display-name-only edit skips live probe completely (even when probe would fail!)
+    probeCalls = 0;
+    const renamed = await upsertLocalNodeAcpWorker({
+      origin: 'http://127.0.0.1:8011',
+      ownerId: 'owner-1',
+      runtimeId: 'acp:good',
+      input: {
+        display_name: 'Good ACP Renamed',
+        command: process.execPath,
+        args: [FIXTURE],
+        mode: 'auto',
+      },
+      configPath: config.path,
+      proberDeps: {
+        probeCustomAcp: vi.fn(async () => {
+          probeCalls += 1;
+          throw new Error('must not be called for display-name-only edit');
+        }),
+      },
+    });
+    expect(probeCalls).toBe(0);
+    expect(renamed.catalog_item.display_name).toBe('Good ACP Renamed');
+
+    // 5. Online applyNodeAcpWorkerUpsert: bad command -> 422 acp_worker_probe_failed without mutating config,
+    // and valid command persists cleanly with lastProbes refreshed!
+    const reloaded = await NodeConfiguration.read(config.path);
+    const controller = new AbortController();
+    const catalogState = await prepareWorkerCatalog(reloaded, controller.signal);
+    const workers = installWorkerCatalog({
+      health: {} as never,
+      catalog: catalogState,
+      configuration: reloaded,
+      agents: [],
+      runtime: { partitions: new Map(), isDormant: () => false } as never,
+      relay: { ready: false, request: vi.fn() } as never,
+      inspector: { invalidate: vi.fn() } as never,
+      release: { kind: 'source', version: 'source' } as never,
+      nodeRedaction: { registerValues: vi.fn() } as never,
+      cli: () => undefined,
+      updating: () => false,
+      trackAdmission: (fn) => fn(),
+      reportError: () => {},
+    });
+
+    const beforeOnlineYaml = await readFile(config.path, 'utf8');
+    await expect(
+      workers.applyNodeAcpWorkerUpsert('acp:good', {
+        display_name: 'Broken Online',
+        command: '/nonexistent/acp-binary-that-does-not-exist',
+        args: [],
+      }),
+    ).rejects.toMatchObject({ error_code: 'acp_worker_probe_failed' });
+    expect(await readFile(config.path, 'utf8')).toBe(beforeOnlineYaml);
+
+    const onlineCreated = await workers.applyNodeAcpWorkerUpsert('acp:online-fresh', {
+      display_name: 'Online Fresh',
+      command: process.execPath,
+      args: [FIXTURE],
+      enable: true,
+    });
+    expect(onlineCreated.catalog_item).toMatchObject({
+      runtime: 'acp:online-fresh',
+      display_name: 'Online Fresh',
+      available: true,
+      ready_for_main: true,
+    });
+    controller.abort();
+  });
+
   it('never uses shell: true in apps/node/src/worker-models.ts', async () => {
     const src = await readFile(resolve(fileURLToPath(new URL('../src/worker-models.ts', import.meta.url))), 'utf8');
     expect(src).not.toMatch(/\bshell\s*:\s*(?:true|isWindowsBatch)/);
   });
+});
+
+it('keeps CLI main selection separate from node grants when enabling Super', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'worker-grants-'));
+  tempDirs.push(root);
+  const config = await makeNodeConfig(root);
+  const agent = { agent_id: 'expert', work_mode: 'global' as const, main_runtime: 'codex' as const,
+    execution_mode: 'super' as const, worker_policy: null, workspace_root: root,
+    skills: [], skills_selection_mode: 'explicit_denylist' as const };
+  expect(config.runtime(agent)).toMatchObject({ workerRuntimes: [], mainRuntime: 'codex' });
+  const catalog = [{ runtime: 'codex', ready_for_main: true }];
+  await expect(config.resolve(agent as any, true, catalog as any)).rejects.toThrow(/compatible background engine/);
+  await config.persistRuntimeSettings({worker_runtimes: ['dsh','claude']});
+  expect(config.runtime(agent)).toMatchObject({ workerRuntimes: ['claude'], workerRuntime: 'claude' });
+  await config.persistRuntimeSettings({worker_runtimes: ['claude','codex']});
+  expect(config.runtime(agent).workerRuntime).toBe('codex');
 });

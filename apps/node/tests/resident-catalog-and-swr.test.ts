@@ -270,6 +270,95 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     expect(replied).toMatchObject({ error_code: 'catalog_timeout' });
     expect(inspect).not.toHaveBeenCalled();
   });
+
+  it('replies promptly with catalog_timeout on deadline abort even when inspector cleanup or worker probes hang', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-node-deadline-race-'));
+    temps.push(dir);
+    const configuration = await makeNodeConfig(dir);
+    const inspect = vi.fn(() => new Promise<never>(() => {}));
+    const inspector = { inspect } as unknown as ConfigurationInspector;
+    const requests = new CapabilityRequests({
+      configuration,
+      inspector,
+      residentCatalog: async () => undefined,
+      workerCatalogSnapshot: () => new Promise<never>(() => {}),
+      packageManager: undefined as never,
+    });
+
+    vi.useFakeTimers();
+    let replied: unknown;
+    const pending = requests.catalog(
+      { agent_id: 'a1' },
+      { requestId: 'req-hung-cleanup', deadlineAt: Date.now() + 5_000 },
+      async value => { replied = value; },
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+    expect(replied).toMatchObject({ error_code: 'catalog_timeout' });
+  });
+
+  it('waits for a starting resident partition past residentMs within deadlineAt and avoids orphaned RPCs on abort', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-node-starting-resident-'));
+    temps.push(dir);
+    const configuration = await makeNodeConfig(dir);
+    const inspect = vi.fn();
+    const inspector = { inspect } as unknown as ConfigurationInspector;
+
+    // 1) Partition takes longer than residentMs to finish starting, still well inside deadlineAt -> succeeds on resident without premature timeout.
+    const startGate = Promise.withResolvers<void>();
+    const residentCatalog = vi.fn().mockResolvedValue({
+      tools: [{ name: 'read', description: 'Read file' }],
+      skills: [],
+      workflows: [],
+    });
+    const requests = new CapabilityRequests({
+      configuration,
+      inspector,
+      waitForResidentPartition: () => startGate.promise,
+      residentCatalog,
+      packageManager: undefined as never,
+    });
+
+    vi.useFakeTimers();
+    let replied: unknown;
+    const { residentMs } = inspectionTimeouts(process.platform === 'win32');
+    const pending = requests.catalog(
+      { agent_id: 'a1' },
+      { requestId: 'req-starting-ok', deadlineAt: Date.now() + residentMs + 20_000 },
+      async value => { replied = value; },
+    );
+    await vi.advanceTimersByTimeAsync(residentMs + 5_000);
+    expect(replied).toBeUndefined();
+    expect(residentCatalog).not.toHaveBeenCalled();
+    startGate.resolve();
+    await pending;
+    expect(residentCatalog).toHaveBeenCalledTimes(1);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(replied).toMatchObject({ agent_id: 'a1' });
+
+    // 2) Abort/timeout while waiting for partition startup never fires an orphaned residentCatalog RPC once startup finishes.
+    const slowStart = Promise.withResolvers<void>();
+    const residentCatalog2 = vi.fn();
+    const requests2 = new CapabilityRequests({
+      configuration,
+      inspector,
+      waitForResidentPartition: () => slowStart.promise,
+      residentCatalog: residentCatalog2,
+      packageManager: undefined as never,
+    });
+    let timeoutReply: unknown;
+    const pending2 = requests2.catalog(
+      { agent_id: 'a1' },
+      { requestId: 'req-starting-abort', deadlineAt: Date.now() + 5_000 },
+      async value => { timeoutReply = value; },
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending2;
+    expect(timeoutReply).toMatchObject({ error_code: 'catalog_timeout' });
+    slowStart.resolve();
+    await Promise.resolve();
+    expect(residentCatalog2).not.toHaveBeenCalled();
+  });
 });
 
 describe('refactor-1019 WorkerModelCatalogManager SWR background auth refresh', () => {

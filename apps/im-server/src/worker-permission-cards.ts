@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { ChatMessage, ChatPermission, ChatStreamReceipt, WorkerPermissionRequest } from '@nano/product-contracts';
+import {
+  presentPermissionRequest,
+  type ChatMessage,
+  type ChatPermission,
+  type ChatStreamReceipt,
+  type WorkerPermissionRequest,
+} from '@nano/product-contracts';
 import type { ChatConnection } from './chat-streaming.js';
 import { all, fail, one, transaction, type ImContext } from './context.js';
 import { agentAvailable, ownerAccount } from './identity.js';
@@ -53,11 +59,21 @@ export class WorkerPermissionCards {
         return {message};
       }
       if (p.expires_at <= Date.now()) fail(409, 'worker_request_expired');
-      const message = messaging.records.insert(cid, sender, 'agent', request.question, [], null, 'completed', {publish:false});
-      const card: ChatPermission = {
+      const cardDraft: ChatPermission = {
         request_id:request.request_id, call_id:request.call_id, tool_name:request.tool_name, question:request.question,
+        ...(request.action_kind ? { action_kind: request.action_kind } : {}),
+        ...(request.action_title ? { action_title: request.action_title } : {}),
+        ...(Array.isArray(request.locations) && request.locations.length ? { locations: request.locations } : {}),
+        ...(request.reason_code ? { reason_code: request.reason_code } : {}),
+        ...(request.request_reason ? { request_reason: request.request_reason } : {}),
+        ...(request.reason ? { reason: request.reason } : {}),
         tool_input:request.tool_input, worker:p.worker, expires_at:p.expires_at, status:'pending',
         options:[{id:'allow_once', label:'Allow once', description:''}, {id:'deny', label:'Deny', description:''}],
+      };
+      const readableContent = presentPermissionRequest(cardDraft, 'zh').previewText;
+      const message = messaging.records.insert(cid, sender, 'agent', readableContent, [], null, 'completed', {publish:false});
+      const card: ChatPermission = {
+        ...cardDraft,
         conversation_id:cid, message_id:message.id, agent_id:p.agent_id, session_id:p.session_id, run_id:p.run_id,
         node_id:c.node_id, node_epoch:c.node_epoch, lifecycle_revision:message.lifecycle_revision,
       };
@@ -95,10 +111,18 @@ export class WorkerPermissionCards {
     const {db, messaging} = this.ctx;
     const frames = transaction(db, () => {
       Object.assign(card, {status:'resolved', decision});
-      const text = `${card.question}\n\n${outcomeLabels[decision]}`;
+      const text = presentPermissionRequest(card, 'zh').previewText;
       messaging.records.permissions(message.id, [card], false);
       db.prepare('UPDATE messages SET content=? WHERE id=?').run(text, message.id);
       syncMessageFts(db, message.id);
+      const latest = one(
+        db,
+        'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1',
+        message.conversation_id,
+      );
+      if (latest?.id === message.id) {
+        db.prepare('UPDATE conversations SET last_message_preview=? WHERE id=?').run(text.slice(0, 120), message.conversation_id);
+      }
       db.prepare('UPDATE worker_permission_cards SET pending_until=NULL WHERE message_id=?').run(message.id);
       return [
         messaging.records.chatEvent(message.conversation_id, message.id, {type:'permission.resolved', data:{...card, permission_request:card}}, 'completed', false),

@@ -132,9 +132,12 @@ export async function prepareControlledCliSpawn(input: {
   nextEnv[bridgeKey] = [resolvedCommand, ...input.args]
     .map(value => {
       if (/["\r\n\0]/.test(value)) {
-        throw new Error('Invalid Windows batch CLI argument');
+        throw new Error(
+          'Invalid Windows batch CLI argument: custom .cmd/.bat shims cannot safely accept double quotes, newlines, or NUL bytes; configure a native .exe or standard npm/pnpm CLI shim instead.',
+        );
       }
-      return `"${value}"`;
+      // Double trailing backslashes so the closing `"` is not parsed as an escaped literal quote by CommandLineToArgvW.
+      return `"${value.replace(/(\\+)$/, '$1$1')}"`;
     })
     .join(' ');
 

@@ -10,10 +10,21 @@ use std::process::Command;
 
 #[cfg(target_os = "windows")]
 pub(super) fn start_windows_upgrade(installer: &Path, desktop: &Path) -> Result<std::process::Child, String> {
+    start_windows_upgrade_with_parent_pid(installer, desktop, std::process::id())
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn start_windows_upgrade_with_parent_pid(
+    installer: &Path,
+    desktop: &Path,
+    parent_pid: u32,
+) -> Result<std::process::Child, String> {
     use std::io::{BufRead, BufReader};
 
     // Setup closes this host during overwrite. A sibling of Setup can wait for its
     // exit code and reopen the installed executable in the original user context.
+    // If Setup exits non-zero only after stopping this host, Inno Setup rolls back
+    // the previous executable; reopen it so the user is not left without a running app.
     let system_root = std::env::var_os("SystemRoot").ok_or("Missing Windows system directory")?;
     let mut cmd = Command::new(
         PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
@@ -25,15 +36,40 @@ pub(super) fn start_windows_upgrade(installer: &Path, desktop: &Path) -> Result<
         "-Command",
         r#"
 $ErrorActionPreference = 'Stop'
-$setup = [System.Diagnostics.Process]::Start($env:CREWDEN_UPGRADE_INSTALLER, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS')
-[Console]::Out.WriteLine('started')
-$setup.WaitForExit()
-if ($setup.ExitCode -eq 0) { Start-Process -FilePath $env:CREWDEN_UPGRADE_DESKTOP }
-exit $setup.ExitCode
+$parent = $null
+$setup = $null
+if ($env:CREWDEN_UPGRADE_PARENT_PID) {
+    try {
+        $parent = [System.Diagnostics.Process]::GetProcessById([int]$env:CREWDEN_UPGRADE_PARENT_PID)
+        # Eagerly open the OS process handle before Setup runs so PID reuse cannot alias another process.
+        $null = $parent.Handle
+    } catch {
+        if ($parent) { $parent.Dispose() }
+        $parent = $null
+    }
+}
+try {
+    $setup = [System.Diagnostics.Process]::Start($env:CREWDEN_UPGRADE_INSTALLER, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS')
+    [Console]::Out.WriteLine('started')
+    $setup.WaitForExit()
+    if ($setup.ExitCode -eq 0) {
+        Start-Process -FilePath $env:CREWDEN_UPGRADE_DESKTOP
+    } else {
+        $parentExited = if ($null -eq $parent) { $true } else { try { $parent.HasExited } catch { $true } }
+        if ($parentExited -and (Test-Path -LiteralPath $env:CREWDEN_UPGRADE_DESKTOP -PathType Leaf)) {
+            try { Start-Process -FilePath $env:CREWDEN_UPGRADE_DESKTOP } catch {}
+        }
+    }
+    exit $setup.ExitCode
+} finally {
+    if ($setup) { $setup.Dispose() }
+    if ($parent) { $parent.Dispose() }
+}
 "#,
     ])
     .env("CREWDEN_UPGRADE_INSTALLER", installer)
     .env("CREWDEN_UPGRADE_DESKTOP", desktop)
+    .env("CREWDEN_UPGRADE_PARENT_PID", parent_pid.to_string())
     .stdin(Stdio::null())
     .stdout(Stdio::piped());
     let mut helper = cmd

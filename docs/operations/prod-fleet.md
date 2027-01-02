@@ -68,9 +68,11 @@ Mini 的现有 LLM Bridge 为免密代理；Node 配置显式使用非秘密占�
 
 ### Node 运行时
 
-Mini 的源码服务使用官方 Node.js 24.22.1 LTS，安装在 `~/.local/share/nano-runtime/node-v24.22.1-darwin-arm64/`；下载包必须与官方 SHA256 清单一致。该版本已包含 [2026-10-21 安全修复](https://nodejs.org/en/blog/release/v24.22.1)，包括 Brotli 解码修复。官方二进制内置 Brotli，不能仅凭 `process.versions.brotli` 的 `1.2.0` 字符串判断是否有补丁；核对发行包哈希、补丁新增的 `zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH === -17`，以及 live process 未加载 Homebrew Brotli 动态库。
+部署含 DSH 0.4.0-rc.2 的 Mini 源码版 IM 和 Gateway 时，目标运行时为官方 Node.js 24.22.3 LTS，目标目录为 `~/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/`。首次部署前先核对实际运行路径。仍在使用原 24.22.1 的机器须按[运行时升级步骤](../../.agents/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)并排安装并切换，保留原版本用于回退。Mini CI 工具链由管理员[独立同步](../development/testing.md#安装顺序)。
 
-Mini 的 IM launcher 和 Gateway LaunchAgent 使用该目录下 `bin/node` 的绝对路径；其 `gateway.environment.PATH` 将该 `bin` 放在已有 PATH 前，供 DSH 与其子进程使用。Gateway 自启定义由实际运行 CLI 的 `process.execPath` 生成，因此升级时必须用新 Node 执行 `apps/node/lib/cli.js restart --config …`。重启后同时核对 IM、Gateway、DSH 的实际可执行文件与新 PID，不以终端 `node -v` 代替。安装/启停步骤见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)。
+下载包必须与官方 SHA256 清单一致。核对 [Brotli 解码修复](https://nodejs.org/en/blog/release/v24.22.1)时检查 `zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH === -17` 并确认运行进程未加载 Homebrew Brotli 动态库，不能仅凭 `process.versions.brotli` 判断补丁状态。
+
+切换后，Mini 的 IM launcher 和 Gateway LaunchAgent 应指向目标目录下 `bin/node` 的绝对路径。将该 `bin` 放在 `gateway.environment.PATH` 前部，供 DSH 与其子进程使用。Gateway 自启定义由实际运行 CLI 的 `process.execPath` 生成，因此升级时必须用新 Node 执行 `apps/node/lib/cli.js restart --config …`。重启后同时核对 IM、Gateway、DSH 的实际可执行文件与新 PID，不以终端 `node -v` 代替。安装/启停步骤见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)。
 
 Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会话的解压和重放。启动后按[可用性判断](#可用性判断)核对 Desktop 受管 Gateway 和 DSH 的状态。
 

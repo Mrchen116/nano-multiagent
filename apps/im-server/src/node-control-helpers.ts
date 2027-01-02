@@ -1,3 +1,8 @@
+import { controlHttp } from '@nano/product-contracts/im-control-http';
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { lifecycle } from './agent-lifecycle.js';
+import { activeConfigOperation, type AgentProfileRecord } from './configuration-records.js';
+import {requireLegacySecrets} from './node-secrets.js';
 import {
   MAX_CUSTOM_ACP_MODES,
   MAX_CUSTOM_ACP_MODE_DESCRIPTION_CHARS,
@@ -19,7 +24,7 @@ import {
 import type { DesktopPermissions, NodeInput } from '@nano/product-contracts/node-rpc';
 import { fail, type ImContext } from './context.js';
 import { requireOwnedNode } from './agent-creation.js';
-import { settingsConnection } from './agent-settings.js';
+import { requireSettingsNodeOnline, settingsConnection } from './agent-settings.js';
 import { catalogReads } from './catalog-reads.js';
 import { CLI_PROBE_REQUEST_TIMEOUT_MS, NODE_CONTROL_MUTATION_TIMEOUT_MS } from './node-rpc.js';
 import { isRecord } from './node-rpc-values.js';
@@ -329,6 +334,7 @@ export async function probeNodeAcpWorker(
   ownerId: string,
   nodeId: string,
   raw: unknown,
+  sealed?: NodeInput<'node.acp_workers.probe.sealed'>,
 ): Promise<{ node_id: string; probe: CustomAcpWorkerProbeResult }> {
   requireOwnedNode(ctx, nodeId, ownerId);
   if (ctx.updates?.gate(nodeId)) fail(409, { code: 'node_updating', message: 'Computer update is in progress' });
@@ -345,13 +351,17 @@ export async function probeNodeAcpWorker(
     });
   }
   const payload: NodeInput<'node.acp_workers.probe'> = normalized;
+  if (!sealed && payload.env_updates?.some(item=>item.value!==null)) requireLegacySecrets();
+  if (!sealed && isRecord(raw) && ('submission' in raw || 'envelope' in raw)) fail(422,'Unexpected credential fields');
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Custom ACP worker probe timed out'), { statusCode: 504 })),
     CLI_PROBE_REQUEST_TIMEOUT_MS,
   );
   try {
-    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.probe', payload, controller.signal);
+    const response = sealed
+      ? await ctx.gateway.request(nodeId,'node.acp_workers.probe.sealed',sealed,controller.signal)
+      : await ctx.gateway.request(nodeId,'node.acp_workers.probe',payload,controller.signal);
     if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
     if ('error_code' in response && response.error_code && !response.probe) {
       const code = response.error_code;
@@ -392,6 +402,7 @@ export async function upsertNodeAcpWorker(
   nodeId: string,
   runtimeId: string,
   raw: unknown,
+  sealed?: NodeInput<'node.acp_workers.upsert.sealed'>,
 ): Promise<{
   node_id: string;
   worker_runtimes: NormalizedWorkerRuntimeItem[];
@@ -415,18 +426,24 @@ export async function upsertNodeAcpWorker(
     runtime_id: normalized.runtimeId,
     ...normalized.input,
   };
+  if (!sealed && payload.env_updates?.some(item=>item.value!==null)) requireLegacySecrets();
+  if (!sealed && isRecord(raw) && ('submission' in raw || 'envelope' in raw)) fail(422,'Unexpected credential fields');
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Custom ACP worker save timed out'), { statusCode: 504 })),
     CLI_PROBE_REQUEST_TIMEOUT_MS,
   );
   try {
-    const response = await ctx.gateway.request(nodeId, 'node.acp_workers.upsert', payload, controller.signal);
+    const response = sealed
+      ? await ctx.gateway.request(nodeId,'node.acp_workers.upsert.sealed',sealed,controller.signal)
+      : await ctx.gateway.request(nodeId,'node.acp_workers.upsert',payload,controller.signal);
     if (!response) fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
     if ('error_code' in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
       const code = response.error_code;
       const message = response.message || 'Failed to save custom ACP worker';
-      if (code === 'invalid_acp_worker' || code === 'invalid_worker_runtimes') fail(422, { code, message });
+      if (code === 'invalid_acp_worker' || code === 'invalid_worker_runtimes' || code === 'acp_worker_probe_failed') {
+        fail(422, { code, message });
+      }
       if (code === 'node_updating') fail(409, { code, message });
       fail(502, { code, message });
     }
@@ -554,4 +571,42 @@ export async function ensureNodeDesktopControl(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Apply only the existing settings fields for a currently owned computer. */
+export function configureOwnedNode(ctx: ImContext, owner: string, id: string, input: unknown) {
+  const node = requireOwnedNode(ctx,id,owner);
+  const checked = settingsHttp.nodeConfig.bodySchema.safeParse(input);
+  if (!checked.success) fail(422,'Invalid node configuration');
+  const fields = checked.data;
+  ctx.db.prepare("UPDATE nodes SET alias=?,relay_enabled=?,reporting_enabled=? WHERE node_id=?").run(
+    fields.alias ?? node.alias,
+    fields.relay_enabled == null ? node.relay_enabled : +fields.relay_enabled,
+    fields.reporting_enabled == null ? node.reporting_enabled : +fields.reporting_enabled,
+    id,
+  );
+  return requireOwnedNode(ctx,id,owner);
+}
+
+/** Verify a runtime against the online owner-bound computer. Tickets stay inside the control boundary. */
+export async function verifyOwnedRuntime(ctx: ImContext, owner: string, id: string, input: unknown) {
+  const node = requireOwnedNode(ctx,id,owner);
+  requireSettingsNodeOnline(ctx,node);
+  const payload = controlHttp.verifyRuntime.bodySchema.safeParse(input);
+  if (!payload.success) fail(422,'invalid verification request');
+  return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(id,'node.runtime.verify',payload.data));
+}
+
+/** Restart only a current enabled Global profile with no outstanding configuration transaction. */
+export async function restartOwnedRuntime(ctx: ImContext, profile: AgentProfileRecord, input: unknown) {
+  const id = profile.agent_id;
+  const state = lifecycle(ctx.db,id);
+  if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
+  if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
+  requireSettingsNodeOnline(ctx, profile);
+  if (activeConfigOperation(ctx.db,id,profile.owner_id)) fail(409, {code:'config_operation_pending'});
+  if (!controlHttp.restart.bodySchema.safeParse(input).success) fail(422,'invalid restart request');
+  return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
+    agent_id:id, lifecycle_revision:state.revision,
+  }));
 }

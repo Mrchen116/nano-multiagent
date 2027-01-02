@@ -46,7 +46,7 @@
   bottom: 1px;
   width: calc(100% - 20px);
   height: 3px;
-  accent-color: var(--im-accent);
+  accent-color: var(--im-action);
   appearance: none;
   border: none;
   overflow: hidden;
@@ -54,11 +54,11 @@
 }
 
 .desktop-file-card progress::-webkit-progress-bar {
-  background: var(--im-accent-soft);
+  background: var(--im-tint);
 }
 
 .desktop-file-card progress::-webkit-progress-value {
-  background: var(--im-accent);
+  background: var(--im-action);
 }
 
 .desktop-file-state {
@@ -103,8 +103,8 @@
 }
 
 .desktop-download-actions button:hover {
-  background: var(--im-accent-soft);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
 }
 
 .desktop-file-card [role="alert"],

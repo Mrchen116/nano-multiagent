@@ -175,9 +175,10 @@ describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSo
       expect(rootRedirect.statusCode).toBe(302);
       expect(rootRedirect.headers.location).toBe('/setup');
       const csp = String(htmlRes.headers['content-security-policy'] ?? '');
+      expect(csp).toContain("connect-src 'self'");
       expect(csp).toContain('ws://localhost:8011');
       expect(csp).toContain('ws://127.0.0.1:8011');
-      expect(csp).toContain('ws://[::1]:8011');
+      expect(csp).not.toContain('[::1]');
 
       const badOriginRes = await app.inject({
         method: 'POST',

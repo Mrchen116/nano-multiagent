@@ -625,6 +625,14 @@ export interface LaunchPaEvalRigParams {
   diagnosticSources?: readonly EventSourceDiagnosticView[];
   /** Optional extra DSH profile patches (e.g. eval-only Cordis plugins) merged into `prepareProfile`. */
   extraProfilePatches?: unknown[];
+  /** Select personal PA vs ordinary non-PA Global Agent (default `'personal'`). */
+  agentKind?: 'personal' | 'global';
+  /** Optional display name for the evaluated Agent. */
+  displayName?: string;
+  /** Opt-in `computer_use` feature, tool, and `nano-computer-use` builtin skill (default false). */
+  enableComputerUse?: boolean;
+  /** Opt-in `bash` tool with isolated sandbox `HOME` directory (default false). */
+  enableBash?: boolean;
   /** Prefix used for error logs (default `pa-eval`). */
   logPrefix?: string;
 }
@@ -726,6 +734,10 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     ...(params.extraMcpTools?.length ? { extraMcpTools: [...params.extraMcpTools] } : {}),
     ...(params.extraAlwaysAllowTools?.length ? { extraAlwaysAllowTools: [...params.extraAlwaysAllowTools] } : {}),
     ...(params.saveRawRequests !== undefined ? { saveRawRequests: params.saveRawRequests } : {}),
+    ...(params.agentKind ? { agentKind: params.agentKind } : {}),
+    ...(params.displayName ? { displayName: params.displayName } : {}),
+    ...(params.enableComputerUse !== undefined ? { enableComputerUse: params.enableComputerUse } : {}),
+    ...(params.enableBash !== undefined ? { enableBash: params.enableBash } : {}),
     environment: {
       [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
     },
@@ -746,6 +758,8 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
         rootSessionId: params.identity.rootSessionId,
         startTime: params.startTimeMs,
         collaborationScope: 'team',
+        ...(params.agentKind ? { agentKind: params.agentKind } : {}),
+        ...(params.displayName ? { displayName: params.displayName } : {}),
       });
       store = new NodeStore(nodePath, params.identity.ownerId);
       store.setOwnerTimezone(params.timezone);

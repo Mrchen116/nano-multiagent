@@ -267,7 +267,13 @@ export function apply(ctx) {
 
     const recoveredTurn = JSON.parse(await readFile(join(home, 'wire-' + encodeURIComponent(childId)), 'utf8'));
     expect(JSON.stringify(recoveredTurn.messages)).toContain('The execution runtime was interrupted and has recovered.');
-    expect(JSON.stringify(recoveredTurn.messages)).not.toContain('Agent lead sent a message:');
+    const recoveryInput = recoveredTurn.messages.find((message:any) =>
+      JSON.stringify(message.content).includes('The execution runtime was interrupted and has recovered.'));
+    expect(recoveryInput.source.kind).not.toBe('agent-message');
+    expect(JSON.stringify(recoveryInput)).not.toContain('Agent lead sent a message:');
+    for (const message of recoveredTurn.messages.filter((m:any) => JSON.stringify(m.content).includes('Agent lead sent a message:'))) {
+      expect(message.source).toMatchObject({kind:'agent-message',senderSessionId:'root'});
+    }
 
     const children = await nativeChildren(home);
     const childResults = children.find(c => c.id === childId)!.events.filter((e: any) => e.type === 'tool/result');

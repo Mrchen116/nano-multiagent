@@ -1,33 +1,10 @@
 import { selectMainRuntime } from "@nano/product-contracts/worker-runtimes";
 import { filterToolsForMainRuntime, sanitizeStaticToolAllowlist } from "@nano/product-contracts/capabilities";
-import type { AgentWorkerPolicy, CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
+import type { CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
 
 type EditableFields = Pick<NodeAgentCreateRequest,
   "display_name" | "description" | "features" | "skills" | "tool_allowlist" | "work_mode" | "main_runtime" | "default_model" | "model_fallbacks" | "approval_mode" | "execution_mode" | "worker_policy"
 >;
-
-/** Strip `'dsh'` from a worker policy when an Agent runs on an external CLI main runtime. */
-export function stripDshFromWorkerPolicy(
-  policy: AgentWorkerPolicy | null | undefined,
-  targetRuntime: MainAgentRuntime,
-): AgentWorkerPolicy | null {
-  if (!policy) return null;
-  if (targetRuntime === "dsh") return policy;
-  const allowed = policy.allowed_runtimes.filter((rt) => rt !== "dsh");
-  if (allowed.length === 0) return null;
-  const defaultRuntime =
-    policy.default_runtime === "dsh"
-      ? (allowed.includes(targetRuntime) ? targetRuntime : allowed[0]!)
-      : policy.default_runtime;
-  const runtimeModels = policy.runtime_models
-    ? Object.fromEntries(Object.entries(policy.runtime_models).filter(([rt]) => rt !== "dsh"))
-    : undefined;
-  return {
-    allowed_runtimes: allowed,
-    default_runtime: defaultRuntime,
-    ...(runtimeModels && Object.keys(runtimeModels).length > 0 ? { runtime_models: runtimeModels } : {}),
-  };
-}
 
 /** Return the clean field patch to apply when changing `main_runtime` in Create or Edit forms. */
 export function patchForMainRuntimeChange<T extends Pick<EditableFields, "features" | "tool_allowlist" | "execution_mode" | "worker_policy" | "approval_mode" | "model_fallbacks">>(
@@ -54,7 +31,7 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
     reasoning_effort: null,
     features: nextFeatures,
     tool_allowlist: nextTools,
-    worker_policy: draft.execution_mode === "native" ? draft.worker_policy : stripDshFromWorkerPolicy(draft.worker_policy, nextRuntime),
+    worker_policy: draft.worker_policy,
   };
 }
 
@@ -79,8 +56,7 @@ export function normalizedAgentFields(draft: EditableFields, capabilities?: Capa
     default_model: defaultModel,
     model_fallbacks: mainRuntime === "dsh" ? fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], defaultModel) : [],
     ...(draft.worker_policy !== undefined ? {
-      worker_policy: draft.work_mode === "single_thread" ? null
-        : draft.execution_mode === "native" ? draft.worker_policy : stripDshFromWorkerPolicy(draft.worker_policy, mainRuntime),
+      worker_policy: draft.work_mode === "single_thread" ? null : draft.worker_policy,
     } : {}),
   };
 }

@@ -879,20 +879,29 @@ export class CliDreamingRunner {
     if (!context) return skip('agent_unavailable');
     const state = this.ensureState(context.ledger, agentId, cfg, nowMs);
     const tz = this.effectiveTimeZone();
-    const timing = evaluateDreamingTiming({
+    // Evaluate schedule dueAt first without querying lastActivityAt so non-due ticks stay O(1).
+    const dueCheck = evaluateDreamingTiming({
       settings: cfg.knowledge?.dreaming,
       state,
-      lastActivityAt: this.effectiveLastActivityAt(context.ledger, agentId, state),
       nowMs,
       timeZone: tz,
     });
-    if (nowMs < timing.dueAt) {
-      if (!timing.explicitInterval && state.lastCompletedCycle && state.lastCompletedCycle >= timing.currentSlot) {
+    if (nowMs < dueCheck.dueAt) {
+      if (!dueCheck.explicitInterval && state.lastCompletedCycle && state.lastCompletedCycle >= dueCheck.currentSlot) {
         return skip('already_ran_cycle');
       }
       return skip('not_due');
     }
-    if (!timing.explicitInterval && nowMs < timing.quietAt) return skip('not_quiet');
+    if (!dueCheck.explicitInterval) {
+      const timing = evaluateDreamingTiming({
+        settings: cfg.knowledge?.dreaming,
+        state,
+        lastActivityAt: this.effectiveLastActivityAt(context.ledger, agentId, state),
+        nowMs,
+        timeZone: tz,
+      });
+      if (nowMs < timing.quietAt) return skip('not_quiet');
+    }
     if (this.options.isForegroundBusy?.(agentId)) return skip('foreground_busy');
 
     let completedInCycle = 0;

@@ -18,6 +18,7 @@ let bundle = app;
 const token = 's00000001:2';
 let active = 99;
 let title = 'Test document';
+let extraSameAppWindow = false;
 const call = vi.fn(async () => [{ type: 'text' as const, text: 'test result' }]);
 const structured = vi.fn(async (name: string, _args: Record<string, unknown>, _signal: AbortSignal) => {
   if (name === 'clipboard_read') return { text: 'fixture only', types: ['text/plain'] };
@@ -41,6 +42,19 @@ const structured = vi.fn(async (name: string, _args: Record<string, unknown>, _s
           bounds: { width: 500, height: 340 },
           z_index: 3,
         },
+        ...(extraSameAppWindow
+          ? [
+              {
+                pid: 12,
+                window_id: 35,
+                title: 'Frontmost sibling',
+                layer: 0,
+                is_on_screen: true,
+                bounds: { width: 500, height: 340 },
+                z_index: 5,
+              },
+            ]
+          : []),
       ],
     };
   if (name === 'get_window_state')
@@ -57,6 +71,7 @@ beforeEach(() => {
   bundle = app;
   active = 99;
   title = 'Test document';
+  extraSameAppWindow = false;
   vi.mocked(openMcp).mockResolvedValue({ call, callStructured: structured, close } as Awaited<
     ReturnType<typeof openMcp>
   >);
@@ -91,11 +106,12 @@ it('preparing binding exposes only target evidence and takes no window snapshot'
   );
 });
 
-it('checks target and focus again after review; no click is dispatched on focus change', async () => {
+it('checks target and same-app occlusion again after review; no click is dispatched when a sibling window rises above', async () => {
   await run('bind', id);
   await run('snapshot');
   const click = await backend.prepare('click', { element_token: token }, signal);
-  active = 97;
+  active = 12;
+  extraSameAppWindow = true;
   await expect(click.run(signal)).rejects.toThrow(/focus|frontmost/i);
   expect(call).not.toHaveBeenCalled();
   await expect(backend.prepare('snapshot', {}, signal)).rejects.toThrow(/bind/i);

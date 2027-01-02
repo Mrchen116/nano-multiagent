@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 CANONICAL_MODULE = ROOT / "packages/product-contracts/src/pa-representation.ts"
-RULE_NAME = "Nano PA representation rule"
+RULE_NAME = "Crewden PA representation rule"
 
 REQUIRED_IMPORTERS = {
     "packages/dsh-integration/src/policy/sources.ts": {
@@ -188,7 +188,7 @@ def test_cc_policy_assets_reference_rule_name_and_modern_schedule_tools() -> Non
         / "packages/dsh-integration/assets/auto/cc-2.1.267-nano-v1/security_monitor.txt"
     ).read_text(encoding="utf-8")
     assert monitor.count(RULE_NAME) >= 3, (
-        "security_monitor.txt must reference Nano PA representation rule in inbox_result, "
+        "security_monitor.txt must reference Crewden PA representation rule in inbox_result, "
         "agent-relayed must-name, and PERSISTENT CONFIGURATION clauses"
     )
 
@@ -199,18 +199,18 @@ def test_cc_policy_assets_reference_rule_name_and_modern_schedule_tools() -> Non
     defaults_data = json.loads(defaults_text)
     flat_strings = json.dumps(defaults_data, ensure_ascii=False)
     assert RULE_NAME in flat_strings, (
-        "defaults.json Multi-Agent Coordination must reference Nano PA representation rule"
+        "defaults.json Multi-Agent Coordination must reference Crewden PA representation rule"
     )
     nano_scheduling = next(
         (
             item
             for item in defaults_data.get("allow", [])
-            if item.startswith("Nano Scheduling:")
+            if item.startswith("Crewden Scheduling:")
         ),
         None,
     )
     assert nano_scheduling is not None, (
-        "defaults.json missing Nano Scheduling allow rule"
+        "defaults.json missing Crewden Scheduling allow rule"
     )
     for tool_name in (
         "schedule_create",
@@ -219,10 +219,10 @@ def test_cc_policy_assets_reference_rule_name_and_modern_schedule_tools() -> Non
         "schedule_view",
     ):
         assert tool_name in nano_scheduling, (
-            f"defaults.json Nano Scheduling must cover {tool_name}"
+            f"defaults.json Crewden Scheduling must cover {tool_name}"
         )
     assert ".nanoassistant/cron/" not in nano_scheduling, (
-        "defaults.json Nano Scheduling must not retain retired .nanoassistant/cron/ isolated-session wording"
+        "defaults.json Crewden Scheduling must not retain retired .nanoassistant/cron/ isolated-session wording"
     )
 
 

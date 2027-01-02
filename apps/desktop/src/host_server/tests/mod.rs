@@ -29,25 +29,31 @@ mod bundle_switch;
 mod client_deadlines;
 mod cold_start;
 mod deep_links;
+mod directory_picker;
 mod history;
 mod http_contract;
 mod im_fixture;
+mod local_bridge_fast_path;
+mod local_bridge_receipt_safety;
 #[cfg(unix)]
 mod local_work;
 mod media_proxy;
 #[cfg(unix)]
 mod network_fixture;
+mod oauth_relay;
 mod offline_startup;
 mod pairing;
 mod refresh;
 mod session_lifecycle;
 mod sidebar;
+mod solo_export;
 #[cfg(unix)]
 mod solo_network;
 mod solo_recovery;
 mod startup_deep_links;
 mod startup_progress;
 mod terminal;
+mod terminal_flow;
 mod transfer_fixture;
 mod websocket;
 mod workspace_files;

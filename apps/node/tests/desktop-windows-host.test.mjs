@@ -199,6 +199,136 @@ test(
         for (let i=0; i<30 && await runDesktop('birth',String(pid)); i++) await delay(50);
         assert.equal(await runDesktop('birth',String(pid)), '');
       }
+      // 4. Verify BUG-W09 (Birth never throws on System/protected PIDs, returning "" on ACCESS_DENIED / exited),
+      // BUG-W08 (PrepareInstall empty user folder + non-empty unrelated rejection + Crewden marker reuse),
+      // BUG-W10 (prepare-overwrite falls through on broken shell binary),
+      // BUG-W13/W28 (SelectedPackage switch lease, corrupt switch fallback, proxy-broker refresh & dev-repo-root discovery).
+      assert.match(await runDesktop('birth', '4'), /^(\d+)?$/);
+      assert.equal(await runDesktop('birth', '0'), '');
+
+      const emptyDir = join(temp, 'e');
+      await mkdir(emptyDir, { recursive: true });
+      await runDesktop('prepare-install', emptyDir);
+
+      const unrelatedDir = join(temp, 'u');
+      await mkdir(unrelatedDir, { recursive: true });
+      await writeFile(join(unrelatedDir, 'keep.txt'), 'do-not-touch');
+      await assert.rejects(runDesktop('prepare-install', unrelatedDir), /Folder already in use/);
+
+      const reuseDir = join(temp, 'r');
+      await mkdir(join(reuseDir, 'data', 'desktop'), { recursive: true });
+      await runDesktop('prepare-install', reuseDir);
+
+      const brokenShell = join(temp, 'BrokenCrewdenDesktop.exe');
+      await writeFile(brokenShell, 'not-a-valid-pe');
+      await runDesktop('prepare-overwrite', brokenShell, join(temp, 'desktop'));
+
+      // SelectedPackage: active .desktop-switch.json + live lease picks target_sha256 without overwriting .desktop-active.json.
+      const targetSha = 'd'.repeat(64);
+      const targetRoot = join(temp, 'desktop', 'versions', targetSha);
+      const targetCli = join(targetRoot, 'apps', 'node', 'lib', 'cli.js');
+      await mkdir(dirname(targetCli), { recursive: true });
+      await mkdir(join(targetRoot, 'runtime'), { recursive: true });
+      await writeFile(join(targetRoot, '.ready'), targetSha);
+      await copyFile(process.execPath, join(targetRoot, 'runtime', 'node.exe'));
+      await writeFile(
+        targetCli,
+        `
+        const { writeFileSync } = require('node:fs');
+        const { join, dirname } = require('node:path');
+        const root = dirname(process.argv[process.argv.indexOf('--config') + 1]);
+        writeFileSync(join(root, 'selected-target.json'), JSON.stringify({
+          pid: process.pid,
+          sha: ${JSON.stringify(targetSha)},
+          proxy: process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL || ''
+        }));
+        require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+          if (line === 'stop') process.exit(0);
+        });
+      `,
+      );
+      const selfBirth = await runDesktop('birth', String(process.pid));
+      const switchOp = randomUUID();
+      await writeFile(
+        join(connDir, '.desktop-switch.json'),
+        JSON.stringify({
+          operation_id: switchOp,
+          worker_pid: process.pid,
+          worker_birth: selfBirth,
+          previous_sha256: sha,
+          target_sha256: targetSha,
+        }),
+      );
+      await writeFile(
+        join(connDir, '.node-update.json'),
+        JSON.stringify({
+          operation_id: switchOp,
+          worker_pid: process.pid,
+          worker_birth: selfBirth,
+          heartbeat: Date.now(),
+          state: 'switching',
+        }),
+      );
+      controller = serve(desktopHost, config);
+      const selectedTarget = await waitJson(join(connDir, 'selected-target.json'));
+      assert.equal(selectedTarget.sha, targetSha);
+      const targetBirth = await runDesktop('birth', String(selectedTarget.pid));
+      await runDesktop('stop', config, String(selectedTarget.pid), targetBirth);
+      assert.equal(await controller.exit, 0);
+
+      // Corrupt .desktop-switch.json must NOT crash Serve(); falls back to .desktop-active.json.
+      await writeFile(join(connDir, '.desktop-switch.json'), '{corrupt');
+      await rm(join(connDir, 'pids.json'), { force: true });
+      await writeFile(join(connDir, 'mode'), 'drain');
+      controller = serve(desktopHost, config);
+      const [fallbackPid] = await waitJson(join(connDir, 'pids.json'));
+      const fallbackBirth = await runDesktop('birth', String(fallbackPid));
+      await runDesktop('stop', config, String(fallbackPid), fallbackBirth);
+      assert.equal(await controller.exit, 0);
+      await rm(join(connDir, '.desktop-switch.json'), { force: true });
+      await rm(join(connDir, '.node-update.json'), { force: true });
+
+      // --dev-repo-root proxy discovery: sibling desktop/proxy-broker.json discovered from nano/connections/<id>/config.yaml.
+      const devRepo = join(temp, 'dev-repo');
+      const devCli = join(devRepo, 'apps', 'node', 'lib', 'cli.js');
+      const devHost = join(dirname(devCli), 'DesktopGatewayHost.exe');
+      const isoRoot = join(temp, 'iso-dev');
+      const devConnDir = join(isoRoot, 'nano', 'connections', 'solo-local');
+      const devConfig = join(devConnDir, 'config.yaml');
+      await mkdir(dirname(devCli), { recursive: true });
+      await mkdir(join(devRepo, 'runtime'), { recursive: true });
+      await mkdir(join(isoRoot, 'desktop'), { recursive: true });
+      await mkdir(devConnDir, { recursive: true });
+      await copyFile(process.execPath, join(devRepo, 'runtime', 'node.exe'));
+      await copyFile(resolve('dist/desktop-windows-build/DesktopGatewayHost.exe'), devHost);
+      await writeFile(devConfig, '{}');
+      await writeFile(
+        join(isoRoot, 'desktop', 'proxy-broker.json'),
+        JSON.stringify({ port: 19191, token: 'dev-token', generation: 'dev-gen-1', pid: fakeDesktop.pid }),
+      );
+      await writeFile(
+        devCli,
+        `
+        const { writeFileSync } = require('node:fs');
+        const { join, dirname } = require('node:path');
+        const root = dirname(process.argv[process.argv.indexOf('--config') + 1]);
+        writeFileSync(join(root, 'dev-proxy.json'), JSON.stringify({
+          pid: process.pid,
+          proxy: process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL || '',
+          gen: process.env.CREWDEN_DESKTOP_PROXY_GENERATION || ''
+        }));
+        require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+          if (line === 'stop') process.exit(0);
+        });
+      `,
+      );
+      controller = serve(devHost, devConfig);
+      const devProxy = await waitJson(join(devConnDir, 'dev-proxy.json'));
+      assert.equal(devProxy.proxy, 'http://crewden:dev-token@127.0.0.1:19191');
+      assert.equal(devProxy.gen, 'dev-gen-1');
+      const devBirth = (await exec(devHost, ['birth', String(devProxy.pid)], { windowsHide: true, timeout: 15_000 })).stdout.trim();
+      await exec(devHost, ['stop', devConfig, String(devProxy.pid), devBirth], { windowsHide: true, timeout: 15_000 });
+      assert.equal(await controller.exit, 0);
     } finally {
       if (fakeDesktop && fakeDesktop.exitCode === null) fakeDesktop.kill();
       if (controller && controller.process.exitCode === null) controller.process.kill();
@@ -246,4 +376,9 @@ test('DesktopGatewayHost.cs preserves release CrewdenDesktop process name, verba
   // P2-4 & P3-4: Win32Exception 299/87 handling and UTF-8 worker log capture.
   assert.match(source, /ex\.NativeErrorCode == 5 \|\| ex\.NativeErrorCode == 299 \|\| ex\.NativeErrorCode == 87/);
   assert.match(source, /StandardOutputEncoding = Utf8,\s*StandardErrorEncoding = Utf8/);
+  // BUG-W08/W09/W11/W28: TokenOwner admin reinstall, Birth ACCESS_DENIED, StopInstallation pipe fallback, started null guard, loop env refresh.
+  assert.match(source, /WindowsIdentity\.GetCurrent\(\)\.Owner/);
+  assert.match(source, /if \(error == 87 \|\| error == 5\) return "";/);
+  assert.match(source, /if \(started != null\) started\.Stop\(\);/);
+  assert.match(source, /ApplyDesktopHostEnv\(package,\s*config\);/);
 });

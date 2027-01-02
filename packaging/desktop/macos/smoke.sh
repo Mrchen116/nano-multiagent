@@ -45,7 +45,7 @@ print(pid_info["pid"])
 ' "$ISO_ROOT")"
 kill -0 "$SOLO_IM_PID"
 NODE_BIN="$ISO_ROOT/desktop/versions/$SHA/runtime/bin/node"
-test "$("$NODE_BIN" -v)" = "v24.22.1"
+test "$("$NODE_BIN" -v)" = "v24.22.3"
 "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/apps/node/lib/cli.js" --help >/dev/null
 "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"
 mkdir -p "$ISO_ROOT/tmp"

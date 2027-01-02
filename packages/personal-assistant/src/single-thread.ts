@@ -12,7 +12,7 @@ import { chatDelivery, controlText, isOwnerDirectMessage, needsAttention } from 
 import { SessionControls, sessionControl } from './session-controls.js';
 import { NodeStore } from './store.js';
 import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
-import { argumentsObject, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
+import { argumentsObject, effortResetText, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
 
 interface RelayPort { readonly ready?:boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> }
 type SubmitInput = RuntimeInput<'session.submit'>;
@@ -833,6 +833,7 @@ export class SingleThread {
     const current = () => eligible(binding) && recoveryGeneration?.(binding) === boot && store.lifecycle.allowed(agentId, revision);
     const task = store.lifecycle.run(agentId, revision, async () => {
       try {
+        if (binding.conversationId.startsWith('history:')) return this.recoverReceipts(binding);
         const localWork = store.hasRecoveryWork(sessionId);
         const probe = await runtime.request('session.recovery.probe', {sessionId, afterSeq: store.cursor(sessionId), localWork});
         if (!current()) return;
@@ -846,7 +847,20 @@ export class SingleThread {
     return task;
   }
 
+  // A retired root has no writable runtime identity. Only reconcile already
+  // settled local outcomes with IM, never submit old inputs or send again.
+  private async recoverReceipts({agentId, sessionId}: SessionBinding) {
+    const {store} = this.options;
+    for (const {turn, input} of store.deliveryInputs(sessionId, [])) {
+      if (turn === null || !store.lifecycle.allowed(agentId, input.lifecycle_revision ?? 1)) continue;
+      const state = store.delivery(sessionId, turn)?.state;
+      if (state === 'confirmed' || state === 'withheld') await this.receipt(input, 'completed');
+      if (state === 'failed' || state === 'unknown') await this.receipt(input, 'failed');
+    }
+  }
+
   private async restore(binding: SessionBinding, live: boolean, current?: () => boolean): Promise<void> {
+    if (binding.conversationId.startsWith('history:')) return this.recoverReceipts(binding);
     if (!live) await this.ensure(binding);
     if (current?.() === false) return;
     for (const input of this.options.store.pendingInputs(binding.sessionId)) {
@@ -911,7 +925,7 @@ export class SingleThread {
       }
       store.inputEvidence(inputId, evidence, final);
     }
-    const noticeTurns = runs.filter(run => run.switched || run.attempts.some(attempt => attempt.error)).map(run => run.turn);
+    const noticeTurns = runs.filter(run => run.effortReset || run.switched || run.attempts.some(attempt => attempt.error)).map(run => run.turn);
     const inputs = store.deliveryInputs(sessionId, noticeTurns);
     if (!inputs.length) return;
     const runsByTurn = new Map(runs.map(run => [run.turn, run]));
@@ -1091,6 +1105,7 @@ export class SingleThread {
   }
   private async modelNotices(binding: SessionBinding, input: RelayInput, run: ModelRunProjection) {
     const notices = run.attempts.flatMap(attempt => attempt.error ? [{ id: `${run.id}:failure:${attempt.turn}`, text: `${attempt.route.model} 暂时无法完成回复：${attempt.error.message}`, failed: true }] : []);
+    if (run.effortReset) notices.push({id: `${run.id}:effort-reset`, text: effortResetText(run.effortReset), failed: false});
     if (run.switched && run.state === 'completed') notices.push({ id: `${run.id}:switched`, text: `已改用 ${run.switched}，因为主模型不可用。`, failed: false });
     const terminal=run.terminal as {kind?:string;error?:unknown}|undefined;
     const terminalFailure=run.state==='completed'&&terminal?.kind!==undefined&&terminal.kind!=='completed';
@@ -1132,10 +1147,17 @@ export class SingleThread {
     pending.messageId = delivery.messageId;
     this.options.store.saveCommand(`task-approval-visible:${request.sessionId}:${activeTurn}`,'visible');
     const call = request.callId === undefined ? undefined : this.options.store.toolCall(request.sessionId,request.callId);
+    const toolInput = argumentsObject(request.toolInput?.arguments ?? call?.data.arguments ?? '{}');
     await this.delta({ kind: 'permission_request', message_id: delivery.messageId, session_id: request.sessionId,
       agent_id: this.binding(request.sessionId).agentId, run_id: request.sessionId,
       permission_request: { request_id: request.requestId, tool_name: request.toolName, reason: request.reason, call_id: request.callId,
-        tool_input: argumentsObject(request.toolInput?.arguments ?? call?.data.arguments ?? '{}'), question: request.reason ?? 'Allow this action?', status: 'pending',
+        ...(request.requestReason ? { request_reason: request.requestReason } : request.reason ? { request_reason: request.reason } : {}),
+        ...(request.actionKind ? { action_kind: request.actionKind } : {}),
+        ...(request.actionTitle ? { action_title: request.actionTitle } : {}),
+        ...(request.locations?.length ? { locations: request.locations } : {}),
+        ...(request.reasonCode ? { reason_code: request.reasonCode } : {}),
+        ...(typeof request.expiresAt === 'number' ? { expires_at: request.expiresAt } : {}),
+        tool_input: toolInput, question: request.reason ?? 'Allow this action?', status: 'pending',
         options: [{ id: 'allow_once', label: 'Allow once', description: '' }, { id: 'deny', label: 'Deny', description: '' }],
       },
     });
@@ -1147,8 +1169,13 @@ export class SingleThread {
     if (!pending) return;
     pending.outcome = result.outcome;
     if (!pending.posted) return;
+    const normalizedOutcome =
+      result.outcome === 'allowed-once' ? 'allow_once'
+      : result.outcome === 'rejected' ? 'deny'
+      : result.outcome === 'timed-out' ? 'timed_out'
+      : result.outcome;
     await this.delta({ kind: 'permission_resolved', message_id: pending.messageId, permission_request: {request_id:result.requestId},
-      decision: pending.decision ?? (result.outcome === 'allowed-once' ? 'allow_once' : result.outcome === 'rejected' ? 'deny' : result.outcome),
+      decision: pending.decision ?? normalizedOutcome,
       session_id: pending.sessionId, run_id: pending.sessionId, agent_id: this.binding(pending.sessionId).agentId });
     this.pendingApprovals.delete(result.requestId);
   }
@@ -1265,7 +1292,21 @@ interface BufferedStream {
   lastIndex?: number;
   timer?: ReturnType<typeof setTimeout>;
 }
-interface Approval { lifecycle_revision?:number; toolInput?:{arguments?:unknown}; requestId: string; sessionId: string; toolName: string; callId?: string; reason?: string }
+interface Approval {
+  lifecycle_revision?: number;
+  toolInput?: { arguments?: unknown };
+  requestId: string;
+  sessionId: string;
+  toolName: string;
+  callId?: string;
+  reason?: string;
+  expiresAt?: number;
+  actionKind?: string;
+  actionTitle?: string;
+  locations?: string[];
+  reasonCode?: string;
+  requestReason?: string;
+}
 interface Stream { sessionId: string; frame: { type: string; attemptId: string; turn?: number; index?: number; chunk?: { type: string; text?: string } } }
 function runtimeBinding(binding: SessionBinding, ownerRef?: string) {
   const { conversationId: _conversation, ...runtime } = binding;

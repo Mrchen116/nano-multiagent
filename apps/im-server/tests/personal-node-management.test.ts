@@ -196,6 +196,20 @@ it('executes refresh_workers, update_runtime_settings, upsert_acp_worker, and de
   expect(saved.catalog_item.acp).toEqual({ command: 'kimi', args: ['--acp'], mode: 'agent', env_keys: ['KIMI_TOKEN'] });
   expect(JSON.stringify(saved)).not.toContain('raw-token-value-123');
 
+  // PA upsert_acp_worker propagates 422 acp_worker_probe_failed cleanly when pre-write probe fails
+  const prevReq = f.ctx.gateway.request;
+  f.ctx.gateway.request = vi.fn(async (nodeId, action, payload, signal) => {
+    if (action === 'node.acp_workers.upsert' && (payload as any)?.runtime_id === 'acp:bad-probe') {
+      return { error_code: 'acp_worker_probe_failed', message: '未找到命令 bad-acp' };
+    }
+    return prevReq(nodeId, action, payload, signal);
+  }) as typeof f.ctx.gateway.request;
+  await expect(f.call({
+    action: 'upsert_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:bad-probe',
+    acp_worker: { display_name: 'Bad ACP', command: 'bad-acp', args: [] },
+  })).rejects.toMatchObject({ statusCode: 422, detail: { code: 'acp_worker_probe_failed', message: '未找到命令 bad-acp' } });
+  f.ctx.gateway.request = prevReq;
+
   // PA upsert_acp_worker MUST reject skip_probe and draft_probe_* bypasses
   await expect(f.call({
     action: 'upsert_acp_worker', target_node_id: 'n', source_message_id: f.ownerMsg.id, runtime_id: 'acp:kimi',

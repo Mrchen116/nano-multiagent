@@ -20,6 +20,7 @@ export interface PooledTerminalMetadata {
   status: "starting" | "running" | "disconnected" | "exited" | "error";
   exitCode: number | null;
   errorMessage: string | null;
+  truncatedCount: number;
   searchMatch: TerminalSearchMatchState;
 }
 
@@ -39,10 +40,43 @@ export interface PooledTerminalInstance {
   find(query: string, direction: "start" | "next" | "prev"): void;
   clearFind(): void;
   reconnect(): void;
+  restart(): void;
 }
 
 const MAX_AUTO_RECONNECT_ATTEMPTS = 2;
 const AUTO_RECONNECT_DELAYS_MS = [350, 1200];
+
+/** Safe single-write slice size so xterm parses output incrementally without frame freezes. */
+export const TERMINAL_WRITE_CHUNK_CHARS = 64 * 1024;
+/** Pause backend PTY reads well before xterm 6's 50 MiB WriteBuffer discard threshold. */
+export const TERMINAL_HIGH_WATERMARK_CHARS = 2 * 1024 * 1024;
+/** Resume backend PTY reads once xterm write callbacks drain below this watermark. */
+export const TERMINAL_LOW_WATERMARK_CHARS = 512 * 1024;
+/** Upper bound on frontend staging buffer during pause RTT; older chunks are visibly omitted. */
+export const TERMINAL_MAX_QUEUE_CHARS = 8 * 1024 * 1024;
+/** Dim inline ANSI separator written before replayed output when server resync skipped frames. */
+export const TERMINAL_RESYNC_OMITTED_LINE = "\x1b[2m── Earlier output omitted due to high throughput ──\x1b[0m";
+/** Dim inline ANSI separator written once per frontend queue overflow discontinuity. */
+export const TERMINAL_QUEUE_OMITTED_LINE = "\r\n\x1b[2m── Output omitted due to high throughput ──\x1b[0m\r\n";
+
+function sliceTerminalChunks(data: string, chunkChars: number): string[] {
+  if (data.length <= chunkChars) return [data];
+  const chunks: string[] = [];
+  let offset = 0;
+  while (offset < data.length) {
+    let end = Math.min(offset + chunkChars, data.length);
+    // Avoid splitting a UTF-16 surrogate pair across chunk boundaries.
+    if (end < data.length && end > offset + 1) {
+      const lastCode = data.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    chunks.push(data.slice(offset, end));
+    offset = end;
+  }
+  return chunks;
+}
 
 const pool = new Map<string, PooledTerminalInstance>();
 const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -67,10 +101,14 @@ export function ensurePooledTerminal(options: {
   tabId: string;
   conversationId: string;
   agentId?: string | null;
+  forceNew?: boolean;
   onSessionMetadata?(meta: PooledTerminalMetadata): void;
 }): PooledTerminalInstance {
   const existing = pool.get(options.tabId);
   if (existing) {
+    if (options.forceNew) {
+      existing.restart();
+    }
     return existing;
   }
 
@@ -150,6 +188,102 @@ export function ensurePooledTerminal(options: {
 
   let autoReconnectAttempts = 0;
   let connectSeq = 0;
+  let writeGeneration = 0;
+  let pendingXtermChars = 0;
+  let queuedChars = 0;
+  let flowPaused = false;
+  let overflowNoticeQueued = false;
+  const queuedChunks: string[] = [];
+
+  const resetWritePipeline = () => {
+    writeGeneration += 1;
+    queuedChunks.length = 0;
+    queuedChars = 0;
+    pendingXtermChars = 0;
+    overflowNoticeQueued = false;
+    if (flowPaused) {
+      flowPaused = false;
+      entry.stream?.resume();
+    }
+  };
+
+  const recordTruncation = (count: number) => {
+    if (count <= 0) return;
+    emitMeta(entry, { truncatedCount: entry.meta.truncatedCount + count });
+  };
+
+  const updateFlowControl = () => {
+    const totalPending = pendingXtermChars + queuedChars;
+    if (!flowPaused && totalPending >= TERMINAL_HIGH_WATERMARK_CHARS) {
+      flowPaused = true;
+      entry.stream?.pause();
+    } else if (flowPaused && totalPending <= TERMINAL_LOW_WATERMARK_CHARS) {
+      flowPaused = false;
+      entry.stream?.resume();
+    }
+  };
+
+  const writeChunkToXterm = (chunk: string, isSystemNotice = false): boolean => {
+    pendingXtermChars += chunk.length;
+    const gen = writeGeneration;
+    const chunkLen = chunk.length;
+    try {
+      terminal.write(chunk, () => {
+        if (gen !== writeGeneration || pool.get(options.tabId) !== entry) return;
+        pendingXtermChars = Math.max(0, pendingXtermChars - chunkLen);
+        pumpWriteQueue();
+        updateFlowControl();
+      });
+      return true;
+    } catch {
+      // Guard against xterm WriteBuffer overflow: surface inline omission notice instead of silent loss.
+      pendingXtermChars = Math.max(0, pendingXtermChars - chunkLen);
+      if (!isSystemNotice) {
+        recordTruncation(1);
+        overflowNoticeQueued = true;
+      }
+      return false;
+    }
+  };
+
+  const pumpWriteQueue = () => {
+    while (
+      (overflowNoticeQueued || queuedChunks.length > 0) &&
+      pendingXtermChars < TERMINAL_HIGH_WATERMARK_CHARS
+    ) {
+      if (overflowNoticeQueued) {
+        overflowNoticeQueued = false;
+        if (!writeChunkToXterm(TERMINAL_QUEUE_OMITTED_LINE, true)) {
+          break;
+        }
+        continue;
+      }
+      const chunk = queuedChunks.shift()!;
+      queuedChars = Math.max(0, queuedChars - chunk.length);
+      writeChunkToXterm(chunk, false);
+    }
+    updateFlowControl();
+  };
+
+  const enqueueOutput = (data: string) => {
+    if (!data) return;
+    const pieces = sliceTerminalChunks(data, TERMINAL_WRITE_CHUNK_CHARS);
+    for (const piece of pieces) {
+      queuedChunks.push(piece);
+      queuedChars += piece.length;
+    }
+    let dropped = 0;
+    while (queuedChars > TERMINAL_MAX_QUEUE_CHARS && queuedChunks.length > 1) {
+      const evicted = queuedChunks.shift()!;
+      queuedChars = Math.max(0, queuedChars - evicted.length);
+      dropped += 1;
+    }
+    if (dropped > 0) {
+      recordTruncation(dropped);
+      overflowNoticeQueued = true;
+    }
+    pumpWriteQueue();
+  };
 
   const entry: PooledTerminalInstance = {
     tabId: options.tabId,
@@ -166,6 +300,7 @@ export function ensurePooledTerminal(options: {
       status: "starting",
       exitCode: null,
       errorMessage: null,
+      truncatedCount: 0,
       searchMatch: { active: 0, total: 0 },
     },
     listeners: new Set(),
@@ -201,15 +336,29 @@ export function ensurePooledTerminal(options: {
     },
     reconnect() {
       autoReconnectAttempts = 0;
-      connectSession(true);
+      connectSession({ isReconnect: true, forceNew: false });
+    },
+    restart() {
+      autoReconnectAttempts = 0;
+      resetWritePipeline();
+      terminal.reset();
+      emitMeta(entry, {
+        sessionId: null,
+        exitCode: null,
+        errorMessage: null,
+        truncatedCount: 0,
+        status: "starting",
+      });
+      connectSession({ isReconnect: false, forceNew: true });
     },
   };
 
-  const connectSession = (isReconnect: boolean) => {
+  const connectSession = ({ isReconnect, forceNew }: { isReconnect: boolean; forceNew: boolean }) => {
     clearReconnectTimer(options.tabId);
     const attemptSeq = ++connectSeq;
     const prevStream = entry.stream;
     entry.stream = null;
+    flowPaused = false;
     prevStream?.close();
 
     emitMeta(entry, {
@@ -224,13 +373,16 @@ export function ensurePooledTerminal(options: {
       agent_id: options.agentId ?? undefined,
       cols: terminal.cols || 80,
       rows: terminal.rows || 24,
+      ...(forceNew ? { force_new: true } : {}),
     })
       .then(created => {
         const current = pool.get(options.tabId);
         if (current !== entry || attemptSeq !== connectSeq) {
-          // If the tab was closed while create/reconnect was in flight, always tear down the orphaned PTY.
-          const replacedBySameSession = current && current.meta.sessionId === created.session_id;
-          if (!current || (!isReconnect && !replacedBySameSession)) {
+          // Tear down stale responses ONLY when they actually spawned a fresh backend PTY
+          // (`!created.reattached`) or the tab itself has been disposed (`!current`), and never
+          // kill a session already adopted by the active pooled entry.
+          const adoptedByCurrent = current != null && current.meta.sessionId === created.session_id;
+          if (!adoptedByCurrent && (!created.reattached || !current)) {
             void closeDesktopSidebarTerminal(created.session_id).catch(() => {});
           }
           return;
@@ -254,28 +406,44 @@ export function ensurePooledTerminal(options: {
             options.onSessionMetadata?.(entry.meta);
             window.requestAnimationFrame(() => entry.fitAndSync());
           },
-          onOutput: data => terminal.write(data),
-          onResync: data => {
+          onOutput: data => {
+            if (pool.get(options.tabId) !== entry || entry.stream !== stream) return;
+            enqueueOutput(data);
+          },
+          onResync: (data, skipped) => {
+            if (pool.get(options.tabId) !== entry || entry.stream !== stream) return;
+            resetWritePipeline();
             terminal.reset();
+            const hasSkipped = typeof skipped === "number" && skipped > 0;
+            if (hasSkipped) {
+              recordTruncation(skipped);
+              enqueueOutput(data ? `${TERMINAL_RESYNC_OMITTED_LINE}\r\n` : TERMINAL_RESYNC_OMITTED_LINE);
+            }
             if (data) {
-              terminal.write(data);
+              enqueueOutput(data);
+            } else if (!hasSkipped) {
+              updateFlowControl();
             }
           },
           onExit: exitCode => {
+            if (pool.get(options.tabId) !== entry || entry.stream !== stream) return;
             clearReconnectTimer(options.tabId);
             emitMeta(entry, { status: "exited", exitCode, errorMessage: null });
             options.onSessionMetadata?.(entry.meta);
           },
           onRevoked: () => {
+            if (pool.get(options.tabId) !== entry || entry.stream !== stream) return;
             clearReconnectTimer(options.tabId);
             emitMeta(entry, { status: "exited", exitCode: null, errorMessage: null });
           },
           onError: message => {
+            if (pool.get(options.tabId) !== entry || entry.stream !== stream) return;
             emitMeta(entry, { status: "error", errorMessage: message });
           },
           onDisconnect: () => {
             if (pool.get(options.tabId) !== entry || entry.stream !== stream) return;
             entry.stream = null;
+            flowPaused = false;
             emitMeta(entry, {
               status: "disconnected",
               errorMessage: null,
@@ -286,7 +454,7 @@ export function ensurePooledTerminal(options: {
               const timer = setTimeout(() => {
                 reconnectTimers.delete(options.tabId);
                 if (pool.get(options.tabId) === entry && entry.meta.status === "disconnected") {
-                  connectSession(true);
+                  connectSession({ isReconnect: true, forceNew: false });
                 }
               }, delayMs);
               reconnectTimers.set(options.tabId, timer);
@@ -328,9 +496,17 @@ export function ensurePooledTerminal(options: {
   });
 
   pool.set(options.tabId, entry);
-  connectSession(false);
+  connectSession({ isReconnect: false, forceNew: Boolean(options.forceNew) });
 
   return entry;
+}
+
+/** Atomically restart a pooled terminal with `force_new: true` without leaking or reusing an in-flight shell. */
+export function restartPooledTerminal(tabId: string): boolean {
+  const entry = pool.get(tabId);
+  if (!entry) return false;
+  entry.restart();
+  return true;
 }
 
 /** Dispose a single pooled terminal (called on tab close or restart). */

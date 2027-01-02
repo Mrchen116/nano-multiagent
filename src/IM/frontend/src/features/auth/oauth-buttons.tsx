@@ -6,7 +6,17 @@ type OAuthButtonsProps = {
   mode: "login" | "register";
   disabled?: boolean;
   onSelect: (provider: OAuthProviderName) => void;
+  unsupportedMessage?: string;
+  pendingProvider?: OAuthProviderName | null;
+  pendingBusy?: boolean;
+  pendingError?: string | null;
+  onReopen?: () => void;
+  onCancel?: () => void;
 };
+
+function providerDisplayName(provider: OAuthProviderName): string {
+  return provider === "google" ? "Google" : "GitHub";
+}
 
 function GoogleIcon() {
   return (
@@ -27,35 +37,91 @@ function GithubIcon() {
   );
 }
 
-/** Render enabled Google / GitHub sign-in buttons above the email/password form. */
-export function OAuthButtons({ providers, mode, disabled, onSelect }: OAuthButtonsProps) {
+/** Render enabled Google / GitHub sign-in buttons, external-browser waiting status, or legacy downgrade notice. */
+export function OAuthButtons({
+  providers,
+  mode,
+  disabled,
+  onSelect,
+  unsupportedMessage,
+  pendingProvider,
+  pendingBusy,
+  pendingError,
+  onReopen,
+  onCancel,
+}: OAuthButtonsProps) {
   const { t } = useTranslation();
   if (providers.length === 0) return null;
+
+  if (unsupportedMessage) {
+    return (
+      <div className="im-auth-oauth-group">
+        <p className="im-auth-oauth-notice" role="note" data-testid="desktop-oauth-unsupported">
+          {unsupportedMessage}
+        </p>
+      </div>
+    );
+  }
+
   const compactGrid = providers.length > 1;
   return (
     <div className="im-auth-oauth-group">
-      <div className={compactGrid ? "im-auth-oauth-row im-auth-oauth-row--grid" : "im-auth-oauth-row"}>
-        {providers.map((provider) => {
-          const fullLabel =
-            provider === "google"
-              ? t(mode === "login" ? "auth.login.continueGoogle" : "auth.register.continueGoogle")
-              : t(mode === "login" ? "auth.login.continueGithub" : "auth.register.continueGithub");
-          const shortLabel = provider === "google" ? "Google" : "GitHub";
-          return (
-            <button
-              key={provider}
-              type="button"
-              className="im-auth-oauth-btn"
-              aria-label={fullLabel}
-              disabled={disabled}
-              onClick={() => onSelect(provider)}
-            >
-              {provider === "google" ? <GoogleIcon /> : <GithubIcon />}
-              <span>{compactGrid ? shortLabel : fullLabel}</span>
-            </button>
-          );
-        })}
-      </div>
+      {pendingProvider ? (
+        <div className="im-auth-oauth-waiting" role="status" data-testid="desktop-oauth-waiting">
+          <span className="im-auth-oauth-waiting-text">
+            {t("auth.oauth.desktopWaiting", { provider: providerDisplayName(pendingProvider) })}
+          </span>
+          <div className="im-auth-oauth-waiting-actions">
+            {onReopen && (
+              <button
+                type="button"
+                className="im-auth-inline-btn"
+                disabled={pendingBusy}
+                onClick={onReopen}
+              >
+                {t("auth.oauth.desktopReopen")}
+              </button>
+            )}
+            {onCancel && (
+              <button
+                type="button"
+                className="im-auth-inline-link"
+                onClick={onCancel}
+              >
+                {t("auth.oauth.desktopCancel")}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className={compactGrid ? "im-auth-oauth-row im-auth-oauth-row--grid" : "im-auth-oauth-row"}>
+          {providers.map((provider) => {
+            const fullLabel =
+              provider === "google"
+                ? t(mode === "login" ? "auth.login.continueGoogle" : "auth.register.continueGoogle")
+                : t(mode === "login" ? "auth.login.continueGithub" : "auth.register.continueGithub");
+            const shortLabel = providerDisplayName(provider);
+            return (
+              <button
+                key={provider}
+                type="button"
+                className="im-auth-oauth-btn"
+                aria-label={fullLabel}
+                disabled={disabled || pendingBusy}
+                onClick={() => onSelect(provider)}
+              >
+                {provider === "google" ? <GoogleIcon /> : <GithubIcon />}
+                <span>{compactGrid ? shortLabel : fullLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {pendingError && (
+        <p className="im-auth-oauth-error" role="alert" data-testid="desktop-oauth-error">
+          {pendingError === "oauth_open_failed" ? t("auth.oauth.desktopOpenFailed") : pendingError}
+        </p>
+      )}
       <div className="im-auth-divider" aria-hidden="true">
         <span>{t("auth.common.or")}</span>
       </div>

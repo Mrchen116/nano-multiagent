@@ -4,6 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./node-secrets": {
+      "types": "./lib/node-secrets.d.ts",
+      "default": "./lib/node-secrets.js"
+    },
+    "./node-secret-crypto": {
+      "types": "./lib/node-secret-crypto.d.ts",
+      "default": "./lib/node-secret-crypto.js"
+    },
+
     "./im-settings-http": {
       "types": "./lib/im-settings-http.d.ts",
       "default": "./lib/im-settings-http.js"
@@ -136,6 +145,10 @@
       "types": "./lib/agent-lifecycle.d.ts",
       "default": "./lib/agent-lifecycle.js"
     },
+    "./agent-deletion": {
+      "types": "./lib/agent-deletion.d.ts",
+      "default": "./lib/agent-deletion.js"
+    },
     "./agent-health": {
       "types": "./lib/agent-health.d.ts",
       "default": "./lib/agent-health.js"
@@ -183,6 +196,14 @@
     "./pa-representation": {
       "types": "./lib/pa-representation.d.ts",
       "default": "./lib/pa-representation.js"
+    },
+    "./permission-presentation": {
+      "types": "./lib/permission-presentation.d.ts",
+      "default": "./lib/permission-presentation.js"
+    },
+    "./workspace-path": {
+      "types": "./lib/workspace-path.d.ts",
+      "default": "./lib/workspace-path.js"
     }
   },
   "scripts": {

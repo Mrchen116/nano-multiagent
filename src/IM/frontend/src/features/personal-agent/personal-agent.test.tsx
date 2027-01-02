@@ -69,6 +69,19 @@ it('allows selecting Private (you & your assistants) directly when creating a pe
  await waitFor(()=>expect(done).toHaveBeenCalledWith('pa-chat'));
  expect(vi.mocked(api.createPersonalAgent).mock.calls[0][0]).toMatchObject({execution_mode:'super',collaboration_scope:'owner_only'});
 });
+it('explains a rejected Super setup and allows retrying with Native',async()=>{
+ const done=vi.fn();
+ vi.mocked(api.createPersonalAgent).mockRejectedValueOnce({code:'invalid_worker_policy'}).mockResolvedValue(state);
+ mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={done}/>);
+ await userEvent.click(screen.getByRole('radio',{name:/Super/}));
+ await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent(/compatible background engine.*Native/);
+ await userEvent.click(screen.getByRole('radio',{name:/Native/}));
+ expect(screen.queryByRole('alert')).toBeNull();
+ await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));
+ await waitFor(()=>expect(done).toHaveBeenCalledWith('pa-chat'));
+ expect(vi.mocked(api.createPersonalAgent).mock.calls[1][0].execution_mode).toBe('native');
+});
 it('offers source exclusions and ordinary configuration without retired observation or cleanup controls',async()=>{
  vi.mocked(api.updatePersonalAgentPolicy).mockResolvedValue({...state.policy!,revision:5});
  mount(<PersonalAgentSettings agentId="a1"/>);

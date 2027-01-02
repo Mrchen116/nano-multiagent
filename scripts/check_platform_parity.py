@@ -23,6 +23,7 @@ from check_change_unit_archived import (
 from ci_change_scope import affected_journeys
 
 try:
+    from scripts.change_unit_ids import NON_UNIT_TOP_DIRS
     from scripts.ci_pr_diff import (
         ChangeManifest,
         build_change_manifest,
@@ -30,6 +31,7 @@ try:
         load_manifest,
     )
 except ModuleNotFoundError:
+    from change_unit_ids import NON_UNIT_TOP_DIRS
     from ci_pr_diff import (
         ChangeManifest,
         build_change_manifest,
@@ -164,7 +166,7 @@ def _find_unit_dir(
                 candidate = repo_root / "docs/changes/archive" / parts[3]
                 if candidate.is_dir():
                     return candidate
-            elif parts[2] not in {"archive", "retired"}:
+            elif parts[2] not in NON_UNIT_TOP_DIRS:
                 candidate = repo_root / "docs/changes" / parts[2]
                 if candidate.is_dir():
                     return candidate

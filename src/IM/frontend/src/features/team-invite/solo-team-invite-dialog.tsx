@@ -169,8 +169,8 @@ export function SoloTeamInviteDialog({
   });
 
   const liveInviteUrl = useMemo(
-    () => buildSoloInviteUrl(resolvedOrigin.origin, invite.hosting?.invite_code, contextAgentId),
-    [contextAgentId, invite.hosting?.invite_code, resolvedOrigin.origin],
+    () => buildSoloInviteUrl(resolvedOrigin.origin, invite.hosting?.invite_code, contextAgentId, effectiveTeamName),
+    [contextAgentId, effectiveTeamName, invite.hosting?.invite_code, resolvedOrigin.origin],
   );
 
   const liveInviteMessage = useMemo(() => {

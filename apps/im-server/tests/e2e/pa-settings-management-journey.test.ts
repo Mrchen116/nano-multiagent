@@ -193,7 +193,17 @@ it('completes real multi-node PA settings management journey over live IM HTTP a
   expect(recUncertain.payload.result).toMatchObject({ status: 'verification_uncertain', verification_code: 'unsupported', can_force: true });
   const confirmMsg = await f.http('POST', `/im/v1/conversations/${binding.conversation_id}/messages`, { sender_user_id: 'alice', content: '确认强制重连' }, f.tokens.alice);
   const recForced = await paRpc('pa.agent.management', { action: 'reconnect', target_agent_id: 'global', source_message_id: confirmMsg.body.id, force_unverified: true });
-  expect(recForced.payload.result).toMatchObject({ status: 'reconnected', verification: 'forced_unverified' });
+  expect(recForced.payload.error.code).toBe('owner_approval_required');
+  const pending = await paRpc('pa.operation', { action: 'request', operation: 'agent.reconnect', args: { agent_id: 'global' },
+    source_message_id: confirmMsg.body.id, request_key: 'force-reconnect' });
+  expect(pending.payload.result, pending.payload).toMatchObject({ status: 'pending' });
+  expect(seenReconnectRequests).toHaveLength(1);
+  const card = pending.payload.result;
+  const approval = await f.http('POST', `/im/v1/pa/operations/${card.operation_ref}/decision`,
+    { revision: card.revision, decision: 'confirm' }, f.tokens.alice);
+  expect(approval.body, approval).toMatchObject({ status: 'completed' });
+  const verified = await paRpc('pa.operation', { action: 'status', operation_ref: card.operation_ref });
+  expect(verified.payload.result.result).toMatchObject({ status: 'reconnected', verification: 'forced_unverified' });
   expect(seenReconnectRequests.at(-1).runtime_verification).toEqual({ ticket: 'e2e-ticket-unsup', allow_unverified: true });
 
   verifyMode = 'failed';

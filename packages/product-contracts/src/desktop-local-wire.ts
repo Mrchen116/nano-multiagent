@@ -209,6 +209,8 @@ export type DesktopSoloStartupState = z.output<typeof desktopSoloStartupStates>;
 export const desktopDisplayZoomPercent = int.min(80).max(150);
 export const desktopShellCapabilities = z.object({
   imageViewer: bool.optional(),
+  directoryPicker: bool.optional(),
+  externalOAuth: bool.optional(),
 });
 export type DesktopShellCapabilities = z.output<typeof desktopShellCapabilities>;
 export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
@@ -235,7 +237,22 @@ const id = str.optional(), observerId = str.min(1);
 const localRequest = <const M extends string, S extends z.ZodRawShape>(method:M, fields:S) => z.object({method:z.literal(method), id, ...fields});
 export const desktopBridgeRequests = {
   ping:localRequest('local.ping', {}),
+  inspect:localRequest('local.inspect', {
+    ownerId:str.min(1),
+    logQuery:str.optional(),
+    includeLogs:bool.optional(),
+    includeBrowser:bool.optional(),
+    probeChrome:bool.optional(),
+    includeWorkers:bool.optional(),
+  }),
   holdLanMove:localRequest('local.lan.hold', {ownerId:str.min(1)}),
+  refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
+  updateRuntimeSettings:localRequest('local.runtime_settings.update', {
+    ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish(), environment:environment.optional(),
+  }),
+  probeAcpWorker:localRequest('local.acp_workers.probe', {ownerId:str, ...customAcpWorkerProbeInputSchema.shape}),
+  upsertAcpWorker:localRequest('local.acp_workers.upsert', {ownerId:str, ...acpWorkerUpsert.shape}),
+  deleteAcpWorker:localRequest('local.acp_workers.delete', {ownerId:str, runtime_id:customAcpWorkerRuntimeSchema}),
   prepare:localRequest('local.trajectory.prepare', {observerId, agentId:str.min(1), sessionId:str.min(1), ownerId:str.min(1), nodeEpoch:int.optional()}),
   attachmentSources:localRequest('local.trajectory.attachment_sources', {observerId, params:z.json()}),
   request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:viewerRequest}),
@@ -252,13 +269,8 @@ export const desktopBridgeRequests = {
 export const nodeAdminBridgeRequests = {
   diagnostics:localRequest('local.diagnostics', {ownerId:str.min(1), nodeId:str.min(1), pid:int}),
   workerSnapshot:localRequest('local.workers.snapshot', {ownerId:str}),
-  refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
-  updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
   importModels:localRequest('local.models.import', {ownerId:str, providers:z.array(z.json()), credentials:z.json()}),
   syncAgentKnowledge:localRequest('local.agents.sync_knowledge', {ownerId:str, target_agent_id:str, custom_knowledge:z.json()}),
-  probeAcpWorker:localRequest('local.acp_workers.probe', {ownerId:str, ...customAcpWorkerProbeInputSchema.shape}),
-  upsertAcpWorker:localRequest('local.acp_workers.upsert', {ownerId:str, ...acpWorkerUpsert.shape}),
-  deleteAcpWorker:localRequest('local.acp_workers.delete', {ownerId:str, runtime_id:customAcpWorkerRuntimeSchema}),
 };
 export const localBridgeRequests = {...desktopBridgeRequests, ...nodeAdminBridgeRequests};
 const {ping, ...otherRequests} = localBridgeRequests;
@@ -269,7 +281,14 @@ export const localPing = z.object({
 });
 export const localPingReply = z.object({id, ok, result:localPing});
 export const desktopBridgeReplies = {
-  ping:localPingReply, closed:z.object({id,ok}), failure:z.object({id,ok:z.literal(false),code:str,message:str}),
+  ping:localPingReply,
+  inspect:z.object({id, ok, result:inspect}),
+  refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog, workers:z.array(worker).optional()})}),
+  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable(), guardrail:guardrailStatusSchema.nullish()})}),
+  probeAcpWorker:z.object({id, ok, result:z.object({probe:customAcpWorkerProbeResultSchema})}),
+  upsertAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema, workers:z.array(worker).optional()})}),
+  deleteAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, workers:z.array(worker).optional()})}),
+  closed:z.object({id,ok}), failure:z.object({id,ok:z.literal(false),code:str,message:str}),
   sources:z.object({id,ok,sources:z.array(z.json())}),
   ready:z.object({type:z.literal('ready'),observerId,version:str,initialCatalog:z.json().optional()}),
   failed:z.object({type:z.literal('failed'),observerId,message:str}),
@@ -291,15 +310,10 @@ export const localBridgeReplies = {
   ...desktopBridgeReplies,
   diagnostics:z.object({id, ok, result:diagnostics}),
   workerSnapshot:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
-  refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
-  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable(), guardrail:guardrailStatusSchema.nullish()})}),
   importModels:z.object({id, ok, result:z.object({
     imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
   })}),
   syncAgentKnowledge:z.object({id, ok, result:z.object({synced:bool})}),
-  probeAcpWorker:z.object({id, ok, result:z.object({probe:customAcpWorkerProbeResultSchema})}),
-  upsertAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema})}),
-  deleteAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
 };
 
 /** Validate the envelope before handing an opaque SDK JSON result to the trajectory fragment encoder. */

@@ -40,7 +40,7 @@ extension ChatLocalFirstTests {
 
             await stub.hold("/im/v1/conversations/a", body: row)
             let inFlight = Task { await store.conversationUpdates.updateConversationPreference("a", key: key, value: false) }
-            await stub.waitUntilHeld()
+            try await stub.waitUntilHeld()
             store.inbox.listError = "unrelated local draft could not be saved"
             await stub.release()
             await inFlight.value

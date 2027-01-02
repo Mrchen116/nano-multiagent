@@ -1,6 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import React from "react";
 import { formatStickerPreview, localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
+import type { PermissionCardProps } from "./permission-card";
 import { MessageFrame } from "./message-frame";
 import { CrewdenStickerArt } from "../emoji/emoji-art";
 import {
@@ -12,7 +13,7 @@ import {
   type MessageMenuRequestPayload
 } from "./message-actions";
 import { MessageDeliveryStatus, MessageUpdateWaitNotice } from "./message-status-meta";
-import { Check, CheckCheck, PanelRight } from "lucide-react";
+import { Check, CheckCheck, Ellipsis, PanelRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
@@ -126,21 +127,21 @@ export function MessageReceipt({ receipts: cached, load }: {
     }}>
       <Dialog.Trigger asChild>
         <button ref={trigger} type="button"
-          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-offset-1 ${status === "read" ? "text-[var(--im-accent)]" : "text-[var(--im-text-muted)]"}`}
+          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-offset-1 ${status === "read" ? "text-[var(--im-action)]" : "text-[var(--im-text-muted)]"}`}
           aria-label={label}>
           <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Content style={position} tabIndex={0} aria-describedby={undefined}
-          className="fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-[var(--im-border)] bg-[var(--im-surface)] text-left shadow-[var(--im-shadow-strong)]">
+          className="fixed z-50 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-[var(--im-border)] bg-[var(--im-surface)] text-left shadow-[var(--im-shadow-strong)]">
           <Dialog.Title className="sr-only">{t(`chat.messagePane.receipt.${status}`)}</Dialog.Title>
         <AvatarIdentities actors={receipts.flatMap(receipt => receipt.recipient ?? [])}>
-        <span className="grid gap-1 px-3 py-2">
+        <span className="grid grid-cols-1 gap-1 px-3 py-2">
           {receipts.map(receipt => {
             const Mark = receipt.status === "sent" ? Check : CheckCheck;
             const tint = receipt.status === "read"
-              ? "bg-[var(--im-accent-soft)] text-[var(--im-accent-2)]"
+              ? "bg-[var(--im-tint)] text-[var(--im-action-hover)]"
               : "bg-[var(--im-surface-2)] text-[var(--im-text-muted)]";
             return (
               <span key={receipt.recipient_id} className="flex min-h-8 items-center gap-2">
@@ -162,7 +163,7 @@ export function MessageReceipt({ receipts: cached, load }: {
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
-  message,
+  message, approval, revealApproval,
   threadEntry,
   hasTopic = false,
   topicPreview,
@@ -204,6 +205,8 @@ export const MessageBubble = React.memo(function MessageBubble({
   showSender = true,
 }: {
   message: Message;
+  approval?: PermissionCardProps["timeline"];
+  revealApproval?(messageId: string): void;
   threadEntry?: React.ReactNode;
   hasTopic?: boolean;
   topicPreview?: string;
@@ -325,6 +328,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         preview={topicPreview}
         participants={participants}
         expanded={Boolean(threadSelected)}
+        suppressUnread={Boolean(threadSelected)}
         onOpen={() => onOpenThreadEntry?.(message.id)}
       />
     ) : undefined);
@@ -362,6 +366,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         >
           {message.reply_to && <Link className="chat-message-quote" data-quote-reply-preview="true" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
             aria-label={t('chat.messagePane.viewOriginal','查看原消息')} onClick={event=>{
+              revealApproval?.(message.reply_to!.message_id);
               const original=document.getElementById(`chat-message-${message.reply_to!.message_id}`);
               if (!original) return;
               event.preventDefault();
@@ -372,13 +377,14 @@ export const MessageBubble = React.memo(function MessageBubble({
             <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
             <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复',directory)}</span>
           </Link>}
-          <MessageContents message={message} bodyRef={bodyRef} onCopyCode={handleCopyCode}
+          <MessageContents message={message} approval={approval} bodyRef={bodyRef} onCopyCode={handleCopyCode}
             participants={participants} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
             submittedMessageId={interactiveSubmissionId} onSend={onInteractionSend} onComposeMessage={onComposeMessage}
             onCredentialConverged={onCredentialConverged}
             historyProcess={historyProcess} availableMessageIds={availableMessageIds}
             onMentionClick={onMentionClick}
             onNavigateMessage={id => {
+              revealApproval?.(id);
               const target = document.getElementById(`chat-message-${id}`);
               if (!target) return;
               notifyMessageScrollerNavigation(target);
@@ -386,7 +392,20 @@ export const MessageBubble = React.memo(function MessageBubble({
             }} />
 
           {/* Desktop fine-pointer / keyboard toolbar. */}
-          {hasMessageActions && (
+          {hasMessageActions && approval ? (
+            <button type="button" className="approval-actions" aria-haspopup="menu"
+              aria-label={t("chat.messagePane.messageActions")}
+              onClick={event => {
+                const trigger = event.currentTarget;
+                const rect = trigger.getBoundingClientRect();
+                onMenuRequest({
+                  message, messageId: message.id, source: "timeline", trigger,
+                  x: rect.left, y: rect.bottom, bodyElement: cardRef.current?.querySelector(".permission-timeline") ?? null,
+                });
+              }}>
+              <Ellipsis size={16} aria-hidden />
+            </button>
+          ) : hasMessageActions && (
             <div
               className="chat-message-toolbar"
               role="toolbar"
@@ -417,14 +436,14 @@ export const MessageBubble = React.memo(function MessageBubble({
   );
 });
 
-export function ThreadEntry({rootId, thread, preview, participants, expanded, onOpen}: {
-  rootId: string; thread?: Message["thread"]; preview?: string; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;
+export function ThreadEntry({rootId, thread, preview, participants, expanded, suppressUnread = false, onOpen}: {
+  rootId: string; thread?: Message["thread"]; preview?: string; participants?: Conversation["participants"]; expanded: boolean; suppressUnread?: boolean; onOpen(): void;
 }) {
   const {t, i18n} = useTranslation();
   const pressAt = useRef<{x:number; y:number} | null>(null);
   const directory = useMentionDirectory();
   const names = mentionNameMap(participants);
-  const unreadCount = Math.max(0, thread?.unread_count ?? 0);
+  const unreadCount = suppressUnread ? 0 : Math.max(0, thread?.unread_count ?? 0);
   const hasUnread = unreadCount > 0;
   // If a thumbnail resizes during a stationary mouse press, WebKit may
   // otherwise deliver the click to the message bubble underneath the button.

@@ -3,7 +3,7 @@ import { imJsonOperation } from './im-json-operation.js';
 
 const text = z.string(), integer = z.number().int();
 const browser = z.object({browser_token:text});
-const credential = z.object({operation_id:text,operation_token:text});
+const credential = z.object({operation_id:text,operation_token:text,channel_v2:z.literal(true).optional()});
 const sealed = z.object({ephemeral_public_key:text,salt:text,nonce:text,ciphertext:text});
 const challenge = sealed.extend({aad:z.looseObject({
   purpose:z.literal('device-binding'),node_id:text,operation_id:text,epoch:integer,expires_at:z.number(),

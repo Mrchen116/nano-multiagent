@@ -37,7 +37,7 @@ export const MAX_AGENT_ID_LENGTH = 8;
 const PROJECTED_RESULT_METHODS = new Set([
   'inbox', 'conversations', 'read_messages', 'search_messages', 'threads',
   'send_message', 'send_user_message', 'send_message.context', 'send_user_message.context',
-  'download_attachment', 'task_graph', 'personal_sources', 'propose_event_source',
+  'download_attachment', 'task_graph', 'crewden', 'personal_sources', 'propose_event_source',
   'credential.handoff.create', 'credential.handoff.clear_fence', 'credential.resume.check',
   'thread_delegation.bind', 'thread_delegation.undelegate', 'worker.thread.read', 'worker.thread.reply',
 ]);
@@ -278,6 +278,48 @@ export class ToolReferences {
     return joinThreadTarget(prefix + resolvedBase, resolvedRoot);
   }
 
+  // Crewden operations carry structured domain arguments and nested results. Keep free text and request keys intact.
+  private crewdenReferences(agent: string, value: unknown, project: boolean, key = ''): unknown {
+    if (Array.isArray(value)) return value.map(item => this.crewdenReferences(agent, item, project, key));
+    if (value && typeof value === 'object') {
+      const row = value as ObjectValue;
+      const invite = key === 'invites' || key === 'invite';
+      return Object.fromEntries(Object.entries(row).map(([name, item]) => {
+        let field = name;
+        if (key === 'next_cursors') field = 'cursor';
+        else if (name === 'id' && key === 'conversation') field = 'conversation_id';
+        else if (name === 'created_source_id') field = 'source_id';
+        else if (invite && name === 'id') field = 'invite_id';
+        else if (invite && name === 'created_by') field = 'user_id';
+        else if (name === 'id' && (row.type === 'user' || (!row.type && (key === 'members' || row.id === row.user_id)))) field = 'user_id';
+        else if (name === 'actor_id' && key === 'resume_request') field = 'user_id';
+        else if (name === 'assignee_id' && row.assignee_type === 'user') field = 'user_id';
+        return [name, this.crewdenReferences(agent, item, project, field)];
+      }));
+    }
+    if (typeof value !== 'string') return value;
+    switch (key) {
+      case 'session_id': case 'device_id': case 'invite_id': case 'owner_id':
+      case 'channel_id': case 'source_id': case 'proposal_id': case 'operation_id':
+        if (project) return value.length > MAX_AGENT_ID_LENGTH ? this.reference(agent, 'crewden:' + key, value, 'k_') : value;
+        return value.startsWith('k_') ? this.resolve(agent, 'crewden:' + key, value) : value;
+      case 'operation_ref':
+        if (project) return value.length > MAX_AGENT_ID_LENGTH ? this.reference(agent, 'crewden', value, 'o_') : value;
+        return value.startsWith('o_') ? this.resolve(agent, 'crewden', value) : value;
+      case 'conversation_id': case 'result_conversation_id':
+        return project ? this.conversationRef(agent, value) : this.resolveTarget(agent, value);
+      case 'asked_user_id': case 'proposed_for_user_id': case 'authorized_by':
+      case 'user_id': case 'owner_user_id': case 'removed_user_id': case 'creator_id': case 'participant_ids':
+        return project ? this.userRef(agent, value) : this.resolveUserId(agent, value);
+      case 'cursor': case 'next_cursor':
+        return project ? this.reference(agent, 'cursor:crewden', value, 'p_') : this.resolve(agent, 'cursor:crewden', value);
+      case 'notice_message_id': case 'root_message_id': case 'thread_root_id':
+      case 'message_id': case 'source_message_id': case 'root_id': case 'fork_message_id': case 'in_thread_of': case 'source_message_ids':
+        return project ? this.messageRef(agent, value) : this.resolveMessageId(agent, value);
+      default: return value;
+    }
+  }
+
   /** Decode routing and ID fields without changing user content or native DSH IDs.
    *
    * Args:
@@ -291,6 +333,7 @@ export class ToolReferences {
    */
   arguments(agent: string, method: string, args: ObjectValue): ObjectValue {
     if (method !== 'agent_creation' && method !== 'agent_management' && method !== 'node_management' && !PROJECTED_RESULT_METHODS.has(method)) return args;
+    if (method === 'crewden') return this.crewdenReferences(agent, args, false) as ObjectValue;
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
     if (typeof args.thread_target === 'string') next.thread_target = this.resolveTarget(agent, args.thread_target);
@@ -688,6 +731,7 @@ export class ToolReferences {
 
   private projectResult(agent: string, method: string, value: unknown, action?: string): unknown {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    if (method === 'crewden') return this.crewdenReferences(agent, value, true);
     const body = { ...value } as ObjectValue;
     const cursor = (object: ObjectValue): ObjectValue => ({ ...object,
       ...(typeof object.next_cursor === 'string' ? { next_cursor: this.reference(agent, `cursor:${method}`, object.next_cursor, 'p_') } : {}),

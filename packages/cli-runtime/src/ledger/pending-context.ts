@@ -138,6 +138,10 @@ export class InboxMediaStaging {
   }
 }
 
+function escapeAttribute(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 export interface RuntimeContextBuildInput {
   generatedAtIso: string;
   inputSource: string;
@@ -189,7 +193,7 @@ export function buildRuntimeContextXml(input: RuntimeContextBuildInput): string 
 
   if (input.handoffSnapshot) {
     sections.push(
-      `  <handoff_snapshot from="${input.handoffSnapshot.fromRuntime}" to="${input.handoffSnapshot.toRuntime}" scope="${input.handoffSnapshot.scope}">\n${input.handoffSnapshot.content}\n  </handoff_snapshot>`,
+      `  <handoff_snapshot from="${escapeAttribute(input.handoffSnapshot.fromRuntime)}" to="${escapeAttribute(input.handoffSnapshot.toRuntime)}" scope="${escapeAttribute(input.handoffSnapshot.scope)}">\n${input.handoffSnapshot.content}\n  </handoff_snapshot>`,
     );
   }
 

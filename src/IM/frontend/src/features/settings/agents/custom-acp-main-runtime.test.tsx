@@ -189,6 +189,7 @@ describe("custom ACP v1 main runtime frontend UX", () => {
     fireEvent.click(addBtn);
 
     await screen.findByTestId("custom-acp-worker-modal");
+    fireEvent.click(screen.getByTestId("acp-preset-card-custom"));
     fireEvent.change(document.getElementById("acp-worker-display-name")!, { target: { value: "My Local ACP" } });
     fireEvent.click(screen.getByTestId("acp-toggle-slug-btn"));
     fireEvent.change(document.getElementById("acp-worker-slug")!, { target: { value: "my-acp" } });

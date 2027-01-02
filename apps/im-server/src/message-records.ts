@@ -7,11 +7,12 @@ import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForViewer } from './agent-health.js';
 import { isAgentDisableRequested } from './agent-status.js';
-import { all, fail, now, transaction } from './context.js';
+import { all, fail, now, one, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
 import { isExternalPeerInboundMessage } from './notification-projector.js';
 import { discardThreadUnread, listUnread, recordThreadDelivery, threadAddressesAgent } from './threads.js';
+import { unhideAndRestoreUnreadOnTerminalInTx, unhideForMessageInsertInTx } from './conversation-hidden.js';
 import { readStoredThreadTitle, resolveThreadTitle } from './thread-titles.js';
 import { syncMessageFts } from './lexical-search.js';
 
@@ -43,7 +44,7 @@ type HistoryRow = Omit<MessageRecord,'caller_payload_json'> & {
 };
 interface HistoryFacts extends MessageUser {
   avatar_variant: number|null; binding_id: string|null;
-  has_delegation: number; has_replies: number; has_receipts: number; has_proposals: number;
+  has_delegation: number; has_replies: number; has_receipts: number; has_proposals: number; has_operation: number;
   has_credentials: number; has_interactive: number; has_relay: number; deleted_work: number;
 }
 export interface MessageMetadata {
@@ -71,14 +72,31 @@ interface Ports {
   messageWait?(id:string, hasRelay?:boolean):ChatMessage['update_wait'];
   sanitizePreview?(text:string):string;
   publish(frame:MessageEventFrame, enabled:boolean):void;
+  publishUnhidden?(conversationId:string, userIds:string[]):void;
 }
 export interface StreamMessageIdentity {id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null; delivery_status:string; sender:{id:string}}
 
-/** Derive human badges from durable decisions, preserving all native tool content. */
+/** Derive human approval badges from durable decisions, preserving all native tool content. */
 export function withHumanApproval(call:ChatToolCall, permissions:ChatPermission[]):ChatToolCall {
-  const decision=permissions.findLast(item=>item.call_id===call.id&&item.status==='resolved'&&item.decided_by)?.decision;
-  if(decision!=='allow_once'&&decision!=='deny')return call;
-  return {...call,approval:decision==='allow_once'?'user_allow':'user_deny',...(decision==='deny'?{reason:'denied'}:{})};
+  const entry = permissions.findLast(item => item.call_id === call.id && item.status === 'resolved');
+  const decision = entry?.decision;
+  if (!decision) return call;
+  if (decision === 'allow_once' && entry.decided_by) {
+    return { ...call, approval: 'user_allow' };
+  }
+  if (decision === 'deny' && entry.decided_by) {
+    return { ...call, approval: 'user_deny', reason: 'denied' };
+  }
+  if (decision === 'timed_out' || decision === 'timed-out' || decision === 'timeout' || decision === 'expired') {
+    return { ...call, approval: 'approval_timed_out' };
+  }
+  if (decision === 'cancelled' || decision === 'canceled') {
+    return { ...call, approval: 'approval_cancelled' };
+  }
+  if (decision === 'unavailable') {
+    return { ...call, approval: 'approval_unavailable' };
+  }
+  return call;
 }
 
 function chatActor(user: MessageUser, profile?: {binding_id?: unknown; avatar_variant?: unknown}): ChatActor {
@@ -109,8 +127,15 @@ function ordinaryClientIdempotencyKey(m: {
 
 /** Own message SQL/JSON and projection; authorization and relay policy belong to callers. */
 export class MessageRecords {
+  private readonly deferredUnhidden = new Map<string, { conversationId: string; userIds: string[] }>();
   /** Bind persistence to the existing interaction owner and event delivery hooks. */
   constructor(private readonly db:DatabaseSync,private readonly ports:Ports) {}
+  /** Take and clear any post-commit unhide recipients recorded during a deferred-publish insert. */
+  takeDeferredUnhidden(messageId: string): { conversationId: string; userIds: string[] } | undefined {
+    const entry = this.deferredUnhidden.get(messageId);
+    if (entry) this.deferredUnhidden.delete(messageId);
+    return entry;
+  }
   /** Read the fixed storage row; return undefined when the identity is absent. */
   find(id:string):MessageRecord|undefined {return this.db.prepare('SELECT * FROM messages WHERE id=?').get(id) as unknown as MessageRecord|undefined;}
   /** Read a scoped send attempt without comparing or normalizing its immutable payload. */
@@ -168,8 +193,8 @@ export class MessageRecords {
     // Avoid O(L^2) per-delta FTS rebuilds; terminal paths (complete/fail/watchdog) sync FTS once.
     return offset;
   }
-  /** Store the producer's final text/statistics and release its permission wait. */
-  complete(m:ChatMessage,p:Extract<ChatStreamFact,{kind:'message_completed'}>):void {
+  /** Store the producer's final text/statistics, release permission wait, and unhide eligible readers. */
+  complete(m:ChatMessage,p:Extract<ChatStreamFact,{kind:'message_completed'}>):string[] {
     let attachmentsJson: string | undefined;
     if (p.attachments?.length) {
       if (p.attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(422, 'too many attachments');
@@ -193,6 +218,15 @@ export class MessageRecords {
     }
     syncMessageFts(this.db, m.id);
     if(m.thread_root_message_id) recordThreadDelivery(this.db,m.id);
+    return unhideAndRestoreUnreadOnTerminalInTx(
+      this.db,
+      m.conversation_id,
+      m.id,
+      m.sender_user_id,
+      m.sender_type,
+      null,
+      m.thread_root_message_id,
+    );
   }
   private markDirectMessagesReplied(conversationId: string, agentId: string, replyRowId: number): void {
     // Any completed main-timeline DM reply settles prior pending turns in that DM regardless of reply_to.
@@ -253,6 +287,11 @@ export class MessageRecords {
   /** Attach viewer-scoped thread unread count, sender-only idempotency echo, and receipt details. */
   senderView<T extends ChatMessage>(message: T, viewerId: string, pageReceipts?: ChatMessage['receipts']): T {
     let next: T = message;
+    // A replacement PA may read the old chat as a source, but cannot inherit its owner's receipts.
+    if (viewerId && message.work_record_deleted) {
+      const archived = one(this.db, 'SELECT card_json FROM pa_operation_history WHERE message_id=? AND owner_user_id=?', message.id, viewerId);
+      if (archived) next = { ...next, pa_operation: JSON.parse(archived.card_json) };
+    }
     if (next.system_notice) {
       const projected = projectFailureNoticeForViewer(this.db, next.system_notice, viewerId);
       if (projected !== next.system_notice) next = { ...next, system_notice: projected };
@@ -349,6 +388,7 @@ export class MessageRecords {
           EXISTS(SELECT 1 FROM messages WHERE thread_root_id=m.id) AS has_replies,
           EXISTS(SELECT 1 FROM message_receipts WHERE message_id=m.id) AS has_receipts,
           EXISTS(SELECT 1 FROM event_source_proposals WHERE message_id=m.id) AS has_proposals,
+        EXISTS(SELECT 1 FROM pa_delegated_operations WHERE message_id=m.id) AS has_operation,
           EXISTS(SELECT 1 FROM credential_requests WHERE message_id=m.id) AS has_credentials,
           EXISTS(SELECT 1 FROM message_interactive WHERE message_id=m.id) AS has_interactive,
           EXISTS(SELECT 1 FROM relay_tasks WHERE message_id=m.id) AS has_relay,
@@ -411,6 +451,7 @@ export class MessageRecords {
         EXISTS(SELECT 1 FROM messages WHERE thread_root_id=m.id) AS has_replies,
         EXISTS(SELECT 1 FROM message_receipts WHERE message_id=m.id) AS has_receipts,
         EXISTS(SELECT 1 FROM event_source_proposals WHERE message_id=m.id) AS has_proposals,
+        EXISTS(SELECT 1 FROM pa_delegated_operations WHERE message_id=m.id) AS has_operation,
         EXISTS(SELECT 1 FROM credential_requests WHERE message_id=m.id) AS has_credentials,
         EXISTS(SELECT 1 FROM message_interactive WHERE message_id=m.id) AS has_interactive,
         EXISTS(SELECT 1 FROM relay_tasks WHERE message_id=m.id) AS has_relay,
@@ -431,8 +472,11 @@ export class MessageRecords {
         token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,attachment_annotation_json,thread_root_id,elapsed_ms,kernel_message_id,
         awaiting_permission_at,
         CASE WHEN summarized THEN (
-          SELECT json_group_array(json(CASE WHEN permission.value->>'status'='resolved' THEN
-            json_object('request_id',permission.value->>'request_id','call_id',permission.value->>'call_id',
+          SELECT json_group_array(json(CASE
+            WHEN permission.value->>'status'='resolved'
+              AND permission.value->>'worker' IS NULL
+              AND NOT EXISTS(SELECT 1 FROM worker_permission_cards wpc WHERE wpc.message_id=scoped.id)
+            THEN json_object('request_id',permission.value->>'request_id','call_id',permission.value->>'call_id',
               'status','resolved','decision',permission.value->>'decision','decided_by',permission.value->>'decided_by')
             ELSE permission.value END) ORDER BY permission.key)
           FROM json_each(scoped.permission_request_json) permission
@@ -568,6 +612,10 @@ export class MessageRecords {
     };
     if (m.sender_type === 'user' && (loaded ? loaded.has_receipts : this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id)))
       result.receipts_requested = true;
+    if (m.sender_type === 'agent' && (!loaded || loaded.has_operation)) {
+      const entry = this.db.prepare('SELECT card_json FROM pa_delegated_operations WHERE message_id=?').get(id);
+      if(entry) result.pa_operation = JSON.parse(String(entry.card_json));
+    }
     const proposals = loaded && !loaded.has_proposals ? [] : this.db.prepare(
       `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
        FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,
@@ -775,6 +823,10 @@ export class MessageRecords {
         AND
         (c.type='group' OR (c.type='direct' AND (a.agent_id IS NULL OR a.work_mode='global')))
     `).run(id,cId,sender,id,id,id,extra.thread_root_id ?? null,extra.thread_root_id ?? null);
+    const unhiddenUserIds =
+      status !== 'running' && type !== 'system' && extra.provider_facts?.context_only !== true
+        ? unhideForMessageInsertInTx(this.db, cId, id, convRow, sender, extra.thread_root_id)
+        : [];
     const m = this.message(id);
     const clientKey = ordinaryClientIdempotencyKey(m);
     // Shadow messages store under the local owner even when the provider has no display name.
@@ -784,6 +836,17 @@ export class MessageRecords {
         ? {sender_display_name:extra.sender_display_name?.trim() || extra.sender_source_id}
         : {})};
     this.chatEvent(cId, id, {type:"message.created", data}, status, extra.publish !== false);
+    if (unhiddenUserIds.length) {
+      if (extra.publish !== false) {
+        this.ports.publishUnhidden?.(cId, unhiddenUserIds);
+      } else {
+        if (this.deferredUnhidden.size >= 1024) {
+          const oldest = this.deferredUnhidden.keys().next().value;
+          if (oldest) this.deferredUnhidden.delete(oldest);
+        }
+        this.deferredUnhidden.set(id, { conversationId: cId, userIds: unhiddenUserIds });
+      }
+    }
     return m;
   }
 }

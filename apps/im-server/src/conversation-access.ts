@@ -8,6 +8,7 @@ import {
   canCollaborateWithAgent,
   canOwnerObservePersonalAgentDirect,
   currentActorCanAccess,
+  humanUserSql,
   ownerAccount,
 } from './identity.js';
 import { canAgentAccessConversation, groupHasPrivateAgent, groupHasProjectAgent } from './collaboration.js';
@@ -22,7 +23,8 @@ export function qualifiedUser(db: DatabaseSync, userId: string): Row | undefined
   return user;
 }
 
-const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_space,u.id user_id,u.username,
+const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_space,c.external_source,u.id user_id,u.username,
+    ${humanUserSql()} AS is_human,a.work_mode,
     a.agent_id,a.owner_id,a.space_id,a.collaboration_scope,a.is_stale,b.owner_user_id pa_owner
   FROM conversation_participants p JOIN conversations c ON c.id=p.conversation_id JOIN users u ON u.id=p.user_id
   LEFT JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7)
@@ -34,6 +36,11 @@ function observerOwners(db: DatabaseSync, participants: Row[], space: string): s
     return [...new Set(participants.map(p => p.owner_id))];
   }
   if (participants.filter(p => !p.username.startsWith('agent:')).length !== 1) return [];
+  const global = participants.find(p => p.work_mode === 'global' && !p.pa_owner);
+  if (global && !global.external_source && global.space_id === space && participants.some(p => p.is_human)) {
+    // Observation is derived from current ownership, never persisted as membership.
+    return agentAvailable(db, global) ? [global.owner_id] : [];
+  }
   return participants
     .filter(p => p.pa_owner && agentAvailable(db, p) && (p.space_id === space || (space === 'company:default' && canOwnerObservePersonalAgentDirect(db, p))))
     .map(p => p.pa_owner);

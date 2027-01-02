@@ -1,4 +1,6 @@
-import { gmailReplies } from '@nano/product-contracts/event-sources';
+import { eventSecretAad, eventSourceConsumer } from '@nano/product-contracts/event-sources';
+import { checkEventTarget, GmailGrants, type EventTarget } from './gmail-authorization.js';
+import { requireLegacySecrets, sealSecret, supportsSealedSecrets } from './node-secrets.js';
 import { eventHttp } from '@nano/product-contracts/im-event-source-http';
 import { jsonRouteOptions } from './json-response.js';
 import {
@@ -36,14 +38,13 @@ import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import { lifecycle } from './agent-lifecycle.js';
 import { requireSettingsNodeOnline } from './agent-settings.js';
 import { all, body, fail, now, one, params, query, transaction, type ImContext, type Row } from './context.js';
-import { agentAvailable, canAccessSpace, ownerAccount } from './identity.js';
+import { agentAvailable, canAccessSpace } from './identity.js';
 import type { EventDeliveryLoop } from './event-delivery.js';
 
 const WEBHOOK_MAX_BYTES = 64 * 1024;
 const WEBHOOK_RATE_LIMIT = 60;
 const WEBHOOK_RATE_WINDOW_SEC = 60;
 const RECENT_EVENTS_MAX = 50;
-const OAUTH_STATE_TTL_MS = 10 * 60_000;
 const REMOVAL_TTL_MS = 30 * 24 * 60 * 60_000;
 
 /** Seal event source credentials in an X25519-HKDF-SHA256-AES-256-GCM envelope bound to AAD. */
@@ -149,10 +150,11 @@ function escapeHtml(text: string): string {
  * reconciliation, Webhook ingestion, Google OAuth, recent history, and failure alerts.
  */
 export class EventSourceService {
+  readonly gmail: GmailGrants;
   constructor(
     private readonly ctx: ImContext,
     private readonly deliveries: EventDeliveryLoop,
-  ) {}
+  ) { this.gmail = new GmailGrants(ctx); }
 
   /** Authorize an owner-only read or write against a global-mode Agent. */
   authorizeAgent(user: Row, agentId: string, requireOnline: boolean): Row {
@@ -167,7 +169,7 @@ export class EventSourceService {
     if (user.username.startsWith('agent:') || user.owner_id !== profile!.owner_id) {
       fail(403, 'agent_owner_required');
     }
-    if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', agentId)) {
+    if (one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", agentId)) {
       fail(409, 'agent_deletion_requested');
     }
     if (profile!.work_mode !== 'global') {
@@ -292,6 +294,12 @@ export class EventSourceService {
     return 1;
   }
 
+  private manifestCredential(row: Row) {
+    if (!row.secret_envelope_json) return { secret_envelope: null };
+    const { oauth_client_id, ...secret_envelope } = JSON.parse(row.secret_envelope_json);
+    return { secret_envelope, ...(oauth_client_id ? { oauth_client_id } : {}) };
+  }
+
   private buildManifest(nodeId: string, ownerId: string): EventSourceManifest {
     const head = one(this.ctx.db, 'SELECT manifest_revision FROM event_source_manifest_heads WHERE node_id=?', nodeId);
     const manifestRevision = Number(head?.manifest_revision ?? 0);
@@ -309,7 +317,7 @@ export class EventSourceService {
       enabled: row.enabled === 1,
       config: JSON.parse(row.config_json || '{}'),
       secret_key_id: row.secret_key_id ?? null,
-      secret_envelope: row.secret_envelope_json ? JSON.parse(row.secret_envelope_json) : null,
+      ...this.manifestCredential(row),
       secret_revision: Number(row.secret_revision),
       source_revision: Number(row.source_revision),
     }));
@@ -341,6 +349,7 @@ export class EventSourceService {
     if (!this.ctx.gateway.nodes.has(nodeId)) return;
     if (!one(this.ctx.db, 'SELECT 1 FROM node_credential_keys WHERE node_id=?', nodeId)) return;
     const manifest = this.buildManifest(nodeId, ownerId);
+    if (manifest.sources.some(item => item.secret_envelope?.version === 2) && !supportsSealedSecrets(this.ctx, nodeId)) return;
     this.ctx.gateway.send(nodeId, { type: 'event_source.reconcile', payload: manifest });
   }
 
@@ -357,8 +366,7 @@ export class EventSourceService {
         nodeId,
       );
       if (hasAny) {
-        const manifest = this.buildManifest(nodeId, node.owner_id);
-        this.ctx.gateway.send(nodeId, { type: 'event_source.reconcile', payload: manifest });
+        this.pushManifest(nodeId, node.owner_id);
       }
     }
     this.deliveries.onNodeConnected(nodeId);
@@ -372,17 +380,23 @@ export class EventSourceService {
     sourceType: EventSourceType,
     secretRevision: number,
     secret: Record<string, string>,
+    config: Row,
+    forceV2 = false,
   ): { keyId: string; envelopeJson: string } {
-    const keyRow = one(this.ctx.db, 'SELECT key_id, public_key FROM node_credential_keys WHERE node_id=?', nodeId);
+    const keyRow = one(this.ctx.db, 'SELECT key_id, public_key FROM node_credential_keys WHERE node_id=? AND owner_id=?', nodeId, ownerId);
     if (!keyRow) fail(503, { code: 'node_credential_key_unavailable', message: '节点尚未注册加密公钥，请稍后重试' });
-    const envelope = sealEventSourceSecret(keyRow.public_key, secret, {
+    const aad = {
       owner_id: ownerId,
       node_id: nodeId,
       agent_id: agentId,
       source_id: sourceId,
       source_type: sourceType,
       secret_revision: secretRevision,
-    });
+    };
+    const envelope = forceV2 || supportsSealedSecrets(this.ctx, nodeId)
+      ? { ...sealSecret(keyRow.public_key, 'event-source', secret, eventSecretAad(aad, keyRow.key_id, config, secret.client_id)),
+        ...(sourceType === 'gmail' ? { oauth_client_id: secret.client_id } : {}) }
+      : sealEventSourceSecret(keyRow.public_key, secret, aad);
     return { keyId: String(keyRow.key_id), envelopeJson: JSON.stringify(envelope) };
   }
 
@@ -403,6 +417,7 @@ export class EventSourceService {
   create(
     profile: Row,
     input: Row,
+    onCreated?: (sourceId: string) => void,
   ): { source: EventSourceView; webhook_token?: string } {
     const sourceType = String(input.source_type ?? '') as EventSourceType;
     if (!EVENT_SOURCE_TYPES.includes(sourceType)) {
@@ -414,11 +429,28 @@ export class EventSourceService {
     }
     const config = validateSourceConfig(sourceType, input.config);
     const secret = normalizeSecretMap(input.secret);
-    const sourceId = `es_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+    if (secret && Object.keys(secret).length) requireLegacySecrets();
+    const sourceId = input.source_id ?? `es_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
     const at = now();
     let webhookToken: string | undefined;
 
+    let duplicate = false;
     const row = transaction(this.ctx.db, () => {
+      if (input.envelope) {
+        checkEventTarget(this.ctx, profile, input as EventTarget);
+        if (input.secret_revision !== 1 || sourceType !== 'local_plugin') fail(422, 'invalid_secret_revision');
+        if (one(this.ctx.db, 'SELECT 1 FROM agent_event_source_removals WHERE source_id=?', sourceId)) fail(409, 'event_source_removed');
+        const existing = one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', sourceId);
+        if (existing) {
+          if (existing.owner_id !== profile.owner_id || existing.agent_id !== profile.agent_id || existing.node_id !== profile.node_id
+            || existing.source_revision !== 1 || existing.display_name !== displayName || existing.enabled !== Number(input.enabled ?? true)
+            || existing.config_json !== JSON.stringify(config) || existing.secret_envelope_json !== JSON.stringify(input.envelope)) {
+            fail(409, 'event_source_revision_conflict');
+          }
+          duplicate = true;
+          return existing;
+        }
+      }
       let secretEnvelopeJson: string | null = null;
       let secretKeyId: string | null = null;
       let secretRevision = 0;
@@ -432,6 +464,10 @@ export class EventSourceService {
         tokenHash = generated.hash;
         tokenSalt = generated.salt;
         tokenPreview = generated.preview;
+      } else if (input.envelope) {
+        secretRevision = 1;
+        secretKeyId = input.key_id;
+        secretEnvelopeJson = JSON.stringify(input.envelope);
       } else if (secret && Object.keys(secret).length > 0) {
         secretRevision = 1;
         const sealed = this.sealForNode(
@@ -442,6 +478,7 @@ export class EventSourceService {
           sourceType,
           secretRevision,
           secret,
+          config,
         );
         secretKeyId = sealed.keyId;
         secretEnvelopeJson = sealed.envelopeJson;
@@ -497,16 +534,18 @@ export class EventSourceService {
           at,
         );
 
+      onCreated?.(sourceId);
       this.bumpManifestHead(profile.node_id, profile.owner_id);
       return one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', sourceId)!;
     });
 
+    if (duplicate) return { source: this.view(row) };
     this.pushManifest(profile.node_id, profile.owner_id);
     this.broadcastStatusChanged(profile.owner_id, profile.agent_id, sourceId);
     return { source: this.view(row), ...(webhookToken ? { webhook_token: webhookToken } : {}) };
   }
 
-  update(profile: Row, sourceId: string, input: Row): { source: EventSourceView } {
+  async update(profile: Row, sourceId: string, input: Row, confirm?: () => void): Promise<{ source: EventSourceView }> {
     const existing = one(
       this.ctx.db,
       'SELECT * FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
@@ -518,7 +557,15 @@ export class EventSourceService {
     if (input.source_type !== undefined && input.source_type !== existing.source_type) {
       fail(422, { code: 'source_type_immutable', message: '事件源类型创建后不可修改' });
     }
+    if (existing.node_id !== profile.node_id) fail(409, 'event_source_binding_changed');
     if (input.expected_revision !== undefined && Number(input.expected_revision) !== Number(existing.source_revision)) {
+      if (input.envelope && input.expected_revision + 1 === existing.source_revision
+        && existing.secret_revision === input.secret_revision && existing.secret_envelope_json === JSON.stringify(input.envelope)
+        && existing.display_name === input.display_name.trim() && existing.config_json === JSON.stringify(validateSourceConfig(existing.source_type, input.config))
+        && (input.enabled === undefined || Number(input.enabled) === existing.enabled)) {
+        checkEventTarget(this.ctx, profile, input as EventTarget);
+        return { source: this.view(existing) };
+      }
       fail(409, { code: 'event_source_revision_conflict', current_revision: Number(existing.source_revision) });
     }
 
@@ -533,20 +580,57 @@ export class EventSourceService {
       ? validateSourceConfig(sourceType, input.config)
       : JSON.parse(existing.config_json || '{}');
     const enabled = typeof input.enabled === 'boolean' ? (input.enabled ? 1 : 0) : Number(existing.enabled);
-    const secretMode = input.secret_mode ?? (input.secret !== undefined ? 'replace' : 'keep');
+    const previousConfig = JSON.parse(existing.config_json);
+    const previousEnvelope = JSON.parse(existing.secret_envelope_json ?? 'null');
+    if (sourceType === 'gmail' && previousEnvelope) {
+      // The mailbox is determined only by the OAuth exchange, never an editable filter.
+      if (previousConfig.account_email) config.account_email = previousConfig.account_email;
+      else delete config.account_email;
+    }
+    const secretMode = input.secret_mode ?? (input.secret !== undefined || input.envelope ? 'replace' : 'keep');
     if (!['keep', 'replace'].includes(String(secretMode))) {
       fail(422, { code: 'invalid_secret_mode', message: 'secret_mode 必须为 keep 或 replace' });
     }
     const replacementSecret = secretMode === 'replace' ? normalizeSecretMap(input.secret) : undefined;
+    if (input.secret && Object.keys(input.secret).length) requireLegacySecrets();
+    if (input.envelope && (sourceType !== 'local_plugin' || input.secret_revision !== existing.secret_revision + 1)) fail(409, 'invalid_secret_revision');
+    let resealed: Row | undefined;
+    if (secretMode === 'keep' && previousEnvelope && sourceType === 'local_plugin'
+      && sortedJsonUtf8(eventSourceConsumer(sourceType, config)) !== sortedJsonUtf8(eventSourceConsumer(sourceType, previousConfig))
+      && (previousEnvelope.version === 2 || supportsSealedSecrets(this.ctx, profile.node_id))) {
+      const target = { node_id: profile.node_id, key_id: existing.secret_key_id, node_epoch: this.ctx.gateway.nodes.get(profile.node_id)!.node_epoch };
+      checkEventTarget(this.ctx, profile, target);
+      const { envelope } = await this.ctx.gateway.request(profile.node_id, 'node.event_source.reseal', {
+        agent_id: profile.agent_id, source_id: sourceId, key_id: target.key_id,
+        source_revision: existing.source_revision, secret_revision: existing.secret_revision, config: localPluginConfigSchema.parse(config),
+      });
+      if (!envelope) fail(409, 'event_source_reseal_failed');
+      resealed = { ...target, envelope };
+    }
     const at = now();
 
     const updated = transaction(this.ctx.db, () => {
+      const current = one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=? AND node_id=?',
+        sourceId, profile.agent_id, profile.owner_id, profile.node_id);
+      if (!current || current.source_revision !== existing.source_revision) fail(409, 'event_source_revision_conflict');
+      if (resealed || input.envelope) {
+        const owner = one(this.ctx.db, 'SELECT * FROM agent_profiles WHERE agent_id=? AND owner_id=? AND node_id=?',
+          profile.agent_id, profile.owner_id, profile.node_id);
+        if (!agentAvailable(this.ctx.db, owner) || owner?.work_mode !== 'global'
+          || one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", profile.agent_id)) fail(409, 'agent_unavailable');
+        requireSettingsNodeOnline(this.ctx, profile);
+        checkEventTarget(this.ctx, profile, (resealed ?? input) as EventTarget);
+      }
       let secretEnvelopeJson: string | null = existing.secret_envelope_json ?? null;
       let secretKeyId: string | null = existing.secret_key_id ?? null;
       let secretRevision = Number(existing.secret_revision);
       const nextSourceRevision = Number(existing.source_revision) + 1;
 
-      if (secretMode === 'replace') {
+      if (resealed || input.envelope) {
+        secretRevision += 1;
+        secretEnvelopeJson = JSON.stringify((resealed ?? input).envelope);
+        secretKeyId = (resealed ?? input).key_id;
+      } else if (secretMode === 'replace') {
         secretRevision += 1;
         if (replacementSecret && Object.keys(replacementSecret).length > 0) {
           const sealed = this.sealForNode(
@@ -557,6 +641,8 @@ export class EventSourceService {
             sourceType,
             secretRevision,
             replacementSecret,
+            config,
+            previousEnvelope?.version === 2,
           );
           secretKeyId = sealed.keyId;
           secretEnvelopeJson = sealed.envelopeJson;
@@ -585,6 +671,11 @@ export class EventSourceService {
           sourceId,
         );
 
+      confirm?.();
+      if (enabled && sourceType !== 'webhook') {
+        this.ctx.db.prepare(`UPDATE agent_event_source_status SET runtime_state='starting', error_code=NULL, error_message=NULL,
+          observed_revision=?, received_at=? WHERE source_id=?`).run(nextSourceRevision, at, sourceId);
+      }
       if (enabled === 0) {
         this.ctx.db
           .prepare("UPDATE agent_event_deliveries SET status='dropped_disabled', delivered_at=? WHERE source_id=? AND status='queued'")
@@ -723,154 +814,30 @@ export class EventSourceService {
     return { ok: result.ok, ...(result.error ? { error: result.error } : {}) };
   }
 
-  /** Create a short-lived anti-replay OAuth state and return the Google authorization URL. */
-  startGmailOAuth(profile: Row, sourceId: string, redirectOrigin?: string): { authorize_url: string; state: string } {
-    const clientId = process.env.NANO_GOOGLE_OAUTH_CLIENT_ID?.trim();
-    const clientSecret = process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET?.trim();
-    if (!clientId || !clientSecret) {
-      fail(503, {
-        code: 'gmail_oauth_not_configured',
-        message: '服务端尚未配置 Google OAuth 凭据（NANO_GOOGLE_OAUTH_CLIENT_ID / NANO_GOOGLE_OAUTH_CLIENT_SECRET）。',
-      });
-    }
-    const source = one(
-      this.ctx.db,
-      'SELECT * FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
-      sourceId,
-      profile.agent_id,
-      profile.owner_id,
-    );
-    if (!source) fail(404, 'event_source_not_found');
-    if (source.source_type !== 'gmail') fail(422, { code: 'not_a_gmail_source', message: '该事件源不是 Gmail 类型' });
-
-    let safeRedirectOrigin: string | null = null;
-    if (redirectOrigin) {
-      try {
-        const candidate = new URL(redirectOrigin);
-        const pub = new URL(this.ctx.publicUrl);
-        const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(candidate.hostname);
-        if ((candidate.protocol === 'http:' || candidate.protocol === 'https:') && (candidate.origin === pub.origin || isLoopback)) {
-          safeRedirectOrigin = candidate.origin;
-        }
-      } catch {
-        safeRedirectOrigin = null;
-      }
-    }
-
-    const stateToken = randomBytes(24).toString('base64url');
-    const at = now();
-    const expiresAt = new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString();
-    this.ctx.db
-      .prepare(
-        `INSERT INTO oauth_pending_states(state_token,owner_id,agent_id,node_id,source_id,provider,redirect_origin,expires_at,created_at)
-         VALUES(?,?,?,?,?,'gmail',?,?,?)`,
-      )
-      .run(stateToken, profile.owner_id, profile.agent_id, profile.node_id, sourceId, safeRedirectOrigin, expiresAt, at);
-
-    const authBase = (process.env.NANO_GOOGLE_OAUTH_AUTH_URL ?? 'https://accounts.google.com/o/oauth2/v2/auth').trim();
-    const callbackUrl = `${this.ctx.publicUrl.replace(/\/$/, '')}/oauth/gmail/callback`;
-    const url = new URL(authBase);
-    url.searchParams.set('client_id', clientId);
-    url.searchParams.set('redirect_uri', callbackUrl);
-    url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', 'https://www.googleapis.com/auth/gmail.readonly');
-    url.searchParams.set('access_type', 'offline');
-    url.searchParams.set('prompt', 'consent');
-    url.searchParams.set('state', stateToken);
-    return { authorize_url: url.toString(), state: stateToken };
-  }
-
-  /** Verify anti-replay state, exchange authorization code, seal refresh_token for Node, and reconcile. */
-  async handleGmailOAuthCallback(code: string | undefined, state: string | undefined, oauthError?: string): Promise<{ redirectUrl: string }> {
-    const at = now();
-    if (!state) fail(400, 'missing_oauth_state');
-
-    const pending = transaction(this.ctx.db, () => {
-      const row = one(
-        this.ctx.db,
-        'SELECT * FROM oauth_pending_states WHERE state_token=? AND consumed_at IS NULL AND expires_at>?',
-        state,
-        at,
-      );
-      if (!row) return undefined;
-      const changed = this.ctx.db
-        .prepare('UPDATE oauth_pending_states SET consumed_at=? WHERE state_token=? AND consumed_at IS NULL')
-        .run(at, state).changes;
-      return changed ? row : undefined;
-    });
-
-    if (!pending) fail(400, { code: 'invalid_or_expired_oauth_state', message: '授权会话已失效或已使用，请回到设置页重新发起授权。' });
-
-    const baseTarget = (pending.redirect_origin || this.ctx.publicUrl).replace(/\/$/, '');
-    const failRedirect = (reason: string) => ({
-      redirectUrl: `${baseTarget}/settings/agents/${encodeURIComponent(pending.agent_id)}?view=events&oauth=error&reason=${encodeURIComponent(reason)}`,
-    });
-
-    if (oauthError) return failRedirect(oauthError);
-    if (!code) return failRedirect('missing_code');
-
-    const clientId = process.env.NANO_GOOGLE_OAUTH_CLIENT_ID?.trim();
-    const clientSecret = process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET?.trim();
-    if (!clientId || !clientSecret) return failRedirect('gmail_oauth_not_configured');
-
-    const tokenUrl = (process.env.NANO_GOOGLE_OAUTH_TOKEN_URL ?? 'https://oauth2.googleapis.com/token').trim();
-    const callbackUrl = `${this.ctx.publicUrl.replace(/\/$/, '')}/oauth/gmail/callback`;
-    const tokenRes = await fetch(tokenUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code,
-        client_id: clientId,
-        client_secret: clientSecret,
-        redirect_uri: callbackUrl,
-        grant_type: 'authorization_code',
-      }),
-    });
-    if (!tokenRes.ok) return failRedirect(`token_exchange_${tokenRes.status}`);
-    const tokenData = gmailReplies.token.parse(await tokenRes.json());
-    if (!tokenData.refresh_token) return failRedirect('missing_refresh_token');
-
-    let accountEmail: string | undefined;
-    if (tokenData.access_token) {
-      const apiBase = (process.env.NANO_GMAIL_API_BASE_URL ?? 'https://gmail.googleapis.com/gmail/v1').replace(/\/$/, '');
-      try {
-        const profRes = await fetch(`${apiBase}/users/me/profile`, {
-          headers: { authorization: `Bearer ${tokenData.access_token}` },
-        });
-        if (profRes.ok) {
-          const prof = gmailReplies.profile.parse(await profRes.json());
-          if (typeof prof.emailAddress === 'string' && prof.emailAddress.trim()) {
-            accountEmail = prof.emailAddress.trim();
-          }
-        }
-      } catch { /* non-fatal; driver will discover email on bootstrap */ }
-    }
+  /** Both legacy and PKCE exchanges must still own the latest attempt at commit time. */
+  async handleGmailOAuthCallback(code?: string, state?: string, oauthError?: string): Promise<{ redirectUrl: string }> {
+    const attempt = state && this.gmail.consume(state);
+    if (!attempt) fail(400, 'invalid_or_expired_oauth_state');
+    const { grant } = attempt;
+    const baseTarget = (attempt.redirectOrigin || this.ctx.publicUrl).replace(/\/$/, '');
+    const failed = { redirectUrl: `${baseTarget}/settings/agents/${encodeURIComponent(grant.agent_id)}?view=events&oauth=error&reason=authorization_failed` };
+    if (!code || oauthError) return failed;
+    const credential = await this.gmail.exchange(attempt, code).catch(() => undefined);
+    if (!credential) return failed;
 
     const updated = transaction(this.ctx.db, () => {
-      const source = one(
-        this.ctx.db,
-        'SELECT * FROM agent_event_sources WHERE source_id=? AND owner_id=?',
-        pending.source_id,
-        pending.owner_id,
-      );
-      if (!source) return undefined;
-      const nextSecretRev = Number(source.secret_revision) + 1;
-      const nextSourceRev = Number(source.source_revision) + 1;
-      const sealed = this.sealForNode(
-        source.node_id,
-        source.owner_id,
-        source.agent_id,
-        source.source_id,
-        'gmail',
-        nextSecretRev,
-        {
-          refresh_token: tokenData.refresh_token!,
-          client_id: clientId,
-          client_secret: clientSecret,
-        },
-      );
-      const cfg = JSON.parse(source.config_json || '{}');
-      if (accountEmail) cfg.account_email = accountEmail;
+      if (!this.gmail.current(grant)) return;
+      const source = one(this.ctx.db, 'SELECT * FROM agent_event_sources WHERE source_id=?', grant.source_id)!;
+      const nextSecretRev = grant.secret_revision + 1;
+      const nextSourceRev = grant.source_revision + 1;
+      const at = now();
+      const cfg = JSON.parse(source.config_json);
+      if (credential.accountEmail) cfg.account_email = credential.accountEmail;
+      else delete cfg.account_email;
+      const sealed = credential.envelope
+        ? { keyId: grant.key_id, envelopeJson: JSON.stringify({ ...credential.envelope, oauth_client_id: grant.client_id }) }
+        : this.sealForNode(grant.node_id, grant.owner_id, grant.agent_id, grant.source_id, 'gmail',
+          nextSecretRev, credential.legacy!, cfg, JSON.parse(source.secret_envelope_json ?? 'null')?.version === 2);
       this.ctx.db
         .prepare(
           `UPDATE agent_event_sources
@@ -890,7 +857,7 @@ export class EventSourceService {
       return source;
     });
 
-    if (!updated) return failRedirect('event_source_not_found');
+    if (!updated) return failed;
     this.pushManifest(updated.node_id, updated.owner_id);
     this.broadcastStatusChanged(updated.owner_id, updated.agent_id, updated.source_id);
     return {
@@ -936,7 +903,7 @@ export class EventSourceService {
       recordRejection(source);
       fail(403, { code: 'event_source_disabled', message: '该事件源已停用' });
     }
-    if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', source.agent_id)) {
+    if (one(this.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", source.agent_id)) {
       fail(409, { code: 'agent_deletion_requested', message: '目标 Agent 正在删除' });
     }
     const lc = lifecycle(this.ctx.db, source.agent_id);
@@ -1074,7 +1041,7 @@ export class EventSourceService {
       frame.source_id,
       nodeId,
     );
-    if (!source) return { outcome: 'ignored' };
+    if (!source || frame.observed_revision < source.source_revision || frame.agent_id !== source.agent_id) return { outcome: 'ignored' };
     const at = now();
 
     let ignored = false;
@@ -1093,7 +1060,7 @@ export class EventSourceService {
         ignored = true;
         return;
       }
-      if (frame.account_email && source.source_type === 'gmail') {
+      if (frame.account_email && source.source_type === 'gmail' && JSON.parse(source.secret_envelope_json ?? 'null')?.version !== 2) {
         const cfg = JSON.parse(source.config_json || '{}');
         if (cfg.account_email !== frame.account_email) {
           cfg.account_email = frame.account_email;
@@ -1206,7 +1173,9 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
-    const result = service.create(profile, body(req));
+    const parsed = eventHttp.create.bodySchema.safeParse(body(req));
+    if (!parsed.success) fail(422, 'invalid_event_source');
+    const result = service.create(profile, parsed.data);
     return reply.code(201).send(result);
   }});
 
@@ -1214,7 +1183,25 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
-    return service.update(profile, params(req).source_id, body(req));
+    const parsed = eventHttp.update.bodySchema.safeParse(body(req));
+    if (!parsed.success) fail(422, 'invalid_event_source');
+    return service.update(profile, params(req).source_id, parsed.data);
+  }});
+
+  app.route({ ...jsonRouteOptions(eventHttp.createSealed), handler: async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const profile = service.authorizeAgent(ctx.identity.authenticateRequest(req), params(req).agent_id, true);
+    const parsed = eventHttp.createSealed.bodySchema.safeParse(body(req));
+    if (!parsed.success) fail(422, 'invalid_event_source');
+    return reply.code(201).send(service.create(profile, parsed.data));
+  }});
+
+  app.route({ ...jsonRouteOptions(eventHttp.updateSealed), handler: async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const profile = service.authorizeAgent(ctx.identity.authenticateRequest(req), params(req).agent_id, true);
+    const parsed = eventHttp.updateSealed.bodySchema.safeParse(body(req));
+    if (!parsed.success) fail(422, 'invalid_event_source');
+    return service.update(profile, params(req).source_id, parsed.data);
   }});
 
   app.route({ ...jsonRouteOptions(eventHttp.remove), handler: async (req, reply) => {
@@ -1251,7 +1238,16 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-    return service.startGmailOAuth(profile, params(req).source_id, origin);
+    if (!eventHttp.oauthStart.bodySchema.safeParse(body(req)).success) fail(422, 'invalid_authorization');
+    return service.gmail.start(profile, params(req).source_id, origin);
+  }});
+
+  app.route({ ...jsonRouteOptions(eventHttp.oauthStartSealed), handler: async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const profile = service.authorizeAgent(ctx.identity.authenticateRequest(req), params(req).agent_id, true);
+    const parsed = eventHttp.oauthStartSealed.bodySchema.safeParse(body(req));
+    if (!parsed.success) fail(422, 'invalid_authorization');
+    return service.gmail.start(profile, params(req).source_id, req.headers.origin, parsed.data);
   }});
 
   app.route({
@@ -1285,8 +1281,8 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
           typeof q.error === 'string' ? q.error : undefined,
         );
         return reply.redirect(redirectUrl);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Google 授权回调失败';
+      } catch {
+        const message = '授权会话已失效或已使用，请回到设置页重新发起授权。';
         return reply
           .code(400)
           .type('text/html; charset=utf-8')

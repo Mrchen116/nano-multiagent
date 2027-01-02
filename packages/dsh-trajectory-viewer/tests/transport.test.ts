@@ -41,14 +41,16 @@ describe("read-only native viewer transport", () => {
     for (const endpoint of ["session/prompt", "session/cancel", "session/create", "session/rename", "commands/execute", "settings/set", "unknown/read"]) {
       await expect(c.transport.rpc.call("/api", endpoint, payload)).rejects.toThrow(/read.only/i);
     }
-    await expect(c.transport.rpc.call("/rpc", "session/page", payload)).rejects.toThrow(/read.only/i);
+    await expect(c.transport.rpc.call("/rpc", "session/events", payload)).rejects.toThrow(/read.only/i);
     expect(c.messages).toEqual([]);
     const sent = c.nextMessage();
-    const result = c.transport.rpc.call("/api", "session/page", payload);
+    const params = { args: { request: { ...payload.args.request, throughSeq: 31, beforeSeq: 22, maxMessages: 5 } } };
+    const result = c.transport.rpc.call("/api", "session/events", params);
     const request = await sent;
-    expect(request).toMatchObject({ type: "call", method: "session/page", params: payload });
-    c.respond(request, { ok: true, value: { records: [], hasMore: false } });
-    await expect(result).resolves.toEqual({ ok: true, value: { records: [], hasMore: false } });
+    expect(request).toMatchObject({ type: "call", method: "session/page", params });
+    const page = { cursor: 31, records: [{ type: 'event', event: { seq: 21, time: 100, type: 'turn/start', data: { turn: 3 } } }], hasMore: true };
+    c.respond(request, { ok: true, value: page });
+    await expect(result).resolves.toEqual({ ok: true, value: page });
     const toolStream = c.transport.rpc.open!("/api", "toolResults/watch", { args: { request: { sessionId: "selected", seq: 3 } } }, new AbortController().signal)[Symbol.asyncIterator]();
     const openedToolWatch = c.nextMessage();
     const firstToolFrame = toolStream.next();
@@ -68,10 +70,10 @@ describe("read-only native viewer transport", () => {
     await expect(fresh).resolves.toEqual({ok:true,value:{items:[]}});
   });
 
-  it('does not satisfy a differently scoped request from the prepared catalog', async () => {
+  it.each([{request:{sessionId:'other'}}, {_request:{cursor:'next-page'}}])('does not satisfy a differently scoped request from the prepared catalog: %o', async args => {
     const c=channel({capturedAt:Date.now(),result:{ok:true,value:{items:[{sessionId:'selected'}]}}});
     const sent=c.nextMessage();
-    const result=c.transport.rpc.call('/api','session/list',{args:{request:{sessionId:'other'}}});
+    const result=c.transport.rpc.call('/api','session/list',{args});
     const denied=expect(result).rejects.toThrow('scope');
     c.fail(await sent,'scope');await denied;
   });
@@ -156,7 +158,7 @@ describe("read-only native viewer transport", () => {
     expect(await released).toMatchObject({ type: "abort", streamId: "large" });
 
     const sent = c.nextMessage();
-    const page = c.transport.rpc.call("/api", "session/page", payload);
+    const page = c.transport.rpc.call("/api", "session/events", payload);
     const request = await sent;
     const response = { type: "result", requestId: request.requestId, value: { ok: true, value: opening } };
     for (const part of encodeTrajectoryValue(response)) c.send(part);

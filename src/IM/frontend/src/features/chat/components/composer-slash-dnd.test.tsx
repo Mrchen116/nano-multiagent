@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import "../../../i18n";
 import type { MentionCandidate } from "../chat-types";
 import { ChatComposer } from "./chat-composer";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import type { DraftMention } from "./composer-mentions";
+import { setComposerCaretOffset } from "./composer-test-helpers";
 import {
   filterSlashCandidates,
   matchSlashTrigger,
@@ -158,7 +160,7 @@ describe("ChatComposer @Agent / chaining and empty-match Enter", () => {
   it("preserves leading @Agent mention, avoids duplicate @Agent on /effort, and shifts trailing mentions", async () => {
     const user = userEvent.setup();
     const onDraftPatch = vi.fn();
-    const inputRef = createRef<HTMLTextAreaElement>();
+    const inputRef = createRef<ChatComposerHandle>();
     const initialDraft = "@Plan Two /eff @Reviewer";
     const initialMentions: DraftMention[] = [
       { label: "@Plan Two", type: "user", target_id: "u_coder", start: 0, end: 9 },
@@ -193,10 +195,9 @@ describe("ChatComposer @Agent / chaining and empty-match Enter", () => {
       />,
     );
 
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.focus();
-    textarea.setSelectionRange(14, 14);
-    fireEvent.select(textarea);
+    const textbox = screen.getByRole("textbox");
+    textbox.focus();
+    setComposerCaretOffset(textbox, 14);
 
     // Only Plan Two's /effort should be shown.
     const effortOption = await screen.findByRole("option", { name: /\/effort/ });
@@ -217,7 +218,7 @@ describe("ChatComposer @Agent / chaining and empty-match Enter", () => {
 
   it("submits normally on desktop Enter when slash picker has zero matches instead of deadlocking", () => {
     const onSubmit = vi.fn();
-    const inputRef = createRef<HTMLTextAreaElement>();
+    const inputRef = createRef<ChatComposerHandle>();
     render(
       <ChatComposer
         draftScopeKey="conv-1"
@@ -267,7 +268,7 @@ describe("ChatComposer dynamic /new filtering and directControlCommand gating", 
     singleThreadAgentIds: ReadonlySet<string>;
     conversationAgentIds: readonly string[];
   }) {
-    const inputRef = createRef<HTMLTextAreaElement>();
+    const inputRef = createRef<ChatComposerHandle>();
     return render(
       <ChatComposer
         draftScopeKey="conv-filter"
@@ -310,7 +311,7 @@ describe("ChatComposer dynamic /new filtering and directControlCommand gating", 
     expect(screen.getByText("/compact")).toBeInTheDocument();
     expect(screen.queryByText("/new")).not.toBeInTheDocument();
 
-    const inputRef = createRef<HTMLTextAreaElement>();
+    const inputRef = createRef<ChatComposerHandle>();
     rerender(
       <ChatComposer
         draftScopeKey="conv-filter"

@@ -1,6 +1,6 @@
 /** An operation on one task's target, prepared by a trusted backend before review. */
 export interface PreparedAction {
-  access: 'observe' | 'review' | 'system_clipboard';
+  access: 'observe' | 'review' | 'foreground' | 'system_clipboard';
   evidence: string;
   window?: { title: string; candidates: number };
   run(signal: AbortSignal): Promise<ComputerContent[]>;

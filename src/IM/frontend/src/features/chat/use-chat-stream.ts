@@ -7,6 +7,7 @@ import { getConversation, listConversations, type ListMessagesResult } from "./c
 import { toChatWsEvent } from "./chat-stream-reducer";
 import {
   patchPendingChatReads,
+  patchSettledChatReads,
   refreshChatQueries,
   scheduleChatList,
   updateUnreadThreads
@@ -19,11 +20,14 @@ import { subscribeUserStream } from "../../realtime/user-stream";
 import type { Conversation, Message } from "./chat-types";
 import { reconcileConfirmedMessages } from "./optimistic-send-store";
 import {
+  clearComposerConversationDraft,
   composerStoreFor,
   readingPositionStoreFor,
   forgetComposerConversation,
   restoreComposerMembership
 } from "./components/composer-draft-store";
+import { removeConversationFromCache } from "./chat-list-cache";
+import { clearLocalUnreadFeedback } from "../notifications/local-unread-feedback";
 import { useChatHistory } from "./use-chat-history";
 import { isAccessDenied, useChatVisit } from "./use-chat-visit";
 import type { DesktopHistorySession } from "./desktop-history-session";
@@ -38,6 +42,7 @@ export type ChatWorkspaceError = {
 interface ChatStreamOptions {
   conversationId: string | undefined;
   conversationIdRef: RefObject<string | undefined>;
+  openThreadIdRef?: RefObject<string | null>;
   access: ReturnType<typeof useChatVisit>["access"];
   events: ReturnType<typeof useChatHistory>["events"];
   desktopHistory: DesktopHistorySession | null;
@@ -47,7 +52,7 @@ interface ChatStreamOptions {
 }
 
 export function useChatStream({
-  conversationId, conversationIdRef, access, events, desktopHistory, readingPositions,
+  conversationId, conversationIdRef, openThreadIdRef, access, events, desktopHistory, readingPositions,
   setShowGroupSettings, setWorkspaceError
 }: ChatStreamOptions) {
   const navigate = useNavigate();
@@ -127,7 +132,7 @@ export function useChatStream({
     let detailOk = false;
     const priority = gate || !queryClient.getQueryData(key) ? "high" : undefined;
     try {
-      await queryClient.fetchQuery({
+      const detail = await queryClient.fetchQuery({
         queryKey: key,
         queryFn: ({signal}) => getConversation(active, signal, priority),
         staleTime: 0,
@@ -135,6 +140,9 @@ export function useChatStream({
       });
       if (current()) {
         detailOk = true;
+        if (detail.can_write !== false && !detail.dissolved_at) {
+          restoreComposerMembership(composerStoreFor(account), [active]);
+        }
       }
     } catch (error) {
       if (current() && isAccessDenied(error)) {
@@ -182,6 +190,40 @@ export function useChatStream({
           if (typeof id === "string" && typeof revision === "number" && observeExecutionCleanup(id, revision)) {
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", id] });
+          }
+          return;
+        }
+        if (event.eventType === "conversation.hidden") {
+          const id = event.payload.conversation_id;
+          if (typeof id === "string") {
+            const account = useAuthStore.getState().user?.id ?? null;
+            queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== id));
+            if (account) void removeConversationFromCache(account, id);
+            clearLocalUnreadFeedback(id);
+            clearComposerConversationDraft(composerStoreFor(account), id);
+            void desktopHistory?.invalidate({ action: "forget", conversation_id: id }).catch(() => {});
+            queryClient.setQueryData<Conversation>(["chat", "conversation-detail", id, account], chat => chat && {
+              ...chat, is_hidden: true, is_pinned: false, unread_count: 0, main_unread_count: 0, unread_thread_count: 0,
+            });
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: id }));
+            }
+            if (id === conversationIdRef.current) {
+              setShowGroupSettings(false);
+              setUnreadThreads([]);
+              navigate("/chat", { replace: true });
+            }
+          }
+          return;
+        }
+        if (event.eventType === "conversation.unhidden") {
+          const id = event.payload.conversation_id;
+          if (typeof id === "string") {
+            const account = useAuthStore.getState().user?.id ?? null;
+            queryClient.setQueryData<Conversation>(["chat", "conversation-detail", id, account], chat => chat && {
+              ...chat, is_hidden: false,
+            });
+            scheduleChatList(queryClient, true);
           }
           return;
         }
@@ -268,26 +310,35 @@ export function useChatStream({
           }
           return;
         }
-        if (event.eventType === "conversation.read" && event.payload.conversation_id === conversationIdRef.current) {
+        if (event.eventType === "conversation.read") {
+          const readCid = event.payload.conversation_id;
           const readRoot = event.payload.thread_root_message_id;
-          if (typeof readRoot === "string" && readRoot) {
+          if (typeof readCid === "string" && readCid && typeof readRoot === "string" && readRoot) {
             const remaining = typeof event.payload.thread_unread_count === "number"
               ? Math.max(0, Math.trunc(event.payload.thread_unread_count))
               : 0;
-            dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
             const counts = new Map([[readRoot, remaining]]);
-            threadRefresh.read(readRoot, remaining);
-            setUnreadThreads(rows => updateUnreadThreads(rows, counts));
-            patchPendingChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", conversationIdRef.current] }, page => ({
+            const patchPage = (page: ListMessagesResult): ListMessagesResult => ({
               ...page,
               unread_threads: page.unread_threads && updateUnreadThreads(page.unread_threads, counts),
               items: page.items.map(item => item.type === "message" && item.message.id === readRoot && item.message.thread
                 ? { ...item, message: { ...item.message, thread: { ...item.message.thread, unread_count: remaining } } }
                 : item),
-            }));
+            });
+            if (readCid === conversationIdRef.current) {
+              dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
+              threadRefresh.read(readRoot, remaining);
+              setUnreadThreads(rows => updateUnreadThreads(rows, counts));
+            }
+            patchPendingChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", readCid] }, patchPage);
+            patchSettledChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", readCid] }, patchPage);
           }
         }
         const threadRoot = event.payload.thread_root_message_id;
+        const isViewingOpenThread =
+          typeof threadRoot === "string"
+          && event.payload.conversation_id === conversationIdRef.current
+          && openThreadIdRef?.current === threadRoot;
         if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
             ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
           const changedId = event.payload.message_id;
@@ -298,7 +349,7 @@ export function useChatStream({
           const activeCid = conversationIdRef.current;
           if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
             threadRefresh.schedule(activeCid, threadRoot);
-            scheduleChatList(queryClient);
+            scheduleChatList(queryClient, !isViewingOpenThread);
           }
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
@@ -340,8 +391,9 @@ export function useChatStream({
           // 注：message_created（下划线）是 _helpers.py 内的历史 DB 行识别 alias，
           // 后端不再 emit，不应出现在 onEvent 分支里。
           // 这条用户维流覆盖所有会话，同时驱动当前气泡和侧边栏权威缓存。
-          const payload = event.payload as { conversation_id?: unknown };
-          if (payload.conversation_id === conversationIdRef.current) {
+          const payload = event.payload as { conversation_id?: unknown; delivery_status?: unknown; thread_notify_user_ids?: unknown };
+          const cid = typeof payload.conversation_id === "string" ? payload.conversation_id : undefined;
+          if (cid && cid === conversationIdRef.current) {
             const messages = { queryKey: ["chat", "messages", conversationIdRef.current] };
             // A main-timeline message.sent can carry only an ID. It must preempt a slow prior page.
             if (typeof threadRoot === "string") {
@@ -351,7 +403,20 @@ export function useChatStream({
               void queryClient.invalidateQueries(messages);
             }
           }
-          scheduleChatList(queryClient, typeof threadRoot === "string");
+          const inSidebar = cid
+            ? queryClient.getQueryData<Conversation[]>(["chat", "conversations"])?.some(c => c.id === cid)
+            : true;
+          const selfId = useAuthStore.getState().user?.id;
+          const unfollowedGroupThread =
+            typeof threadRoot === "string" &&
+            Array.isArray(payload.thread_notify_user_ids) &&
+            selfId &&
+            !payload.thread_notify_user_ids.includes(selfId);
+          const isRunningHiddenPlaceholder =
+            event.eventType === "message.created" && payload.delivery_status === "running" && !inSidebar;
+          if (!isRunningHiddenPlaceholder && !unfollowedGroupThread) {
+            scheduleChatList(queryClient, typeof threadRoot === "string" && !isViewingOpenThread);
+          }
         }
       }
     });

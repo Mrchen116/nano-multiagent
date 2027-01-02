@@ -107,6 +107,10 @@ export interface CliProcessOptions {
   ignoreNonJsonStdout?: boolean;
   /** Redact diagnostic stderr/non-JSON output before surfacing errors. */
   redact?: (text: string) => string;
+  /** Optional timeout override in milliseconds for `close()` teardown (defaults to 5_500ms). */
+  closeTimeoutMs?: number;
+  /** Optional process-tree terminator override for deterministic teardown tests. */
+  terminateTree?: (pid: number) => Promise<void>;
 }
 
 /** Local CLIs use independent protocols over newline-delimited JSON. */
@@ -118,6 +122,7 @@ export class CliProcess {
   private stderr = '';
   private nonJsonStdout = '';
   private failure?: Error;
+  private closeRequested = false;
   private closing?: Promise<void>;
   onMessage: (value: any) => void = () => {};
   onExit: (error: Error) => void = () => {};
@@ -205,7 +210,7 @@ export class CliProcess {
   }
 
   get ended() {
-    return !!this.closing || !!this.failure;
+    return this.closeRequested || !!this.closing || !!this.failure;
   }
 
   /** Check OS exit before reuse without suppressing buffered final protocol frames. */
@@ -231,7 +236,7 @@ export class CliProcess {
     this.failure = error;
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
-    if (!this.closing) {
+    if (!this.closeRequested && !this.closing) {
       this.options?.onActivity?.();
       this.onExit(error);
     }
@@ -293,16 +298,32 @@ export class CliProcess {
     } else pending?.resolve(result);
   }
 
-  /** Share the result of forced teardown between an aborted handshake and its caller. */
+  /** Share in-flight teardown between callers while allowing safe retries if a close attempt fails or times out. */
   close(): Promise<void> {
-    return this.closing ??= acknowledged(this.terminate(), 'CLI process to close', 5_500);
+    this.closeRequested = true;
+    if (this.closing) return this.closing;
+    const termination = this.terminate();
+    // Avoid unhandled rejection if the deadline fires before the underlying termination settles.
+    void termination.catch(() => {});
+    const tracked = acknowledged(
+      termination,
+      'CLI process to close',
+      this.options?.closeTimeoutMs ?? 5_500,
+    ).catch(error => {
+      if (this.closing === tracked) {
+        this.closing = undefined;
+      }
+      throw error;
+    });
+    this.closing = tracked;
+    return tracked;
   }
 
   private async terminate() {
     const pid = this.child.pid;
     if (pid && !this.exited) {
       try {
-        await terminateRuntimeTree(pid);
+        await (this.options?.terminateTree ?? terminateRuntimeTree)(pid);
       } catch (error) {
         if (process.platform === 'win32' && this.exited) {
           // Concurrent process exit on Windows causes taskkill.exe to return non-zero (128).

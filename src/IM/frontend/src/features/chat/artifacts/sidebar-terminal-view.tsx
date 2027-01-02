@@ -1,6 +1,5 @@
 import { ChevronDown, ChevronUp, RotateCcw, Search, Terminal as TerminalIcon, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { closeDesktopSidebarTerminal } from "../../../desktop/desktop-api";
 import { useTranslation } from "../../../i18n";
 import type { ArtifactTab } from "./artifact-types";
 import type { PooledTerminalInstance, PooledTerminalMetadata } from "./sidebar-terminal-runtime";
@@ -34,6 +33,10 @@ export function SidebarTerminalView({
   const instanceRef = useRef<PooledTerminalInstance | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const restartingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeTabIdRef = useRef(tabId);
+  activeTabIdRef.current = tabId;
+  const nextForceNewRef = useRef(false);
   const prevFindNonceRef = useRef(findNonce);
   const onUpdateTabRef = useRef(onUpdateTab);
   onUpdateTabRef.current = onUpdateTab;
@@ -49,6 +52,7 @@ export function SidebarTerminalView({
     status: "starting",
     exitCode: source?.exitCode ?? null,
     errorMessage: null,
+    truncatedCount: 0,
     searchMatch: { active: 0, total: 0 },
   });
   const [showFind, setShowFind] = useState(false);
@@ -84,6 +88,13 @@ export function SidebarTerminalView({
     });
   }, []);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Dynamically load xterm runtime only when mounted on Desktop.
   useEffect(() => {
     if (!tabId) return;
@@ -94,10 +105,13 @@ export function SidebarTerminalView({
 
     void import("./sidebar-terminal-runtime").then(runtime => {
       if (disposed) return;
+      const forceNew = nextForceNewRef.current;
+      nextForceNewRef.current = false;
       const entry = runtime.ensurePooledTerminal({
         tabId,
         conversationId,
         agentId,
+        forceNew,
         onSessionMetadata: syncTabFromMeta,
       });
       activeEntry = entry;
@@ -165,21 +179,27 @@ export function SidebarTerminalView({
   }, []);
 
   const handleRestart = useCallback(() => {
-    if (!tabId || restartingRef.current) return;
+    const targetTabId = activeTabIdRef.current;
+    if (!targetTabId || restartingRef.current) return;
+    const currentEntry = instanceRef.current;
+    if (currentEntry && currentEntry.tabId === targetTabId && typeof currentEntry.restart === "function") {
+      currentEntry.restart();
+      return;
+    }
     restartingRef.current = true;
     void import("./sidebar-terminal-runtime")
-      .then(async runtime => {
-        const oldSessionId = runtime.disposePooledTerminal(tabId);
-        if (oldSessionId) {
-          // Await close before restarting so the host does not re-attach to the terminating session.
-          await closeDesktopSidebarTerminal(oldSessionId).catch(() => {});
+      .then(runtime => {
+        if (!mountedRef.current || activeTabIdRef.current !== targetTabId) return;
+        if (runtime.restartPooledTerminal(targetTabId)) {
+          return;
         }
+        nextForceNewRef.current = true;
         setRestartSeq(n => n + 1);
       })
       .finally(() => {
         restartingRef.current = false;
       });
-  }, [tabId]);
+  }, []);
 
   const handleReconnect = useCallback(() => {
     instanceRef.current?.reconnect();

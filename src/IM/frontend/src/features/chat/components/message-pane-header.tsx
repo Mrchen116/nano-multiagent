@@ -27,13 +27,15 @@ interface MessagePaneHeaderOptions {
   onRename: MessagePaneProps["onRename"];
   configLabel: MessagePaneProps["configLabel"];
   onPreferenceChange: MessagePaneProps["onPreferenceChange"];
+  onHide?: MessagePaneProps["onHide"];
+  hideDisabled?: MessagePaneProps["hideDisabled"];
   header: ReturnType<typeof useMessageIdentities>["header"];
 }
 
 export function MessagePaneHeader({
   conversation, headerActions, nodeName, nodeStatus, headerAgentDisplayStatus, nodeId,
   nodeUpdate, isMobile, onBack, onOpenConfig, configOpen, onOpenTasks, tasksOpen, onRename, configLabel,
-  onPreferenceChange, header
+  onPreferenceChange, onHide, hideDisabled, header
 }: MessagePaneHeaderOptions) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -119,26 +121,53 @@ export function MessagePaneHeader({
         </div>}
         {kind === "direct-agent" && nodeUpdateLabel(nodeUpdate) && <NodeChip nodeName={nodeName} status={nodeStatus} nodeId={nodeId} update={nodeUpdate} />}
       </div>
-      {conversation.type === "direct" && !conversation.is_observer && ((conversation.can_write !== false && Boolean(onRename)) || (conversation.can_write === false && Boolean(onPreferenceChange))) ? (
-        <DirectConversationMenu key={conversation.id} title={conversation.title}
-          onRename={conversation.can_write === false ? undefined : onRename} onOpenConfig={onOpenConfig} configLabel={configLabel}
-          isPinned={conversation.is_pinned} isMuted={conversation.is_muted} onPreferenceChange={onPreferenceChange} />
-      ) : !conversation.is_observer && onOpenConfig && (
-        <button
-          type="button"
-          className="chat-pane-config chat-pane-config-icon"
-          onClick={onOpenConfig}
-          aria-pressed={configOpen !== undefined ? Boolean(configOpen) : undefined}
-          aria-label={t("chat.messagePane.config")}
-          title={t("chat.messagePane.config")}
-        >
-          {/* Lucide settings v0.468.0; ISC notice in ./avatar.tsx. */}
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-        </button>
-      )}
+      {(() => {
+        const canRenameDirect =
+          conversation.type === "direct" && !conversation.is_observer && conversation.can_write !== false && Boolean(onRename);
+        const directPreferenceChange =
+          conversation.type === "direct" && !conversation.is_observer && conversation.is_member !== false
+            ? onPreferenceChange
+            : undefined;
+        const canOpenDirectConfig =
+          conversation.type === "direct" && !conversation.is_observer && Boolean(onOpenConfig);
+        const canHideDirect =
+          conversation.type === "direct" && !conversation.is_hidden && Boolean(onHide);
+        const showDirectMenu =
+          canRenameDirect || Boolean(directPreferenceChange) || canHideDirect;
+        if (showDirectMenu) {
+          return (
+            <DirectConversationMenu
+              key={conversation.id}
+              title={conversation.title}
+              onRename={canRenameDirect ? onRename : undefined}
+              onOpenConfig={canOpenDirectConfig ? onOpenConfig : undefined}
+              configLabel={configLabel}
+              isPinned={conversation.is_pinned}
+              isMuted={conversation.is_muted}
+              allowPin={!conversation.is_hidden}
+              onPreferenceChange={directPreferenceChange}
+              onHide={canHideDirect ? onHide : undefined}
+              hideDisabled={hideDisabled}
+            />
+          );
+        }
+        return !conversation.is_observer && onOpenConfig ? (
+          <button
+            type="button"
+            className="chat-pane-config chat-pane-config-icon"
+            onClick={onOpenConfig}
+            aria-pressed={configOpen !== undefined ? Boolean(configOpen) : undefined}
+            aria-label={t("chat.messagePane.config")}
+            title={t("chat.messagePane.config")}
+          >
+            {/* Lucide settings v0.468.0; ISC notice in ./avatar.tsx. */}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        ) : null;
+      })()}
       {headerActions}
       {artifactWorkspace && (
         <button

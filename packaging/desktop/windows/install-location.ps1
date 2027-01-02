@@ -36,11 +36,10 @@ Run-Setup $installer
 if (!(Test-Path "$default\CrewdenDesktop.exe") -or (Test-Path $exe)) { throw 'Default installation moved' }
 Run-Setup "$default\unins000.exe"
 $occupied = New-Item -Type Directory -Path "$env:RUNNER_TEMP\occupied"
+Set-Content "$occupied\keep.txt" 'unrelated'
 $acl = (Get-Acl $occupied.FullName).Sddl
 Run-Setup $installer @('/DIR="' + $occupied.FullName + '"') -reject
-if ((Get-Acl $occupied.FullName).Sddl -ne $acl) { throw 'Installer changed an existing folder ACL' }
-Set-Content "$occupied\keep.txt" 'unrelated'
-Run-Setup $installer @('/DIR="' + $occupied.FullName + '"') -reject
+if ((Get-Acl $occupied.FullName).Sddl -ne $acl) { throw 'Installer changed an existing non-empty folder ACL' }
 if ((Get-Content "$occupied\keep.txt") -ne 'unrelated') { throw 'Unrelated directory changed' }
 $fsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
 $hadLongPaths = $null -ne (Get-ItemProperty $fsKey -Name LongPathsEnabled -ErrorAction SilentlyContinue)

@@ -44,7 +44,7 @@ async function fixture() {
     ctx.on('llm/stream',async function*(o){
       await appendFile(${JSON.stringify(requestsPath)},JSON.stringify({sessionId:o.sessionId,messages:o.messages})+'\\n');
       const user=o.messages.findLast(m=>m.role==='user'&&m.source?.kind!=='runtime-context');
-      const text=user?.content.find(b=>b.type==='text')?.text??'';
+      const text=user?.content[user.source?.kind==='agent-message'?1:0]?.text??'';
       const key=o.sessionId+':'+user?.id;
       if(['nested','fork-leaf'].includes(text)&&!seen.has(key))await new Promise(resolve=>{concurrent.set(text,resolve);if(concurrent.size===2)for(const ready of concurrent.values())ready();});
       if(text==='child-fail')throw new Error('controlled child failure');

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RegistrationAck, WebRelayOptions } from '@nano/channels';
+import type { ChannelKey, RegistrationAck, WebRelayOptions } from '@nano/channels';
 import { createRelaySession } from '../src/relay-session.js';
 import { createRelayInbound } from '../src/relay-inbound.js';
 
@@ -43,7 +43,9 @@ function fixture(lan = false) {
   let healthListener: ((agentId: string, health: { state: 'healthy' | 'degraded' }) => void) | undefined;
   const offline = new Error('fixture reached the HTTP journal');
   const errors: unknown[] = [];
+  const channelKey: Pick<ChannelKey, 'secretPolicy'> = {};
   const session = createRelaySession({
+    channelKey,
     configuration: {
       value: {
         node: { node_id: 'n' },
@@ -259,7 +261,9 @@ it('defers initial runtime.start while updating() is held and resumes once recov
   const deferred: Array<() => Promise<void>> = [];
   const connected = vi.fn();
   const start = vi.fn(async () => {});
+  const channelKey: Pick<ChannelKey, 'secretPolicy'> = {};
   const session = createRelaySession({
+    channelKey,
     configuration: {
       value: { node: { node_id: 'n' }, im_service: { url: 'http://192.168.1.9:8020', lan_im_id: 'team' } },
     },
@@ -284,8 +288,9 @@ it('defers initial runtime.start while updating() is held and resumes once recov
     reportError: () => {},
   } as unknown as Parameters<typeof createRelaySession>[0]);
   try {
-    transport.registration = { agent_lifecycles: [] };
+    transport.registration = { agent_lifecycles: [], node_secret_policy: 'sealed-only' };
     await transport.options!.onState!('ready');
+    expect(channelKey.secretPolicy).toBe('sealed-only');
     expect(start).not.toHaveBeenCalled();
     expect(connected).not.toHaveBeenCalledWith(true);
     expect(deferred).toHaveLength(1);
@@ -299,4 +304,46 @@ it('defers initial runtime.start while updating() is held and resumes once recov
     await session.workSync.stop();
     session.progressPublisher.stop();
   }
+});
+
+it('dispatches node-level control RPCs immediately without blocking on pending or rejected lifecycleSync', async () => {
+  const dispatch = vi.fn(async () => {});
+  const trackAdmission = vi.fn((task: () => Promise<void>) => task());
+  const pendingLifecycle = new Promise<void>(() => {});
+  const inboundPending = createRelayInbound({
+    connection: { lifecycleSync: pendingLifecycle },
+    paRuntime: {},
+    agentLifecycle: { synchronized: false, waitFor: vi.fn() },
+    dispatch,
+    trackAdmission,
+    updating: () => false,
+    stopping: () => false,
+  } as unknown as Parameters<typeof createRelayInbound>[0]);
+
+  await inboundPending.onFrame({ type: 'node.setup.request', payload: { request_id: 'setup-1', action: 'status' } });
+  await inboundPending.onFrame({ type: 'node.models.catalog', payload: { request_id: 'models-1' } });
+  expect(dispatch.mock.calls).toEqual([
+    ['node.setup.request', { request_id: 'setup-1', action: 'status' }],
+    ['node.models.catalog', { request_id: 'models-1' }],
+  ]);
+
+  dispatch.mockClear();
+  const rejectedLifecycle = Promise.reject(new Error('agent boot failed'));
+  void rejectedLifecycle.catch(() => {});
+  const inboundRejected = createRelayInbound({
+    connection: { lifecycleSync: rejectedLifecycle },
+    paRuntime: {},
+    agentLifecycle: { synchronized: true, waitFor: vi.fn(async () => {}) },
+    dispatch,
+    trackAdmission,
+    updating: () => false,
+    stopping: () => false,
+  } as unknown as Parameters<typeof createRelayInbound>[0]);
+
+  await inboundRejected.onFrame({ type: 'node.setup.request', payload: { request_id: 'setup-2', action: 'status' } });
+  await inboundRejected.onFrame({ type: 'agent.config.get', payload: { request_id: 'cfg-1', agent_id: 'a1' } });
+  expect(dispatch.mock.calls).toEqual([
+    ['node.setup.request', { request_id: 'setup-2', action: 'status' }],
+    ['agent.config.get', { request_id: 'cfg-1', agent_id: 'a1' }],
+  ]);
 });

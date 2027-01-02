@@ -194,3 +194,63 @@ def test_simulator_id_propagates_across_actual_standby_steps(tmp_path):
     assert (tmp_path / "env").read_text() == "NANO_IOS_SIMULATOR_ID=UUID\n"
     env["NANO_IOS_SIMULATOR_ID"] = "UUID"
     subprocess.run(["bash", "-c", execute["run"]], env=env, cwd=tmp_path, check=True)
+
+
+@pytest.mark.parametrize(
+    "receipt", ["pass", "fail", "cloud:disk", "host:51", "wrong-sha", "rerun"]
+)
+def test_async_collector(tmp_path, receipt):
+    output = tmp_path / "result"
+    merge = "a" * 40
+    data = []
+    for lane in ("ios", "desktop", "archive"):
+        key = "Mini dispatch 24/2/" + merge + ("" if lane == "ios" else "/" + lane)
+        data.append(dict(creator=dict(id=2), context=key, description="pass"))
+        if receipt == "wrong-sha" and lane == "desktop":
+            key = key.replace(merge, "b" * 40)
+        data.append(
+            dict(
+                creator=dict(id=45305047),
+                context=key,
+                description=receipt if lane == "desktop" else "pass",
+            )
+        )
+    env = dict(
+        os.environ,
+        GITHUB_JOB="mini-results",
+        GITHUB_RUN_ID="24",
+        GITHUB_RUN_ATTEMPT="2",
+        GITHUB_SHA=merge,
+        HEAD_SHA="head",
+        GITHUB_OUTPUT=str(output),
+        GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+        GITHUB_REPOSITORY="owner/repo",
+        IOS_JOURNEY="true",
+        DESKTOP_TEST="true",
+        IOS_ROUTE="deferred",
+        ARCHIVE_ROUTE="deferred",
+        DESKTOP_ROUTE="deferred",
+        IOS_ATTEMPT="2",
+        ARCHIVE_ATTEMPT="2",
+        DESKTOP_ATTEMPT="1" if receipt == "rerun" else "2",
+        statuses=json.dumps(data),
+    )
+    shell = """timeout() {
+        case "$*" in
+        */statuses*) echo "$statuses";;
+        */runs/51) echo '{"status":"completed","conclusion":"success","display_title":"wrong ticket"}';;
+        *) exit 1;;
+        esac
+    }
+    sleep(){ exit 3; }
+    """
+    result = subprocess.run(
+        ["bash", "-e", "-c", shell + steps("ci", "mini-results")[0]["run"]],
+        env=env,
+        timeout=5,
+    )
+    expected = {"pass": "mini", "cloud:disk": "hosted", "rerun": "hosted"}.get(receipt)
+    assert (result.returncode == 0) == bool(expected)
+    assert sorted(output.read_text().splitlines()) == sorted(
+        ["ios=mini", "archive=mini"] + ([f"desktop={expected}"] if expected else [])
+    )

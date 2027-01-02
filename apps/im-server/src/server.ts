@@ -1,3 +1,5 @@
+import {PaOperations} from './pa-operations.js';
+import {observeCredentialTraffic} from "./node-secrets.js";
 import { Usage, registerUsage, type UsageOptions } from './usage.js';
 import { UsageFacts } from './usage-facts.js';
 import {eventRequests} from '@nano/product-contracts/event-sources';
@@ -61,6 +63,7 @@ export interface ServerOptions {
   jwtSecret?: string;
   uploadDir?: string;
   frontendDistDir?: string;
+  previousFrontendDistDir?: string;
   frontendDevBaseUrl?: string;
   trajectoryDistDir?: string;
   nodeReleaseDir?: string;
@@ -459,6 +462,7 @@ export async function createServer(options: ServerOptions = {}) {
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
   ctx.personal = new PersonalAgents(ctx);
+  new PaOperations(ctx.personal).recoverInterrupted();
   ctx.threadTitles = new ThreadTitleJobs(ctx);
   app.decorate("im", ctx);
   // Preserve the shutdown reason before the WebSocket plugin closes its clients.
@@ -466,12 +470,12 @@ export async function createServer(options: ServerOptions = {}) {
     ctx.gateway.shutdown();
   });
   const wsProtocol = parsed.protocol === "https:" ? "wss" : "ws";
-  const connectHosts = new Set<string>([`${wsProtocol}://${parsed.host}`]);
+  // CSP Level 3 host-source rejects bracketed IPv6 literals (e.g. [::1]); 'self' covers same-origin IPv6 WS.
+  const addCspConnectHost = (hosts: Set<string>, protocol: "ws" | "wss", host: string) => { if (!host.startsWith("[")) hosts.add(`${protocol}://${host}`); };
+  const connectHosts = new Set<string>(); addCspConnectHost(connectHosts, wsProtocol, parsed.host);
   if (classifyOriginSecurity(parsed.origin).kind === "loopback_http") {
     const portSuffix = parsed.port ? `:${parsed.port}` : "";
-    connectHosts.add(`ws://localhost${portSuffix}`);
-    connectHosts.add(`ws://127.0.0.1${portSuffix}`);
-    connectHosts.add(`ws://[::1]${portSuffix}`);
+    connectHosts.add(`ws://localhost${portSuffix}`); connectHosts.add(`ws://127.0.0.1${portSuffix}`);
   }
   const publicIdentity = new Set<string>([
     identityHttp.lanIdentity.route.url,
@@ -569,7 +573,7 @@ export async function createServer(options: ServerOptions = {}) {
                 if (typeof item === "string") {
                   try {
                     const u = new URL(item);
-                    dynamicConnectHosts.add(`${u.protocol === "https:" ? "wss" : "ws"}://${u.host}`);
+                    addCspConnectHost(dynamicConnectHosts, u.protocol === "https:" ? "wss" : "ws", u.host);
                   } catch { /* ignore */ }
                 }
               }
@@ -577,7 +581,7 @@ export async function createServer(options: ServerOptions = {}) {
           } catch { /* ignore */ }
         }
         if (typeof req.headers.host === "string" && isTrustedBrowserOrigin(ctx, `http://${req.headers.host}`)) {
-          dynamicConnectHosts.add(`ws://${req.headers.host}`);
+          addCspConnectHost(dynamicConnectHosts, "ws", req.headers.host);
         }
       }
       reply.header(
@@ -598,6 +602,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     return payload;
   });
+  observeCredentialTraffic(app);
   app.setErrorHandler((error, req, reply) => {
     const e = error as any;
     const status = e.statusCode ?? 500;
@@ -670,7 +675,7 @@ export async function createServer(options: ServerOptions = {}) {
       ).map((a) => a.agent_id),
     };
   } });
-  const channels = new ChannelService(db);
+  const channels = new ChannelService(db, ctx);
   ctx.gateway.channelInitialize = (node) => {
     if (!one(db, "SELECT 1 FROM node_credential_keys WHERE node_id=?", node)) return;
     const init = channels.initialize(node);
@@ -738,7 +743,7 @@ export async function createServer(options: ServerOptions = {}) {
     fail(400, "unsupported channel message");
   };
   const eventDeliveries = new EventDeliveryLoop(ctx);
-  const eventSources = new EventSourceService(ctx, eventDeliveries);
+  const eventSources = ctx.eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
   const credentialRequests = new CredentialRequestsService(ctx);
   ctx.credentialRequests = credentialRequests;
@@ -796,6 +801,8 @@ export async function createServer(options: ServerOptions = {}) {
     ),
     dev =
       options.frontendDevBaseUrl ?? process.env.IM_FRONTEND_DEV_BASE_URL ?? "http://127.0.0.1:4173";
+  const previousDist = options.previousFrontendDistDir ?? process.env.IM_PREVIOUS_FRONTEND_DIST_DIR;
+  const immutableAsset = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:m?js|css|woff2?|ttf|svg|png|webp|jpe?g)$/;
   const mime: Row = {
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -832,8 +839,11 @@ export async function createServer(options: ServerOptions = {}) {
     const path = req.url.split("?")[0]!;
     if (req.method !== "GET" || path.startsWith("/im/"))
       return reply.code(404).send({ detail: "not found" });
-    const file = resolve(dist, "." + path);
-    if (isStaticAssetWithinDir(file, dist) && isRegularFile(file) && extname(file)) {
+    // An open tab may request a lazy chunk after the entrypoint has been replaced.
+    const currentFile = resolve(dist, "." + path);
+    const root = previousDist && immutableAsset.test(path) && !isRegularFile(currentFile) ? resolve(previousDist) : dist;
+    const file = resolve(root, "." + path);
+    if (isStaticAssetWithinDir(file, root) && isRegularFile(file) && extname(file)) {
       // The HTML entrypoint must not retain a bundle with obsolete config semantics.
       if (extname(file) === ".html") reply.header("Cache-Control", "no-store");
       else if (/^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(path))

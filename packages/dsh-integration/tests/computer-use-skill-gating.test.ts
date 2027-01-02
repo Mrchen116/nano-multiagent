@@ -131,14 +131,31 @@ describe('computer_use skill gating and physical partition isolation', () => {
       ]) {
         expect(content).toContain(`\`${browserAction}\``);
       }
-      for (const desktopAction of [
-        'status', 'describe', 'list_windows', 'bind', 'snapshot', 'screenshot', 'click', 'type', 'scroll', 'move', 'key', 'read_clipboard',
-      ]) {
-        expect(content).toContain(`\`${desktopAction}\``);
+      const desktopActions = [
+        'status', 'describe', 'list_apps', 'launch_app', 'list_windows', 'bind', 'snapshot', 'screenshot',
+        'click', 'type', 'drag', 'scroll', 'move', 'key', 'run_steps', 'read_clipboard',
+      ];
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        for (const desktopAction of desktopActions) {
+          expect(content).toContain(`\`${desktopAction}\``);
+        }
+      } else {
+        expect(content).toContain('Native desktop window control is not supported');
+      }
+      // Verify both supported desktop platforms render complete aligned desktop & browser contracts on any CI host.
+      for (const platform of ['darwin', 'win32'] as const) {
+        const platformRoot = join(dir, `builtin-skills-${platform}`);
+        await syncBuiltinSkills(platformRoot, { platform });
+        const rendered = await readFile(join(platformRoot, 'computer', 'nano-computer-use', 'SKILL.md'), 'utf8');
+        for (const desktopAction of desktopActions) {
+          expect(rendered).toContain(`\`${desktopAction}\``);
+        }
+        expect(rendered).not.toContain('run_script');
+        expect(rendered).not.toContain('browser_evaluate');
+        expect(rendered).not.toContain('computer_request_ref');
       }
       expect(content).toContain('/settings/nodes?pair_browser=1');
       expect(content).toContain('send_message(local_images)');
-      expect(content).not.toContain('run_steps');
       expect(content).not.toContain('run_script');
       expect(content).not.toContain('browser_evaluate');
       expect(content).not.toContain('computer_request_ref');

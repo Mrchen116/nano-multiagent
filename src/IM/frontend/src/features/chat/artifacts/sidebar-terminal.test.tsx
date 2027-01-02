@@ -45,6 +45,7 @@ function makeFakePooledTerminal(
       status: "running",
       exitCode: null,
       errorMessage: null,
+      truncatedCount: 0,
       searchMatch: { active: 0, total: 0 },
       ...metaOverrides,
     },
@@ -63,6 +64,7 @@ function makeFakePooledTerminal(
       listeners.forEach(fn => fn(entry.meta));
     }),
     reconnect: vi.fn(),
+    restart: vi.fn(),
   };
   return entry;
 }
@@ -84,10 +86,9 @@ describe("feat-1031 M3: SidebarTerminalView & active-child close guard", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders single-line terminal header, supports Cmd+F output search, and preserves exited scrollback with restart/close", async () => {
+  it("renders single-line terminal header, supports Cmd+F output search, truncation notice, and atomic restart/close", async () => {
     const fakeEntry = makeFakePooledTerminal("term-1", { status: "running" });
     vi.spyOn(terminalRuntime, "ensurePooledTerminal").mockReturnValue(fakeEntry);
-    const disposeSpy = vi.spyOn(terminalRuntime, "disposePooledTerminal").mockReturnValue("term-sess-1");
     const closeSpy = vi.spyOn(desktopApi, "closeDesktopSidebarTerminal").mockResolvedValue({ ok: true });
 
     const tab: ArtifactTab = {
@@ -148,9 +149,13 @@ describe("feat-1031 M3: SidebarTerminalView & active-child close guard", () => {
     await waitFor(() => expect(screen.getByTestId("sidebar-terminal-exit-banner")).toBeTruthy());
     expect(screen.getByTestId("sidebar-terminal-exit-banner").textContent).toContain("130");
 
+    // High-output omissions are shown inline inside the terminal stream without adding a top banner.
+    fakeEntry.meta = { ...fakeEntry.meta, truncatedCount: 4 };
+    fakeEntry.listeners.forEach(fn => fn(fakeEntry.meta));
+    expect(screen.queryByTestId("sidebar-terminal-truncated-banner")).toBeNull();
+
     fireEvent.click(screen.getByTestId("sidebar-terminal-banner-restart"));
-    await waitFor(() => expect(disposeSpy).toHaveBeenCalledWith("term-1"));
-    await waitFor(() => expect(closeSpy).toHaveBeenCalledWith("term-sess-1"));
+    await waitFor(() => expect(fakeEntry.restart).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByTestId("sidebar-terminal-banner-close"));
     expect(onCloseTab).toHaveBeenCalled();
@@ -295,5 +300,38 @@ describe("feat-1031 M3: SidebarTerminalView & active-child close guard", () => {
     fireEvent.click(document.querySelector(".artifact-tab-close") as HTMLButtonElement);
     await waitFor(() => expect(screen.getByTestId("tab-count").textContent).toBe("0"));
     expect(screen.queryByTestId("sidebar-terminal-close-confirm-modal")).toBeNull();
+  });
+
+  it("guards handleRestart when view unmounts or switches to another tabId before restart resolves", async () => {
+    const restartSpy = vi.spyOn(terminalRuntime, "restartPooledTerminal").mockReturnValue(true);
+    const ensureSpy = vi.spyOn(terminalRuntime, "ensurePooledTerminal").mockImplementation(opts =>
+      makeFakePooledTerminal(opts.tabId, { status: "starting" }),
+    );
+    const tabA: ArtifactTab = {
+      key: "terminal:term-a",
+      title: "终端 A",
+      source: { kind: "terminal", tabId: "term-a", sessionId: null },
+      artifactKind: "terminal",
+      openedAt: Date.now(),
+    };
+
+    const { unmount } = render(
+      <SidebarTerminalView
+        tab={tabA}
+        conversationId="conv-1"
+        findNonce={0}
+        onUpdateTab={() => {}}
+        onCloseTab={() => {}}
+      />,
+    );
+
+    // Trigger restart before dynamic import finishes hydrating instanceRef, then immediately unmount.
+    fireEvent.click(screen.getByTestId("sidebar-terminal-restart-btn"));
+    unmount();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(restartSpy).not.toHaveBeenCalled();
+    expect(ensureSpy).not.toHaveBeenCalled();
   });
 });

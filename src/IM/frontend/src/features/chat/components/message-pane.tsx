@@ -1,17 +1,18 @@
 import React from "react";
 import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import { ReadTextMessage } from "./message-frame";
-import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
+import { groupReadingRow } from "./message-grouping";
+import { useApprovalTimeline } from "./approval-timeline";
+import type { PermissionCardProps } from "./permission-card";
 import { ThreadColumn } from "./thread-column";
 import { WorkspaceSplitter } from "./workspace-splitter";
-import { isImeComposing } from "../ime-guard";
-import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill } from "./thread-unread-jump-pill";
 import { CooperationGuide } from "./cooperation-guide";
 import { IdentityCardPopover, resolveIdentitySubject } from "./identity-card-popover";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
@@ -47,9 +48,11 @@ import { useMessageIdentities } from "./use-message-identities";
 import { useMessageScroll } from "./use-message-scroll";
 import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { MessagePaneComposerHost } from "./message-pane-composer";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import { useMainComposer } from "./use-main-composer";
 import { useMessageActions } from "./use-message-actions";
 import { useBubbleActions } from "./use-bubble-actions";
+import { useMessagePaneThread } from "./use-message-pane-thread";
 import { MessagePaneHeader } from "./message-pane-header";
 import { ConfigurationBoundaryDivider, ScrollToBottomPill, UnreadBoundaryDivider } from "./unread-divider";
 
@@ -101,6 +104,7 @@ export function MessagePane({
   threadMessageId,
   threadVisitKey,
   unreadThreads,
+  pendingReadThreadIds,
   onJumpToUnreadThread,
   onOpenThread,
   onCloseLocatedThread,
@@ -114,7 +118,7 @@ export function MessagePane({
   teamDiscoveryEnabled = true,
   onStartDirectChat,
   onComposeMessage,
-  onCredentialConverged,
+  onCredentialConverged, onApprovalConfirmed,
   slashSkills = [],
   slashCommands = [],
   singleThreadAgentIds,
@@ -143,6 +147,8 @@ export function MessagePane({
   onOpenTasks,
   tasksOpen,
   onThreadOpenChange,
+  onOpenThreadIdChange,
+  registerFlushThreadReadOnClose,
   onRename,
   sendError,
   selfUserId = null,
@@ -156,8 +162,9 @@ export function MessagePane({
   onLoadOlder,
   uploadAttachment,
   onReadMessage,
+  onReadThreadMessage,
   configLabel,
-  onPreferenceChange,
+  onPreferenceChange, onHide, hideDisabled,
   globalAgentIds = [],
   manageableWorkAgentIds = [],
   agentNodeNames = {},
@@ -176,18 +183,32 @@ export function MessagePane({
   const directory = useMentionDirectory();
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
-  const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId ?? null);
-  useEffect(() => { setOpenThreadId(initialThreadId ?? null); }, [initialThreadId]);
-  useEffect(() => {
-    onThreadOpenChange?.(Boolean(openThreadId));
-    return () => onThreadOpenChange?.(false);
-  }, [openThreadId, onThreadOpenChange]);
   const artifactWorkspace = useOptionalArtifactWorkspace();
   const workspaceLayout = useOptionalWorkspaceLayout();
-  const openThread = useCallback((id: string) => {
-    setOpenThreadId(id);
-    onOpenThread?.(id);
-  }, [onOpenThread]);
+  const scrollerLookupRef = useRef<() => HTMLDivElement | null>(() => null);
+  const {
+    openThreadId,
+    setOpenThreadId,
+    registerThreadFlush,
+    openThread,
+    closeThread,
+    handlePaneEscape,
+    handleThreadRead,
+    visibleUnreadThreads,
+  } = useMessagePaneThread({
+    initialThreadId,
+    isMobile,
+    getMessagesContainer: () => scrollerLookupRef.current(),
+    unreadThreads,
+    pendingReadThreadIds,
+    onOpenThread,
+    onCloseLocatedThread,
+    onThreadOpenChange,
+    onOpenThreadIdChange,
+    registerFlushThreadReadOnClose,
+    onReadThreadMessage,
+    onReadMessage,
+  });
   useEffect(() => {
     if (!artifactWorkspace) return;
     artifactWorkspace.registerThreadOpener(openThread);
@@ -197,8 +218,8 @@ export function MessagePane({
   onRecoveredRef.current = onRecovered;
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const threadInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+  const threadInputRef = useRef<ChatComposerHandle | null>(null);
   const [mainPickerOpen, setMainPickerOpen] = useState(false);
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const {
@@ -209,6 +230,9 @@ export function MessagePane({
     isMobile, sendError, selfUserId, hasMoreHistory, isLoadingHistory, onLoadOlder,
     onReadMessage, messages, hasSavedRows: rows.length > 0, tailOptimistic, openThreadId
   });
+  const approvals = useApprovalTimeline(conversation.type === "direct", rows, timeDividers, topics,
+    entryFirstUnreadId, {focusMessageId, threadVisitKey, historyProcess, onApprovalConfirmed});
+  scrollerLookupRef.current = () => messagesContainerRef.current;
   useVisibleReadReceipts({
     containerRef: messagesContainerRef,
     messages,
@@ -224,7 +248,7 @@ export function MessagePane({
   const composerBusy = Boolean(conversation.can_write === false || conversation.dissolved_at);
 
   const {
-    composerBlocksCooperationStart, editDraft, insertMention, commit, sendSticker, retrySend,
+    composerBlocksCooperationStart, attachmentError, clearAttachmentError, editDraft, insertMention, commit, sendSticker, retrySend,
     handleReeditOptimistic, pendingReeditKey, confirmReeditOptimistic, cancelReeditOptimistic,
     handleAdd, removeUpload, retryUpload
   } = useMainComposer({
@@ -290,7 +314,7 @@ export function MessagePane({
     handleRetryProcessing, handleInteractionSend
   } = useBubbleActions({
     historyProcess, onComposeMessage, onCredentialConverged, onRetryProcessing, onFork,
-    onSendRef
+    onSendRef, forceScrollToBottomRef
   });
   function workHrefFor(message: Message) {
     const { sender } = message;
@@ -300,25 +324,6 @@ export function MessagePane({
       (message.delegation && message.delegation.authorized_by !== selfUserId)
     ) return undefined;
     return `/settings/agents/${encodeURIComponent(sender.id)}?view=work&message_id=${encodeURIComponent(message.id)}`;
-  }
-
-  function closeThread() {
-    if (!openThreadId) return;
-    const origin = document.getElementById(`chat-message-${openThreadId}`);
-    setOpenThreadId(null);
-    if (initialThreadId) onCloseLocatedThread?.();
-    requestAnimationFrame(() => {
-      const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
-        ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
-      target?.focus({ preventScroll: true });
-      if (isMobile && target) {
-        const scroller = messagesContainerRef.current;
-        if (scroller && target.getBoundingClientRect().top < scroller.getBoundingClientRect().top) {
-          notifyMessageScrollerNavigation(target);
-        }
-        target.scrollIntoView?.({ block: "nearest" });
-      }
-    });
   }
 
   const writeBlockedNotice = conversation.can_write === false && !conversation.is_observer ? (
@@ -357,22 +362,20 @@ export function MessagePane({
       openThreadId && !slot3Superseded ? "chat-pane--with-thread" : "",
       slot3Superseded ? "chat-pane--slot3-superseded" : "",
     ].filter(Boolean).join(" ")} aria-label={conversation.title}
-      onKeyDown={event => {
-        if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
-        // Never intercept Escape when targeting a composer with an open mention/slash picker or a portaled menu/dialog.
-        if ((mainPickerOpen && event.target === composerRef.current) || (threadPickerOpen && event.target === threadInputRef.current)) return;
-        if (hasBlockingOverlayOpen()) return;
-        if (workspaceLayout && workspaceLayout.isDesktopFourPane && workspaceLayout.focusMode !== "normal") {
-          event.preventDefault();
-          workspaceLayout.exitFocusMode();
-          return;
-        }
-        // When transient GroupSettings occupies Slot 3, let GroupSettings handle Escape without closing the hidden Thread.
-        if (slot3Superseded) return;
-        if (!openThreadId || conversation.external_source) return;
-        event.preventDefault();
-        closeThread();
-      }}>
+      onKeyDown={(event) =>
+        handlePaneEscape(event, {
+          mainPickerOpen,
+          threadPickerOpen,
+          composerRef,
+          threadInputRef,
+          slot3Superseded,
+          externalSource: conversation.external_source,
+          exitFocusMode:
+            workspaceLayout && workspaceLayout.isDesktopFourPane && workspaceLayout.focusMode !== "normal"
+              ? workspaceLayout.exitFocusMode
+              : undefined,
+        })
+      }>
       <AttachmentDropzone
         className="chat-pane-main"
         scopeKey={conversation.id}
@@ -428,7 +431,7 @@ export function MessagePane({
         )}
         onRename={onRename}
         configLabel={configLabel}
-        onPreferenceChange={onPreferenceChange}
+        onPreferenceChange={onPreferenceChange} onHide={onHide} hideDisabled={hideDisabled}
         header={header}
       />
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
@@ -443,10 +446,10 @@ export function MessagePane({
           showScrollBottomPill ? " chat-pane-messages-stage--has-scroll-bottom" : ""
         }`}
       >
-      {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
+      {visibleUnreadThreads && visibleUnreadThreads.length > 0 && onJumpToUnreadThread && (
         <ThreadUnreadJumpPill
           conversationId={conversation.id}
-          unreadThreads={unreadThreads}
+          unreadThreads={visibleUnreadThreads}
           loadedRootIds={messages.map(m => m.id)}
           scrollContainerRef={messagesContainerRef}
           onJumpToRoot={onJumpToUnreadThread}
@@ -500,23 +503,57 @@ export function MessagePane({
                 const previous = rows[index - 1];
                 const repeatedTime = timeDividers.has(m.id) || Boolean(previous && previous.type !== "agent_config_changed"
                   && rowFormattedHM[index - 1] === rowFormattedHM[index]);
-                const prevGroupable: GroupableMessage | null =
-                  previous && previous.type !== "agent_config_changed"
-                    ? previous.type === "text"
-                      ? { kind: "history", message: previous.message }
-                      : { kind: "live", message: previous.message }
-                    : null;
-                const currGroupable: GroupableMessage =
-                  item.type === "text"
-                    ? { kind: "history", message: item.message }
-                    : { kind: "live", message: item.message };
-                const grouped = shouldGroupWithPreviousMessage(
-                  prevGroupable,
-                  currGroupable,
-                  timeDividers.has(m.id) || entryFirstUnreadId === m.id,
-                );
+                const afterApproval = previous?.type === "message" &&
+                  (approvals.runs.has(previous.message.id) || approvals.defer(previous.message.id));
+                const grouped = !afterApproval && groupReadingRow(previous, item, timeDividers.has(m.id) || entryFirstUnreadId === m.id);
+                if (approvals.defer(m.id)) return null;
+                const run = approvals.runs.get(m.id);
+                if (run && run[0]!.id !== m.id) return null;
                 const thread = item.type === "message" ? item.message.thread : undefined;
                 const topic = topics.get(m.id);
+                const renderLive = (message: Message, approval?: PermissionCardProps["timeline"]) => (
+                  <MessageBubble
+                    hasTopic={Boolean(topic)}
+                    topicPreview={topic?.preview}
+                    onOpenThreadEntry={openThread}
+                    key={visualMessageKey(optimisticOwner, message)}
+                    approval={approval}
+                    revealApproval={approvals.reveal}
+                    message={message}
+                    repeatedTime={repeatedTime}
+                    grouped={!!approval || grouped}
+                    threadSelected={openThreadId === message.id}
+                    historyProcess={stableHistoryProcess}
+                    selfUserId={selfUserId}
+                    workHref={workHrefFor(message)}
+                    renderTimelineAvatar={renderTimelineAvatar}
+                    avatarIdentityExpanded={identityAnchor?.element.dataset.identityAnchor === `timeline:${message.id}`}
+                    onActorClick={handleActorClick}
+                    onMentionClick={handleMentionChipClick}
+                    onQuickMentionMessage={!isMobile && Boolean(quickMentionTargetFor(message, "timeline")) ? handleQuickMentionTimelineSender : undefined}
+                    conversationId={conversation.id}
+                    readOnly={conversation.can_write === false}
+                    participants={conversation.participants}
+                    isDirectChat={isDirectChat}
+                    isGroup={isGroup}
+                    showSender={isGroup || Boolean(conversation.is_observer)}
+                    agentOnline={agentOnline}
+                    onReply={composerBusy ? undefined : replyToMessage}
+                    onOpenThread={canStartThread(message) || Boolean(message.thread) ? openThread : undefined}
+                    onFork={onFork ? handleForkMessage : undefined}
+                    forkPending={forkPending}
+                    onCopyRequest={requestCopy}
+                    onCopyLink={requestCopyLink}
+                    onForward={openForwardModal}
+                    onMenuRequest={requestMessageMenu}
+                    interactiveReadOnly={conversation.can_write === false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by || replacedIds.has(message.id))}
+                    interactiveSubmissionId={submittedMessages.get(message.id)}
+                    onComposeMessage={onComposeMessage ? handleComposeFromBubble : undefined}
+                    onCredentialConverged={onCredentialConverged ? handleCredentialConverged : undefined}
+                    onRetryProcessing={onRetryProcessing ? handleRetryProcessing : undefined}
+                    onInteractionSend={handleInteractionSend}
+                  />
+                );
 
                 return (
                   <React.Fragment key={renderKey}>
@@ -544,50 +581,13 @@ export function MessagePane({
                             preview={topic?.preview}
                             participants={conversation.participants}
                             expanded={openThreadId === m.id}
+                            suppressUnread={openThreadId === m.id}
                             onOpen={() => openThread(m.id)}
                           />
                         )}
                       </ReadTextMessage>
                     ) : (
-                      <MessageBubble
-                        hasTopic={Boolean(topic)}
-                        topicPreview={topic?.preview}
-                        onOpenThreadEntry={openThread}
-                        key={renderKey}
-                        message={item.message}
-                        repeatedTime={repeatedTime}
-                        grouped={grouped}
-                        threadSelected={openThreadId === item.message.id}
-                        historyProcess={stableHistoryProcess}
-                        selfUserId={selfUserId}
-                        workHref={workHrefFor(item.message)}
-                        renderTimelineAvatar={renderTimelineAvatar}
-                        avatarIdentityExpanded={identityAnchor?.element.dataset.identityAnchor === `timeline:${item.message.id}`}
-                        onActorClick={handleActorClick}
-                        onMentionClick={handleMentionChipClick}
-                        onQuickMentionMessage={!isMobile && Boolean(quickMentionTargetFor(item.message, "timeline")) ? handleQuickMentionTimelineSender : undefined}
-                        conversationId={conversation.id}
-                        readOnly={conversation.can_write === false}
-                        participants={conversation.participants}
-                        isDirectChat={isDirectChat}
-                        isGroup={isGroup}
-                        showSender={isGroup || Boolean(conversation.is_observer)}
-                        agentOnline={agentOnline}
-                        onReply={composerBusy ? undefined : replyToMessage}
-                        onOpenThread={canStartThread(item.message) || Boolean(item.message.thread) ? openThread : undefined}
-                        onFork={onFork ? handleForkMessage : undefined}
-                        forkPending={forkPending}
-                        onCopyRequest={requestCopy}
-                        onCopyLink={requestCopyLink}
-                        onForward={openForwardModal}
-                        onMenuRequest={requestMessageMenu}
-                        interactiveReadOnly={conversation.can_write === false || Boolean(item.message.interactive?.read_only || item.message.interactive?.superseded_by || replacedIds.has(item.message.id))}
-                        interactiveSubmissionId={submittedMessages.get(item.message.id)}
-                        onComposeMessage={onComposeMessage ? handleComposeFromBubble : undefined}
-                        onCredentialConverged={onCredentialConverged ? handleCredentialConverged : undefined}
-                        onRetryProcessing={onRetryProcessing ? handleRetryProcessing : undefined}
-                        onInteractionSend={handleInteractionSend}
-                      />
+                      run ? approvals.renderRun(run, renderLive) : renderLive(item.message)
                     )}
                   </React.Fragment>
                 );
@@ -614,6 +614,7 @@ export function MessagePane({
                         message={projected}
                         onSend={async () => undefined}
                         onNavigateMessage={id => {
+                          approvals.reveal(id);
                           const target = document.getElementById(`chat-message-${id}`);
                           if (!target) return;
                           notifyMessageScrollerNavigation(target);
@@ -689,6 +690,8 @@ export function MessagePane({
           onSubmit={onlyText => void commit(onlyText)}
           onSendSticker={sendSticker}
           onPickerOpenChange={setMainPickerOpen}
+          attachmentError={attachmentError}
+          onClearAttachmentError={clearAttachmentError}
         />
       )}
 
@@ -734,7 +737,9 @@ export function MessagePane({
           readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
           activeMenuMessageId={activeMessageAction?.source === "thread" ? activeMessageAction.messageId : null}
           onDismissMenu={dismissActionSurface}
-          onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
+          onRead={handleThreadRead}
+          registerFlushReadOnClose={registerThreadFlush}
+          onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
           onCopyRequest={requestCopy} onCopyPlainText={requestCopyPlainText} onCopyLink={requestCopyLink} onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}

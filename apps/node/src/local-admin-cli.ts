@@ -10,6 +10,10 @@ interface Options {
   ownerId?: string;
   configPath?: string;
   logQuery?: string;
+  includeLogs?: boolean;
+  includeBrowser?: boolean;
+  probeChrome?: boolean;
+  includeWorkers?: boolean;
 }
 
 function handle<K extends LocalAdminCommand>(key: K, run: (input: LocalAdminInput<K>, opts: Options) => Promise<LocalAdminOutput<K>>) {
@@ -33,7 +37,7 @@ const handlers = {
       import('./configuration.js'),
       import('./service-path.js'),
     ]);
-    const current = await inspectLocalNode(opts);
+    const current = await inspectLocalNode({...opts, supervisionOnly: true});
     if (current.ownership === 'foreign_owner') throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
     let acpWorkers;
     let workerPath = input.path ?? undefined;

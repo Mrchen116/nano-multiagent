@@ -51,8 +51,8 @@
 }
 
 .saw-status-dot.is-working {
-  background: var(--im-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--im-accent) 22%, transparent);
+  background: var(--im-action);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--im-action) 22%, transparent);
   animation: saw-pulse 1.6s ease-in-out infinite;
 }
 
@@ -150,7 +150,7 @@
 
 .saw-full-link:hover {
   background: var(--im-surface-2);
-  border-color: color-mix(in srgb, var(--im-accent) 45%, var(--im-border));
+  border-color: var(--im-tint-border);
 }
 
 .saw-breadcrumb {
@@ -180,7 +180,7 @@
 
 .saw-back-btn:hover,
 .saw-back-main-btn:hover {
-  background: color-mix(in srgb, var(--im-accent) 8%, var(--im-surface));
+  background: var(--im-tint);
 }
 
 .saw-breadcrumb-title {
@@ -214,7 +214,7 @@
 }
 
 .saw-banner--info {
-  background: color-mix(in srgb, var(--im-accent) 8%, var(--im-surface));
+  background: var(--im-tint);
   color: var(--im-text);
 }
 
@@ -342,7 +342,7 @@
 }
 
 .saw-turn-fold-spin {
-  color: var(--im-accent);
+  color: var(--im-action);
   flex-shrink: 0;
 }
 
@@ -487,7 +487,7 @@
 
 .saw-tool-row.is-running .saw-row-icon,
 .saw-reasoning-row.is-streaming .saw-row-icon {
-  color: var(--im-accent);
+  color: var(--im-action);
   opacity: 1;
 }
 
@@ -537,7 +537,7 @@
 }
 
 .saw-reasoning-row.is-streaming .saw-row-primary {
-  color: var(--im-accent);
+  color: var(--im-action);
 }
 
 .saw-row-trailing {
@@ -556,7 +556,7 @@
 }
 
 .saw-row-state--running {
-  color: var(--im-accent);
+  color: var(--im-action);
   font-weight: 500;
 }
 
@@ -662,9 +662,9 @@
   height: 21px;
   padding: 0 7px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--im-accent) 30%, var(--im-border));
-  background: color-mix(in srgb, var(--im-accent) 7%, var(--im-surface));
-  color: var(--im-accent);
+  border: 1px solid var(--im-tint-border);
+  background: var(--im-tint);
+  color: var(--im-action);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
@@ -672,7 +672,7 @@
 }
 
 .saw-sub-exec-pill:hover {
-  background: color-mix(in srgb, var(--im-accent) 15%, var(--im-surface));
+  background: var(--im-tint);
 }
 
 /* Inline intermediate & final Assistant text */
@@ -726,7 +726,7 @@
   margin-left: 3px;
   vertical-align: -2px;
   border-radius: 1px;
-  background: var(--im-accent);
+  background: var(--im-action);
   animation: saw-blink 1s step-end infinite;
 }
 
@@ -908,8 +908,8 @@
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
-  color: var(--im-accent);
+  background: var(--im-tint);
+  color: var(--im-action);
   flex-shrink: 0;
   margin-right: 5px;
 }
@@ -990,7 +990,7 @@
   margin-left: auto;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--im-accent);
+  color: var(--im-action);
   text-decoration: none;
   white-space: nowrap;
 }

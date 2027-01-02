@@ -131,8 +131,9 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
       />,
     );
 
-    // Step 1: no free-text mode input exposed; auto-slug is de-emphasized inline
+    // Step 1: preset gallery -> choose custom tool -> no free-text mode input exposed
     expect(screen.queryByLabelText(/可选模式/)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "My Local ACP");
     expect(screen.getByTestId("acp-slug-preview")).toHaveTextContent("acp:my-local-acp");
     await user.type(screen.getByLabelText("可执行命令"), "/opt/bin/my-acp");
@@ -247,6 +248,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         onSubmit={vi.fn()}
       />,
     );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "Minimal ACP");
     await user.type(screen.getByLabelText("可执行命令"), "min-acp");
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
@@ -287,6 +289,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         onSubmit={onDraftSubmit}
       />,
     );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
     await user.type(screen.getByLabelText("显示名称"), "Auth ACP");
     await user.type(screen.getByLabelText("可执行命令"), "auth-acp");
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
@@ -391,9 +394,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     expect(screen.queryByTestId("acp-mode-pill-acp:broken")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("add-custom-acp-btn"));
-    await user.type(screen.getByLabelText("显示名称"), "OpenCode");
-    await user.type(screen.getByLabelText("可执行命令"), "opencode");
-    await user.type(screen.getByLabelText("启动参数（每行一个参数）"), "acp");
+    await user.click(screen.getByTestId("acp-preset-card-opencode"));
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
     await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
     await user.click(await screen.findByTestId("acp-mode-card-auto"));
@@ -406,6 +407,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
         expect.objectContaining({ command: "opencode", mode: "auto" }),
       ),
     );
+    expect(upsertSpy.mock.calls[0][2]).not.toHaveProperty("env_updates");
     expect(await screen.findByTestId("node-runtime-row-acp:opencode")).toHaveTextContent("OpenCode");
     expect(screen.getByTestId("acp-mode-pill-acp:opencode")).toHaveTextContent("模式: Auto (auto)");
 
@@ -502,8 +504,7 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     await user.type(envValInputs[envValInputs.length - 1]!, "keep_me");
 
     await user.click(screen.getByTestId("desktop-add-custom-acp-btn"));
-    await user.type(screen.getByLabelText("显示名称"), "OpenCode");
-    await user.type(screen.getByLabelText("可执行命令"), "opencode");
+    await user.click(screen.getByTestId("acp-preset-card-opencode"));
     await user.click(screen.getByTestId("acp-probe-connect-btn"));
     await user.click(await screen.findByTestId("acp-mode-card-auto"));
     await user.click(screen.getByTestId("acp-modal-submit"));
@@ -534,12 +535,121 @@ describe("Custom ACP worker UI (2-stage Create, Single-page Edit + Rich Dropdown
     await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
     const row = screen.getByTestId("worker-row-acp:opencode");
     expect(row).toHaveTextContent("OpenCode");
-    expect(row).toHaveTextContent("acp:opencode");
+    expect(row.querySelector('[data-brand-key="opencode"]')).not.toBeNull();
 
     await user.click(within(row).getByRole("button", { name: "设为默认" }));
     expect(onChange).toHaveBeenCalledWith({
       allowed_runtimes: ["dsh", "acp:opencode"],
       default_runtime: "acp:opencode",
     });
+  });
+
+  it("clears sticky 422 errorMessage on field edit/reprobe, closes cleanly on display-name-only edit of an offline engine, and offers Step 2 draft fallback on 422", async () => {
+    const user = userEvent.setup();
+
+    // 1. Edit mode: 422 save rejection keeps modal open & inputs intact, editing any field clears sticky parent error
+    const onClearError = vi.fn();
+    const onCloseEdit = vi.fn();
+    const rejectSave = vi.fn().mockRejectedValue(new Error("ACP v1 握手失败"));
+    const editRender = render(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={sampleCustomItem}
+        existingIds={["acp:opencode"]}
+        submitting={false}
+        errorMessage="ACP v1 握手失败：命令不可用"
+        onClearError={onClearError}
+        onClose={onCloseEdit}
+        onProbe={vi.fn().mockResolvedValue(richProbeResult)}
+        onSubmit={rejectSave}
+      />,
+    );
+    expect(screen.getByTestId("acp-modal-error-banner")).toHaveTextContent("ACP v1 握手失败：命令不可用");
+    await user.type(screen.getByLabelText("可执行命令"), "-fixed");
+    expect(onClearError).toHaveBeenCalled();
+    expect((screen.getByLabelText("可执行命令") as HTMLInputElement).value).toBe("opencode-fixed");
+    expect(onCloseEdit).not.toHaveBeenCalled();
+    editRender.unmount();
+
+    // 2. Display-name-only edit on an offline/draft (available: false) engine closes modal cleanly on success
+    const offlineItem: WorkerRuntimeCatalogItem = {
+      ...sampleCustomItem,
+      available: false,
+      enabled: false,
+      detail: "尚未完成连接探测",
+    };
+    const onCloseRename = vi.fn();
+    const renameSubmit = vi.fn().mockResolvedValue({ ...offlineItem, display_name: "OpenCode 重命名" });
+    const renameRender = render(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={offlineItem}
+        existingIds={["acp:opencode"]}
+        submitting={false}
+        errorMessage={null}
+        onClose={onCloseRename}
+        onSubmit={renameSubmit}
+      />,
+    );
+    const nameInput = screen.getByLabelText("显示名称");
+    await user.clear(nameInput);
+    await user.type(nameInput, "OpenCode 重命名");
+    await user.click(screen.getByTestId("acp-modal-submit"));
+    await waitFor(() => expect(renameSubmit).toHaveBeenCalledTimes(1));
+    expect(onCloseRename).toHaveBeenCalledTimes(1);
+    renameRender.unmount();
+
+    // 3. Create Step 2: 422 save failure exposes explicit "暂不验证，先保存配置" draft fallback + back clears error
+    const step2Clear = vi.fn();
+    const step2Close = vi.fn();
+    const step2Submit = vi.fn().mockResolvedValue({ ...sampleCustomItem, enabled: false, available: false });
+    const step2Render = render(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={null}
+        existingIds={[]}
+        submitting={false}
+        errorMessage={null}
+        onClearError={step2Clear}
+        onClose={step2Close}
+        onProbe={vi.fn().mockResolvedValue(richProbeResult)}
+        onSubmit={step2Submit}
+      />,
+    );
+    await user.click(screen.getByTestId("acp-preset-card-custom"));
+    await user.type(screen.getByLabelText("显示名称"), "Step2 ACP");
+    await user.type(screen.getByLabelText("可执行命令"), "step2-acp");
+    await user.click(screen.getByTestId("acp-probe-connect-btn"));
+    expect(await screen.findByTestId("acp-mode-card-auto")).toBeInTheDocument();
+
+    // Simulate parent passing 422 errorMessage after save failed on Step 2
+    step2Render.rerender(
+      <CustomAcpWorkerModal
+        open={true}
+        editingItem={null}
+        existingIds={[]}
+        submitting={false}
+        errorMessage="保存时实时探测超时"
+        onClearError={step2Clear}
+        onClose={step2Close}
+        onProbe={vi.fn().mockResolvedValue(richProbeResult)}
+        onSubmit={step2Submit}
+      />,
+    );
+    expect(screen.getByTestId("acp-modal-error-banner")).toHaveTextContent("保存时实时探测超时");
+    const draftBtn = screen.getByTestId("acp-save-draft-btn");
+    await user.click(draftBtn);
+    await waitFor(() =>
+      expect(step2Submit).toHaveBeenCalledWith(
+        "acp:step2-acp",
+        expect.objectContaining({
+          enable: false,
+          skip_probe: true,
+          draft_probe_outcome: "handshake_failed",
+          draft_probe_detail: "保存时实时探测超时",
+        }),
+      ),
+    );
+    expect(step2Close).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,3 +1,4 @@
+import {taskRemovalScope} from './task-removal.js';
 import { isOwnerInternalConversation } from './collaboration.js';
 import {query} from './context.js';
 import { taskHttp } from '@nano/product-contracts/im-task-http';
@@ -46,6 +47,8 @@ export function withdrawsTask(previous: Obj, candidate: Obj): boolean {
       && candidate.tool_allowlist !== undefined && !candidate.tool_allowlist.includes('task_graph');
 }
 export interface TaskGraphActor {
+  /** Internal only. Never decoded from the command body. */
+  approvedDeletion?: string;
   kind: "user" | "agent";
   id: string;
   node_id?: string;
@@ -928,13 +931,19 @@ export class TaskGraphService {
    *   args: Entire frozen native argument object.
    *   notices: Durable notices published after the caller's transaction commits.
    */
-  executeDelegated(actor:TaskGraphActor,ownerUserId:string,action:string,args:Obj,notices:ChatMessage[],waits:CheckedWait[]=[]):Obj {
+  executeDelegated(actor:TaskGraphActor,ownerUserId:string,action:string,args:Obj,notices:ChatMessage[],waits:CheckedWait[]=[],asOwner=false):Obj {
     const binding=this.row("SELECT b.* FROM personal_agent_bindings b JOIN node_binding_state n ON n.node_id=b.node_id WHERE b.agent_id=? AND b.node_id=? AND b.owner_user_id=? AND b.status='active' AND n.node_epoch=b.node_epoch AND n.owner_id=b.owner_id",actor.id,actor.node_id??null,ownerUserId);
     if(!binding||actor.kind!=='agent'||!['create','apply','delete'].includes(action))forbidden();
     this.validateCommand(action,args);
     const conversation=action==='create'?args.conversation_id:this.row('SELECT conversation_id FROM task_graphs WHERE graph_id=?',args.graph_id)?.conversation_id;
     const agentUser=this.row("SELECT id FROM users WHERE username=?",`agent:${actor.id}`)?.id;
     const accessUser=conversationAccess(this.db,conversation,ownerUserId)?.can_write?ownerUserId:agentUser;
+    if(asOwner){
+      if(action!=='delete'||!actor.approvedDeletion||!this.row(
+        "SELECT 1 FROM pa_delegated_operations WHERE id=? AND binding_id=? AND operation='task.delete' AND status='running' AND source_id=?",
+        actor.approvedDeletion,binding.binding_id,actor.source_message_id??null))forbidden();
+      return this.executeTransaction({kind:'user',id:ownerUserId,source_message_id:actor.source_message_id},action,args,true,notices,undefined,undefined,waits);
+    }
     return this.executeTransaction(actor,action,args,true,notices,ownerUserId,accessUser,waits);
   }
   private executeTransaction(
@@ -1107,12 +1116,15 @@ export class TaskGraphService {
         if (!this.canDelete(node, identity, user)) forbidden();
         doc = structuredClone(doc);
         doc.next_node_number ??= nextNodeNumber(doc.nodes);
-        const removed = new Set([id]);
-        let size;
-        do {
-          size = removed.size;
-          for (const n of doc.nodes) if (removed.has(n.container_id)) removed.add(n.id);
-        } while (removed.size !== size);
+        const {ids:removed,own}=taskRemovalScope(doc,id,actor.id);
+        if(actorIsPersonalAgent && !actor.approvedDeletion){
+          const pa=this.messaging.ctx.personal;
+          const binding=this.row("SELECT * FROM personal_agent_bindings WHERE agent_id=? AND status='active'",actor.id);
+          if(!own || !binding || !pa?.pureOwnerPrivateDestination(binding,doc.conversation_id) ||
+              !pa.sourceAllowed(binding,doc.conversation_id,'write'))forbidden();
+        }else if(actorIsPersonalAgent && !this.row(
+          "SELECT 1 FROM pa_delegated_operations d JOIN personal_agent_bindings b USING(binding_id) WHERE d.id=? AND b.agent_id=? AND d.operation='task.delete' AND d.status='running' AND d.source_id=? AND json_extract(d.args_json,'$.graph_id')=?",
+          actor.approvedDeletion,actor.id,actor.source_message_id??null,args.graph_id))forbidden();
         doc.nodes = doc.nodes.filter((n: Obj) => !removed.has(n.id));
         doc.dependencies = doc.dependencies.filter(
           (e: Obj) => !removed.has(e.from) && !removed.has(e.to),
@@ -1711,6 +1723,16 @@ export class TaskGraphService {
     }
     return canActorAccess(this.db,user,'company:default') ? ['company:default'] : [];
   }
+  // A wait can point outside the graph's own chat. Return only links this PA can still follow.
+  private visibleWait(wait:Obj|undefined,user:string){
+    if(!this.personalRead||!wait?.source_message_ids?.length)return wait;
+    const {source_message_ids,...other}=wait;
+    const ids=source_message_ids.filter((id:string)=>{
+      const row=this.row('SELECT conversation_id FROM messages WHERE id=?',id);
+      return row&&this.chat(row.conversation_id,user);
+    });
+    return ids.length?{...other,source_message_ids:ids}:other;
+  }
   private projectNodeCard(d: Obj, n: Obj, user: string, actor: Obj, conversation = this.projection(d, user)): Obj {
     const path: Obj[] = [];
     for (let p = graphNode(d, n.container_id); p; p = graphNode(d, p.container_id)) {
@@ -1728,7 +1750,7 @@ export class TaskGraphService {
       description: n.description,
       result: n.result,
       ...(n.proposed_for_user_id ? { proposed_for_user_id: n.proposed_for_user_id } : {}),
-      wait: n.wait,
+      wait: this.visibleWait(n.wait,user),
       ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
       resume_request: n.resume_request,
       blocked_by_dag: Boolean(blockedByDag),
@@ -1899,8 +1921,7 @@ export class TaskGraphService {
         child_count: childCount,
       };
       // Prevent root-level wait/proposed_for_user_id spread from summary(d, n) leaking onto child nodes.
-      if (n.wait) item.wait = n.wait;
-      else delete item.wait;
+      if (!n.wait) delete item.wait;
       byKey.set(key, { item, isActive: ACTIVE_STATUSES.has(n.status) });
     };
 
@@ -2143,6 +2164,7 @@ export class TaskGraphService {
         provenance = n.provenance ?? {};
       const projectedNode = {
         ...n,
+        ...(n.wait?{wait:this.visibleWait(n.wait,user)}:{}),
         ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
         created_by:this.identity(n.created_by),assignee:this.identity(n.assignee),
         updated_by_actor:this.identity(n.updated_by_actor ?? n.created_by),
@@ -2192,7 +2214,7 @@ export class TaskGraphService {
     const breadcrumbs = [];
     for (let n: Obj | undefined = scope; n; n = nodes.get(n.container_id)) breadcrumbs.unshift(n);
     return {
-      ...summary(doc, undefined, liveRoot, ref => this.identity(ref)),
+      ...summary(projected, undefined, liveRoot, ref => this.identity(ref)),
       schema_version: 2,
       conversation: projected.conversation,
       root: nodes.get(doc.root_node_id),

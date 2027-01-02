@@ -63,23 +63,26 @@ function Harness({
   initial = null,
   catalog = SAMPLE_CATALOG,
   workMode = "global",
+  mainRuntime = "dsh",
   disabled = false,
   offlineNotice = false,
   onRefreshWorkers,
 }: {
   initial?: AgentWorkerPolicy | null;
   catalog?: WorkerRuntimeCatalogItem[];
+  mainRuntime?: WorkerRuntimeCatalogItem["runtime"];
   workMode?: "global" | "single_thread";
   disabled?: boolean;
   offlineNotice?: boolean;
   onRefreshWorkers?: () => Promise<unknown>;
 }) {
   const [policy, setPolicy] = useState<AgentWorkerPolicy | null>(initial);
-  const error = validateWorkerPolicyDraft(policy, catalog, workMode, true);
+  const error = validateWorkerPolicyDraft(policy, catalog, workMode, true, undefined, null, mainRuntime);
   return (
     <div>
       <WorkerPolicyField
         workMode={workMode}
+        mainRuntime={mainRuntime}
         value={policy}
         nodeCatalog={catalog}
         dshModelOptions={[
@@ -101,6 +104,52 @@ function Harness({
 describe("WorkerPolicyField progressive disclosure & validation", () => {
   beforeEach(async () => {
     await i18n.changeLanguage("zh");
+  });
+
+  it.each(["default", "effort", "allowlist"])("keeps Claude preferred when the first edit changes the Codex %s", async edit => {
+    const user = userEvent.setup();
+    const catalog = SAMPLE_CATALOG.map(item => ({ ...item, enabled: true }));
+    render(<Harness mainRuntime="claude" catalog={catalog} />);
+    expect(screen.getByText(/默认引擎：Claude Code/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
+    await user.click(within(screen.getByTestId("worker-row-codex")).getByRole("button", { name: /配置模型/ }));
+    if (edit === "default") await user.selectOptions(screen.getByLabelText("该引擎默认模型覆盖"), "o4-mini");
+    if (edit === "effort") await user.selectOptions(screen.getByLabelText("默认推理强度"), "high");
+    if (edit === "allowlist") await user.click(screen.getByLabelText("收紧为指定白名单"));
+    expect(JSON.parse(screen.getByTestId("policy-json").textContent!)).toMatchObject({
+      default_runtime: "claude",
+      allowed_runtimes: ["codex", "claude", "antigravity"],
+      runtime_models: { codex: expect.any(Object) },
+    });
+    expect(screen.getByText(/默认引擎：Claude Code/)).toBeVisible();
+  });
+
+  it("keeps disabled main engines out of inheritance and blocks known empty Super catalogs", async () => {
+    const {rerender} = render(<Harness mainRuntime="claude" />);
+    expect(screen.getByText(/默认引擎：Codex · 共 2 个引擎/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
+    expect(screen.queryByTestId("worker-row-claude")).toBeNull();
+    rerender(<Harness mainRuntime="claude" catalog={SAMPLE_CATALOG.slice(0, 1)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Super.*Native/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(validateWorkerPolicyDraft(null, [], "global", true)).not.toBeNull();
+    expect(validateWorkerPolicyDraft(null, undefined, "global", true)).toBeNull();
+    expect(validateWorkerPolicyDraft(null, [], "single_thread", true)).toBeNull();
+    const explicit = {allowed_runtimes: ["claude" as const], default_runtime: "claude" as const};
+    expect(validateWorkerPolicyDraft(explicit, SAMPLE_CATALOG, "global", true, [], null, "claude")).not.toBeNull();
+    expect(validateWorkerPolicyDraft(explicit, undefined, "global", true, ["claude"], null, "claude")).not.toBeNull();
+  });
+
+  it("requires choosing a replacement or resetting when a switch invalidates the entire subset", async () => {
+    render(<Harness mainRuntime="codex" initial={{allowed_runtimes:["dsh"], default_runtime:"dsh"}} />);
+    const cleanup = screen.getByRole("button", {name:"移除失效引擎"});
+    expect(cleanup).toBeDisabled();
+    expect(screen.getByTestId("validation-state")).not.toHaveTextContent("valid");
+    await userEvent.click(screen.getByRole("checkbox", {name:"Codex"}));
+    await userEvent.click(cleanup);
+    expect(JSON.parse(screen.getByTestId("policy-json").textContent!)).toEqual({
+      allowed_runtimes: ["codex"], default_runtime: "codex",
+    });
   });
 
   it("renders nothing for single_thread agents", () => {
@@ -142,7 +191,7 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
     // Uncheck antigravity and set codex as default
-    await user.click(within(editor).getByRole("checkbox", { name: "Antigravity CLI" }));
+    await user.click(within(editor).getByRole("checkbox", { name: "Antigravity" }));
     const codexRow = within(editor).getByTestId("worker-row-codex");
     await user.click(within(codexRow).getByRole("button", { name: "设为默认" }));
 
@@ -219,7 +268,7 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(screen.getByTestId("worker-policy-editor")).toBeInTheDocument();
     expect(screen.getByTestId("validation-state").textContent).not.toBe("valid");
 
-    await user.click(screen.getByRole("button", { name: "移除已停用引擎" }));
+    await user.click(screen.getByRole("button", { name: "移除失效引擎" }));
     expect(screen.getByTestId("validation-state").textContent).toBe("valid");
     expect(JSON.parse(screen.getByTestId("policy-json").textContent ?? "null")).toEqual({
       allowed_runtimes: ["dsh"],
@@ -233,7 +282,7 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(screen.getByText(/当前节点离线/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
     expect(screen.getByRole("button", { name: "刷新节点引擎与模型" })).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: "内置默认引擎" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Crewden 内置引擎" })).toBeDisabled();
   });
 
   it("surfaces stale saved models for cleanup in both catalog-ready and catalog-empty states without manual inputs, and validates DSH against agent base model", async () => {

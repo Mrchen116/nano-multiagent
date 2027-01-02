@@ -94,7 +94,8 @@ describe("agent-work-controls helpers and WorkPermissionNotice", () => {
     const notice = screen.getByTestId("work-permission-notice");
     expect(notice).toHaveAttribute("data-permission-state", "active-pending");
     expect(notice).toHaveTextContent("等待审批");
-    expect(notice).toHaveTextContent("bash");
+    expect(notice).toHaveTextContent("申请执行命令");
+    expect(notice).toHaveTextContent("rm -rf ./tmp-build && pnpm build");
     expect(notice.querySelector("input, textarea")).toBeNull();
     expect(screen.queryByRole("button", { name: /允许|拒绝/ })).not.toBeInTheDocument();
     expect(screen.getByTestId("work-permission-go-chat")).toHaveAttribute(
@@ -205,10 +206,10 @@ describe("agent-work-controls helpers and WorkPermissionNotice", () => {
     expect(screen.getByTestId("work-permission-notice")).toHaveClass("is-denied");
 
     for (const [decision, expectedLabel] of [
-      ["timed_out", "已过期"],
-      ["cancelled", "已取消"],
-      ["unavailable", "审批不可用"],
-      ["rejected", "已拒绝"],
+      ["timed_out", "已超时 · 未执行"],
+      ["cancelled", "已取消 · 未执行"],
+      ["unavailable", "已失效 · 未执行"],
+      ["rejected", "已拒绝 · 未执行"],
     ] as const) {
       rerender(
         <MemoryRouter>

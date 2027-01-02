@@ -1,3 +1,6 @@
+import SessionData from '@deepseek-ai/dsh-session-data-persisted';
+import SessionProjections from '@deepseek-ai/dsh-session-projection';
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,6 +180,8 @@ describe('DSH Credentials, Dynamic MCP on PresetScope, Controlled CLI & 4-Point 
       const domainFacility = new StorageDomain.DomainFacility(ctx, { backend: 'json' });
       ctx.provide('storageDomain');
       ctx.set('storageDomain', domainFacility);
+      const dataFiber = await ctx.plugin(SessionData).await();
+      const projections = await ctx.plugin(SessionProjections).await();
       const promptFiber = ctx.plugin(SystemPrompt);
       await promptFiber.await();
       const toolsFiber = ctx.plugin(ToolsService, {});
@@ -195,6 +200,7 @@ describe('DSH Credentials, Dynamic MCP on PresetScope, Controlled CLI & 4-Point 
         call: vi.fn(async () => ({ clear_seq: 1, cleared_through_card_seq: 1 })),
       } as never);
       await toolsFiber.await();
+      const native = await ctx.plugin(NativeRegistry).await();
       const handoffFiber = ctx.plugin(CredentialHandoffService, {});
       await handoffFiber.await();
       const handoff = ctx.get('nanoCredentials')!;
@@ -211,8 +217,11 @@ describe('DSH Credentials, Dynamic MCP on PresetScope, Controlled CLI & 4-Point 
       cleanups.push(async () => {
         await mcpFiber.dispose().catch(() => {});
         await handoffFiber.dispose().catch(() => {});
+        await native.dispose();
         await toolsFiber.dispose().catch(() => {});
         await promptFiber.dispose().catch(() => {});
+        await projections.dispose();
+        await dataFiber.dispose();
         await domainFacility.closeAll().catch(() => {});
         await backend.close().catch(() => {});
       });
@@ -285,7 +294,7 @@ describe('DSH Credentials, Dynamic MCP on PresetScope, Controlled CLI & 4-Point 
     const toolsCtx = part1.ctx.inject(['tools'], () => {}).ctx;
     const agentScopeA = createScope(toolsCtx, agentKeyA, { parent: presetKeyA });
     expect(() => agentScopeA.ctx.tools.restrict({ allow: ['mcp__echo__echo_secret'] })).not.toThrow();
-    expect(agentScopeA.ctx.tools.schemas(scopeOf(agentScopeA.ctx)).map(t => t.name)).toContain('mcp__echo__echo_secret');
+    expect(agentScopeA.ctx.tools.getAll(scopeOf(agentScopeA.ctx)).map(t => t.name)).toContain('mcp__echo__echo_secret');
 
     // 4. Invoking the live echo MCP tool + `tools/post-execute` MUST redact BOTH raw and URL-encoded secret on normal, error (`block`), and PTC (`value`) outputs!
     const liveTool = agentScopeA.ctx.tools.get('mcp__echo__echo_secret', scopeOf(agentScopeA.ctx))!;

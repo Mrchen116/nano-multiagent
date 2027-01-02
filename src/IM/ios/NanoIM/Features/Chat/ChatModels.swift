@@ -132,6 +132,7 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var can_write: Bool?
     var write_blocked_reason: String? = nil
     var is_observer: Bool?
+    var is_hidden: Bool? = nil
     var can_change_visibility: Bool?
     var execution_cleanup_revision: Int?
     var category: String {
@@ -268,22 +269,6 @@ struct ChatToolCall: Codable, Sendable, Identifiable {
     var seq: Int?
 }
 struct ChatThinking: Codable, Sendable { var seq: Int; var text: String }
-struct ChatPermissionOption: Codable, Sendable, Identifiable {
-    var id: String; var label: String; var description: String
-}
-struct ChatPermission: Codable, Sendable, Identifiable {
-    var request_id: String
-    var tool_name: String
-    var tool_input: JSONValue
-    var question: String
-    var options: [ChatPermissionOption]
-    var status: String
-    var decided_by: String?
-    var decision: String?
-    var reason: String?
-    var agent_id: String?
-    var id: String { request_id }
-}
 struct MessageReceipt: Codable, Sendable, Identifiable {
     enum Status: String, Codable, Sendable { case sent, received, read }
     var recipient: ActorRef?
@@ -496,6 +481,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
         return batchText.isEmpty ? nil : batchText
     }
     var permission_requests: [ChatPermission]?
+    var pa_operation: ChatPAOperation?
     var event_source_proposals: [ChatEventSourceProposal]?
     var credential_requests: [ChatCredentialRequest]?
     var token_usage: JSONValue?
@@ -772,29 +758,5 @@ enum ChatTimelinePresentation {
             previous = date
         }
         return result
-    }
-}
-
-/// Merge authoritative pages by stable identity; replay never appends a delta twice.
-enum TimelineMerge {
-    static func merge(current: [TimelineItem], page: [TimelineItem], older: Bool, discarded: Set<String>) -> [TimelineItem] {
-        let byID = Dictionary((current + page).map { ($0.id, $0) }, uniquingKeysWith: { first, last in
-            var merged = last
-            if merged.message?.task_cards == nil, let existing = first.message?.task_cards {
-                merged.message?.task_cards = existing
-            }
-            return merged
-        })
-        let retained = byID.values.filter { !discarded.contains($0.id) }
-        let messages = retained.filter { $0.message != nil }.sorted {
-            ($0.message?.created_at ?? "", $0.id) < ($1.message?.created_at ?? "", $1.id)
-        }
-        // Adoption happens after the request is cached; its marker still explains that request.
-        let boundaries = Dictionary(grouping: retained.filter { $0.message == nil }, by: { $0.before_message_id ?? "" })
-        let messageIDs = Set(messages.map(\.id))
-        let unanchored = boundaries.filter { !messageIDs.contains($0.key) }.values.flatMap { $0 }.sorted { $0.id < $1.id }
-        return unanchored + messages.flatMap { message in
-            (boundaries[message.id] ?? []).sorted { $0.id < $1.id } + [message]
-        }
     }
 }

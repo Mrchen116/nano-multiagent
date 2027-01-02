@@ -10,7 +10,7 @@ extension AgentCapabilities: IMHTTPReply {
 }
 
 extension AgentChannel: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.channelsCreate, .channelsEdit, .channelsReconnect, .channelsRemove, .channelsRetryRemoval]
+    static let imReplies: Set<IMNativeOperation> = [.channelsCreate, .channelsEdit, .channelsSealedCreate, .channelsSealedEdit, .channelsReconnect, .channelsRemove, .channelsRetryRemoval]
 }
 
 extension AgentChatCreated: IMHTTPReply {
@@ -94,8 +94,8 @@ extension Conversation: IMHTTPReply {
 }
 
 extension EmptyResponse: IMHTTPBody, IMHTTPReply {
-    static let imRequests: Set<IMNativeOperation> = [.chatJoinConversation, .chatRelayWsTicket, .chatRetryProcessing, .controlRefreshWorkers]
-    static let imReplies: Set<IMNativeOperation> = [.chatDeleteConversation, .chatDiscardInteractionBackground, .chatRemoveParticipant, .controlDeleteJob, .nodeUpdateBegin, .nodeUpdateCancel]
+    static let imRequests: Set<IMNativeOperation> = [.chatHideConversation, .chatJoinConversation, .chatRelayWsTicket, .chatRetryProcessing, .controlRefreshWorkers]
+    static let imReplies: Set<IMNativeOperation> = [.chatDeleteConversation, .chatDiscardInteractionBackground, .chatHideConversation, .chatRemoveParticipant, .controlDeleteJob, .nodeUpdateBegin, .nodeUpdateCancel]
 }
 
 extension InteractionDraft: IMHTTPReply {
@@ -115,7 +115,7 @@ extension ModelServiceSetupInput: IMHTTPBody {
 }
 
 extension ModelServiceSetupStatus: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.onboardingSetup]
+    static let imReplies: Set<IMNativeOperation> = [.onboardingSetup, .onboardingSealedSetup]
 }
 
 extension NativePersonalAgentState: IMHTTPReply {

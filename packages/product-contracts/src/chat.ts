@@ -4,28 +4,13 @@ import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
 import type { ChatEventSourceProposal } from './event-sources.js';
 import type { ChatCredentialRequest } from './credential-requests.js';
-import { isVideoAttachment } from './attachment-media.js';
+import { isRasterImageMime, isVideoAttachment, RASTER_IMAGE_MIME_TYPES } from './attachment-media.js';
 import { formatStickerForAgent, type MessageSticker } from './default-emojis.js';
 export * from './thread-title.js';
+export { isRasterImageMime, RASTER_IMAGE_MIME_TYPES };
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
-
-/** Safe raster image MIME types eligible for inline preview and vision decoding. */
-export const RASTER_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-/** Check whether a declared MIME type is a safe raster image (excludes SVG and other active/non-raster formats).
- *
- * Args:
- *   contentType: Raw or parameterized MIME string.
- * Returns:
- *   True only for PNG, JPEG, GIF, or WebP.
- */
-export function isRasterImageMime(contentType: string | null | undefined): boolean {
-  if (typeof contentType !== 'string') return false;
-  const normalized = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
-  return RASTER_IMAGE_MIME_TYPES.has(normalized);
-}
 export interface ChatToolCall {
   id: string;
   name?: string;
@@ -43,6 +28,22 @@ export interface ChatPermission {
   request_id?: string;
   call_id?: string;
   tool_name?: string;
+  question?: string;
+  action_kind?: string;
+  action_title?: string;
+  locations?: string[];
+  reason_code?: string;
+  request_reason?: string | null;
+  decision_reason?: string | null;
+  expires_at?: number;
+  worker?: {
+    workerId: string;
+    label: string;
+    runtime: string;
+    runtime_display_name?: string;
+    runtimeDisplayName?: string;
+    isMainAgent?: boolean;
+  };
   status?: string;
   decision?: string;
   decided_by?: string;
@@ -657,7 +658,7 @@ export interface ChatMessage {
     participants?: {id: string; display_name: string; actor?: ChatActor}[];
   };
   attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; pa_operation?: import("./pa-operation.js").PaOperationCard; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
   agent_wait?: import('./work-progress.js').AgentWait;
@@ -686,6 +687,7 @@ export interface ChatProcessSummary {
 export type ChatHistoryMessage = ChatMessage & { process_summary?: ChatProcessSummary };
 
 export type ChatEvent =
+  | {type: 'pa.operation.updated'; data: {pa_operation:import('./pa-operation.js').PaOperationCard;message_id:string;conversation_id:string}}
   | {type: 'message.created'; data: ChatMessage & {message_id: string}}
   | {type: 'message.delta'; data: {delta: string; delta_text: string; offset?: number; idempotency_key?: string}}
   | {type: 'message.completed'; data: {content: string; token_usage: ChatUsage | null} | ChatMessage}

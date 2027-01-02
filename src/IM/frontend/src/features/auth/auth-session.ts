@@ -1,5 +1,5 @@
 import {sessionChanges, sessionChannelName, receiveSessionChanges, sendSessionChange} from '@nano/product-contracts/window-bridge';
-import { desktopScopedKey } from "../../desktop/desktop-context";
+import { desktopScopedKey, isDesktopClient } from "../../desktop/desktop-context";
 import { AuthApiError, changePasswordWithToken, refreshTokens, login as loginApi, register as registerApi, setupInitialAdmin as setupInitialAdminApi, logoutApi, oauthExchange } from "./auth-api";
 import { useAuthStore, type BrowserSession } from "./auth-store";
 import { readBootCachedProfile } from "./cached-profile";
@@ -442,7 +442,7 @@ export async function completeOAuthExchange(code: string) {
   const revision = useAuthStore.getState().revision;
   return withSessionLock(async () => {
     if (useAuthStore.getState().revision !== revision) throw new Error("Session changed");
-    const exchanged = await oauthExchange(code);
+    const exchanged = await oauthExchange(code, isDesktopClient() ? "desktop" : "web");
     if (useAuthStore.getState().revision !== revision) throw new Error("Session changed");
     useAuthStore.getState().setSession({ access_token: exchanged.access_token, user: exchanged.user }, true);
     broadcastSessionChange("login");

@@ -1,5 +1,27 @@
 use super::startup::require_seed_ready;
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct SoloExportGuard {
+    active: Arc<AtomicBool>,
+}
+
+impl SoloExportGuard {
+    fn try_acquire(active: &Arc<AtomicBool>) -> Option<Self> {
+        active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self {
+                active: Arc::clone(active),
+            })
+    }
+}
+
+impl Drop for SoloExportGuard {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,10 +58,20 @@ pub(super) async fn handle_solo_docker_export(
     if public_url.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "请填写服务器访问地址");
     }
+    let Some(export_guard) = SoloExportGuard::try_acquire(&state.solo_export_active) else {
+        return json_error_code(
+            StatusCode::CONFLICT,
+            "solo_export_in_progress",
+            "已有 Docker 迁移包正在导出，请等待当前导出完成后再试",
+        );
+    };
 
     let paths = state.paths.clone();
     let dev_root = state.dev_repo_root.clone();
     let outcome = tokio::task::spawn_blocking(move || -> Result<Response, Response> {
+        // Hold the single-flight guard inside the blocking task so client disconnects
+        // never release it while `export-migration` is still snapshotting SQLite.
+        let _export_guard = export_guard;
         let bundle = resolve_active_bundle(&paths, SOLO_STORAGE_KEY, dev_root.as_deref())
             .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let im_entry = bundle.version_root.join("apps/im-server/lib/main.js");
@@ -92,12 +124,15 @@ pub(super) async fn handle_solo_docker_export(
                 "admin_password": &admin_password,
                 "public_url": &public_url,
             });
-            serde_json::to_writer(&mut stdin, &stdin_payload).map_err(|_| {
-                json_error(
+            if serde_json::to_writer(&mut stdin, &stdin_payload).is_err() {
+                drop(stdin);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "无法向迁移包导出进程写入配置",
-                )
-            })?;
+                ));
+            }
         }
         let output = child.wait_with_output().map_err(|e| {
             json_error(
@@ -119,7 +154,7 @@ pub(super) async fn handle_solo_docker_export(
                         .get("data")
                         .filter(|v| v.is_object())
                         .unwrap_or(&parsed);
-                    let reply = json!({
+                    let mut reply = json!({
                         "ok": true,
                         "archive_path": data["archive_path"],
                         "file_name": data["file_name"],
@@ -127,6 +162,13 @@ pub(super) async fn handle_solo_docker_export(
                         "admin_username": data["admin_username"].as_str().unwrap_or(&admin_username),
                         "public_url": data["public_url"].as_str().unwrap_or(&public_url),
                     });
+                    if let Some(notice) = data["security_notice"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        reply["security_notice"] = json!(notice);
+                    }
                     if desktop_http::valid_solo_docker_export_reply(&reply) {
                         return Ok(Json(reply).into_response());
                     }

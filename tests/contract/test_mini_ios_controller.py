@@ -675,3 +675,157 @@ def test_two_desktops_have_separate_workers_and_one_github_lane(dispatch, monkey
     assert not (second / "request.json").exists()
     assert (first / "request.json").read_text() == "first"
     assert (first / "out" / nonce).read_text() == "pass"
+
+
+@pytest.mark.parametrize(
+    "window, verdict, retry",
+    [(35, "cloud", True), (70, "cloud", False), (35, "fail", False)],
+)
+def test_late_v3_steps_requeue_only_first_resource_stop(
+    monkeypatch, tmp_path, fixture, window, verdict, retry
+):
+    run, pr, job = fixture
+    job.update(started_at="now", steps=[], name=job["name"].replace("iOS", "desktop"))
+    actual = dict(job, steps=[dict(name="Wait for authenticated Mini result v3")])
+    monkeypatch.setattr(c, "api", Mock(side_effect=[run, actual, pr]))
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    monkeypatch.setattr(c, "age", lambda _: 10)
+    monkeypatch.setattr(c, "ready", lambda _: True)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        c,
+        "read_signal",
+        lambda name, root: "policy" if name.endswith(".reason") else verdict,
+    )
+    sent = []
+    monkeypatch.setattr(c, "notify", lambda run, job, msg: sent.append(msg))
+    guard = c.admission.Guard(dict(ios=tmp_path, desktop=tmp_path))
+    result = c.execute(run, job, "c" * 32, window, guard)
+    if retry:
+        assert result == (run, job) and sent == ["claimed"]
+    else:
+        assert result is None and sent == [
+            "claimed",
+            "fail" if verdict == "fail" else "cloud:policy",
+        ]
+
+
+def test_develop_trust_and_fallback(dispatch):
+    x = dispatch
+    run = dict(x.run, event="push", head_branch="develop", pull_requests=[])
+    job = dict(
+        x.job,
+        name="Mini iOS #develop " + "a" * 40 + " true",
+        steps=[dict(name="Wait for authenticated Mini result v3")],
+    )
+    assert not c.trusted(run)
+    (c.ROOT / "develop-enabled").touch()
+    assert c.matches(run, None, job)
+    assert not c.supports_standby(job)
+    assert not c.trusted(dict(run, head_branch="main"))
+    assert not c.trusted(dict(run, event="workflow_dispatch"))
+    assert not c.trusted(dict(run, actor={"id": 2}))
+    assert not c.matches(
+        run, None, dict(job, name=job["name"].replace("a" * 40, "b" * 40))
+    )
+    assert not c.matches(run, None, dict(job, run_attempt=3))
+    assert not c.matches(run, None, dict(job, name=x.job["name"]))
+
+
+def test_develop_only_uses_spare_capacity(dispatch):
+    x = dispatch
+    d = x.router
+    (c.ROOT / "develop-enabled").touch()
+    run = dict(x.run, id=25, event="push", head_branch="develop", pull_requests=[])
+    job = dict(x.job, id=35, run_id=25, name="Mini iOS #develop " + "a" * 40 + " true")
+    x.jobs[25] = job
+    x.runs.insert(0, run)
+    assert [r["id"] for r, j in c.candidates(set(), set())] == [24, 25]
+    d.slots["ios"].active = None
+    (x.out / "ready").write_text(str(int(x.now)))
+    d.release_request = ("pending",)
+    d.route(run, job)
+    d.release_request = None
+    d.waiting["pr"] = object()
+    d.route(run, job)
+    d.waiting.clear()
+    d.slots["archive"].pending = (x.run, x.job)
+    d.route(run, job)
+    d.slots["archive"].pending = ()
+    d.pool.submit.assert_not_called()
+    d.route(run, job)
+    d.pool.submit.assert_called_once()
+    assert d.pool.submit.call_args.args[1:3] == (run, job)
+
+
+def test_completed_dispatch_can_only_continue_the_verified_lease(fixture):
+    run, pr, job = fixture
+    sha = pr["merge_commit_sha"]
+    job.update(
+        status="completed",
+        conclusion="success",
+        steps=[
+            dict(name=n, conclusion="success")
+            for n in (
+                "Wait for authenticated Mini result v3",
+                "Acknowledge asynchronous Mini dispatch",
+            )
+        ],
+    )
+    assert not c.matches(run, pr, job)
+    assert c.matches(run, pr, job, sha)
+    assert not c.matches(run, pr, job, "c" * 40)
+    run["status"] = "completed"
+    assert not c.matches(run, pr, job, sha)
+    run["status"] = "in_progress"
+    job["steps"][-1]["conclusion"] = "skipped"
+    assert not c.matches(run, pr, job, sha)
+
+
+@pytest.mark.parametrize(
+    "case", ["clean", "workflow", "rename", "short", "repeat", "head", "base", "count"]
+)
+def test_complete_pr_file_list(fixture, monkeypatch, case):
+    run, pr, _ = fixture
+    pr["base"]["sha"] = "d" * 40
+    pr["changed_files"] = 120
+    files = [dict(filename=f"app/{i}.ts") for i in range(120)]
+    files[-1]["filename"] = ".github/pull_request_template.md"
+    if case == "workflow":
+        files[-1]["filename"] = ".github/workflows/ci.yml"
+    if case == "rename":
+        files[-1]["previous_filename"] = ".github/actions/test/action.yml"
+    if case == "short":
+        files.pop()
+    if case == "repeat":
+        files[-1] = files[0]
+    pages = []
+
+    def api(path):
+        if path == "pulls/9":
+            if pages and case in ("head", "base"):
+                return {**pr, case: dict(sha="e" * 40)}
+            if pages and case == "count":
+                return {**pr, "changed_files": 121}
+            return pr
+        pages.append(path)
+        return files[:100] if len(pages) == 1 else files[100:]
+
+    monkeypatch.setattr(c, "api", api)
+    assert c.safe_files(run) == (case == "clean")
+    assert pages == [f"pulls/9/files?per_page=100&page={n}" for n in (1, 2)]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/test.md",
+        ".github/scripts/a.sh",
+        ".github/ISSUE_TEMPLATE/test.py",
+        "scripts/ci_mac.py",
+        "scripts/mini_ios/ci_paths.py",
+        "src/IM/ios/scripts/ci-test.sh",
+    ],
+)
+def test_mini_control_paths_stay_protected(path):
+    assert c.ci_paths.protected(path)

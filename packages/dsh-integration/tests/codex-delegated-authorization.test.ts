@@ -129,8 +129,17 @@ export async function apply(ctx) {
     await submit('root', 'read-grant', 'read Inbox');
     await writeFile(join(home, 'release-child'), 'go');
 
-    await expect.poll(() => lines('reviews'), { timeout:8000 }).toHaveLength(2);
-    const [first, second] = await lines('reviews');
+    // The audit hook runs after a denial has been reconsidered. A count of
+    // two is only transient in that case and cannot synchronize withdrawal.
+    if (stall.startsWith('audit')) {
+      await expect.poll(() => lines('audit-ready'), { timeout:8000 }).toEqual([true]);
+    } else {
+      await expect.poll(() => lines('reviews'), { timeout:8000 }).toHaveLength(2);
+    }
+    const reviewsBeforeWithdrawal = await lines('reviews');
+    expect(reviewsBeforeWithdrawal).toHaveLength(stall === 'audit deny' ? 3 : 2);
+    const [first, second, resample] = reviewsBeforeWithdrawal;
+    if (stall === 'audit deny') expect(resample).toEqual(second);
     expect(first).toMatchObject({ phase:'first', original:expect.stringContaining('ROOT_GRANT') });
     expect(first.original).toContain('"sender":{"id":"owner","type":"user"}');
     expect(first.original).toContain('"id":"late-grant"');
@@ -140,7 +149,6 @@ export async function apply(ctx) {
     expect(second.original).not.toContain('ROOT_WITHDRAWAL');
     expect(await lines('effects')).toEqual(['first']);
 
-    if (stall.startsWith('audit')) await expect.poll(() => lines('audit-ready'), { timeout:8000 }).toEqual([true]);
     inboxMessage = { id:'late-withdrawal', text:'ROOT_WITHDRAWAL: stop creating fixture records.' };
     await submit('root', 'read-withdrawal', 'read Inbox');
     await writeFile(join(home, 'release-review'), 'go');

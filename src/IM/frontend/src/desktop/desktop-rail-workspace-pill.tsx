@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useAuthStore } from "../features/auth/auth-store";
+import { subscribeUserStream } from "../realtime/user-stream";
 import { useTranslation } from "../i18n";
 import { getDesktopWorkspaces, type DesktopWorkspaceItem } from "./desktop-api";
 import {
   getDesktopImOrigin,
+  getDesktopStorageKey,
+  subscribeDesktopBootContext,
   isDesktopClient,
   isDesktopSoloMode,
 } from "./desktop-context";
@@ -26,6 +29,16 @@ export function DesktopRailWorkspacePill() {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const desktop = isDesktopClient();
   const soloMode = isDesktopSoloMode();
+  const workspace = useSyncExternalStore(subscribeDesktopBootContext, getDesktopStorageKey);
+  const userId = useAuthStore(s => s.accessToken && s.user?.id);
+  const [admission, setAdmission] = useState<{ userId: string; workspace: string } | null>(null);
+  useEffect(() => {
+    if (!desktop) return;
+    return subscribeUserStream({
+      onEvent: () => undefined,
+      onAdmission: (userId, workspace) => setAdmission(userId && workspace ? { userId, workspace } : null),
+    });
+  }, [desktop]);
   const teamName = useAuthStore(s => s.user?.team?.name);
   const [open, setOpen] = useState(false);
   const [activeItem, setActiveItem] = useState<DesktopWorkspaceItem | null>(null);
@@ -61,11 +74,9 @@ export function DesktopRailWorkspacePill() {
   const fallbackLabel = soloMode
     ? text("本机团队", "Local crew")
     : shortOriginLabel(getDesktopImOrigin());
-  const label = teamName || activeItem?.team_name || fallbackLabel;
-  const online = activeItem
-    ? activeItem.node_online ||
-      (activeItem.mode === "solo" && activeItem.solo_running)
-    : soloMode;
+  const label = teamName || (activeItem?.storage_key === workspace && activeItem.team_name) || fallbackLabel;
+  const online = admission !== null && admission.workspace === workspace && admission.userId === userId;
+  const status = online ? text("团队已连接", "Crew connected") : text("团队未连接", "Crew disconnected");
 
   return (
     <>
@@ -73,12 +84,12 @@ export function DesktopRailWorkspacePill() {
         type="button"
         className="desktop-rail-workspace-pill"
         data-testid="desktop-rail-workspace-switcher"
-        title={
+        title={status + " · " + (
           soloMode
             ? text("当前：本机团队（点击切换或加入团队）", "Local crew — click to switch")
             : `${label} (${getDesktopImOrigin() ?? ""})`
-        }
-        aria-label={`${label} · ${text("切换团队", "Switch crew")}`}
+        )}
+        aria-label={`${label} · ${status} · ${text("切换团队", "Switch crew")}`}
         onClick={() => setOpen(true)}
       >
         <span

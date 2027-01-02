@@ -30,13 +30,18 @@ mod toast;
 mod windows_notify;
 
 pub use delivery::ActiveDaemonSession;
-pub(crate) use delivery::{clear_stale_notifications, delivered_notification_summaries};
-use delivery::{deliver_os_notification, dismiss_notifications, matches_notification_scope};
+pub(crate) use delivery::{
+    apply_stream_locale_if_unset, clear_stale_notifications, delivered_notification_summaries,
+};
+use delivery::{
+    deliver_os_notification, dismiss_notifications, handle_conversation_hidden,
+    matches_notification_scope,
+};
+pub use dismiss::{ConversationUnreadSnapshot, DeliveredNotificationMeta, DismissFilter};
 use dismiss::{
     dismiss_filter_for_conversation_read, dismiss_filter_for_conversation_updated,
     dismiss_filter_for_sync_items, extract_permission_request_id,
-    permission_dismiss_filters_for_event, record_permission_request, DismissFilter,
-    PendingPermissionIndex,
+    permission_dismiss_filters_for_event, record_permission_request, PendingPermissionIndex,
 };
 
 mod reads;
@@ -536,6 +541,20 @@ async fn run_single_session_stream_with_config(
                     "conversation.preference_updated" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
                     }
+                    "conversation.hidden" => {
+                        if let Some(cid) = non_empty_str(&payload["conversation_id"]) {
+                            handle_conversation_hidden(host_state, active, &scope, cid);
+                        }
+                    }
+                    "conversation.unhidden" => {
+                        let _ = sync_conversations_and_cursor_with_receipts(
+                            host_state,
+                            active,
+                            &mut access_token,
+                            delivery_queue,
+                        )
+                        .await;
+                    }
                     "permission.submitted" | "permission.resolved" | "relay.failed" => {
                         dismiss_permission_events(host_state, active, &scope, &event_type, &payload, &mut tracker.pending_permissions);
                     }
@@ -753,24 +772,6 @@ async fn run_single_session_stream_with_config(
         connected_at.elapsed(),
         liveness.healthy_uptime,
     );
-}
-
-/// Respect an explicit client-side language choice persisted on this machine so
-/// notification stream reconnects never overwrite the native menu language.
-pub(crate) fn apply_stream_locale_if_unset(
-    host_state: &crate::host_server::HostSharedState,
-    ui: &dyn DesktopUiBridge,
-    server_locale: &str,
-) {
-    let explicit_display_locale = host_state
-        .host_config
-        .read()
-        .unwrap()
-        .display_locale
-        .clone();
-    if explicit_display_locale.is_none() {
-        ui.set_locale(server_locale);
-    }
 }
 
 #[cfg(test)]

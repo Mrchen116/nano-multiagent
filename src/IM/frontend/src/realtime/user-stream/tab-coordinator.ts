@@ -33,7 +33,14 @@ export type TabStreamMessage =
       cursor: number;
     }
   | {
+      type: "admission";
+      scopeKey: string;
+      leaderId: string;
+      admitted: boolean;
+    }
+  | {
       type: "leader_state";
+      admitted?: boolean;
       scopeKey: string;
       leaderId: string;
       targetTabId?: string;

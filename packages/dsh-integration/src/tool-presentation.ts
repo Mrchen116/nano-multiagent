@@ -13,9 +13,9 @@ const keyOf = (session: string, call: string) => Buffer.from(JSON.stringify([ses
 // The registry passes the same execution object to its public hooks and tool.
 export const relatedToolTargets = new WeakMap<object, string>();
 
-type ToolView = {relatedSessionId?: string; callId: string; call?: ToolCallView; result?: ToolResultView; childSessionId?: string; delegationKind?: string};
+type ToolView = {commandExitCode?: number | null; relatedSessionId?: string; callId: string; call?: ToolCallView; result?: ToolResultView; childSessionId?: string; delegationKind?: string};
 interface ToolViewDomain extends DomainSpec {tables: {calls: DomainTableSpec<string, ToolView>}}
-export const toolViewsDomain: ToolViewDomain = defineDomain({name:'nano_tool_views',version:1,layout:'per-record',tables:{calls:domainTable(z.object({callId:z.string(),call:z.any().optional(),result:z.any().optional(),childSessionId:z.string().optional(),delegationKind:z.string().optional(),relatedSessionId:z.string().optional()}))}});
+export const toolViewsDomain: ToolViewDomain = defineDomain({name:'nano_tool_views',version:1,layout:'per-record',tables:{calls:domainTable(z.object({callId:z.string(),commandExitCode:z.number().int().nullable().optional(),call:z.any().optional(),result:z.any().optional(),childSessionId:z.string().optional(),delegationKind:z.string().optional(),relatedSessionId:z.string().optional()}))}});
 
 /** Freeze public presenter output in a Nano domain; native logs accept no external event vocabulary. */
 export function recordToolPresentations(ctx: Context, home: string, redact?: <T>(value: T) => T) {
@@ -75,13 +75,17 @@ export function recordToolPresentations(ctx: Context, home: string, redact?: <T>
       ?? (value.kind === 'continuable' ? value.subagentId : value.kind === 'foreground' ? value.runId : undefined);
     const view = {
       callId: exec.callId,
+      // The terminal card derives its pill from display text. Only the executor knows the actual exit.
+      ...(['bash', 'pwsh'].includes(exec.name) ? {commandExitCode:
+        value.kind === 'foreground' && !value.aborted && !value.timedOut && Number.isInteger(value.exitCode)
+          ? value.exitCode as number : null} : {}),
       ...(!result.isError && relatedToolTargets.has(exec) ? {relatedSessionId:relatedToolTargets.get(exec)} : {}),
       ...(delegationKind ? {delegationKind} : {}),
       call: definition?.presentCall?.(exec.arguments),
       result: definition?.presentResult?.(exec.arguments, result),
       ...(typeof child === 'string' ? {childSessionId: child} : {}),
     };
-    if (view.call || view.result || view.childSessionId || view.delegationKind || view.relatedSessionId) {
+    if (view.commandExitCode !== undefined || view.call || view.result || view.childSessionId || view.delegationKind || view.relatedSessionId) {
       const key = keyOf(exec.agent.id, exec.callId);
       const snapshot = scrub(JSON.parse(JSON.stringify(view)));
       void writes.put(key, snapshot);

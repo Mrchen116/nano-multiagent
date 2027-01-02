@@ -27,6 +27,8 @@ export interface ImContext {
   gateway: Gateway;
   messaging: Messaging;
   updates?: NodeUpdates;
+  pendingWechat?: (owner: string, agent: string) => boolean;
+  eventSources?: import('./event-sources.js').EventSourceService;
   personal?: import("./personal-agent.js").PersonalAgents;
   threadTitles?: import("./thread-titles.js").ThreadTitleJobs;
   credentialRequests?: import("./credential-requests.js").CredentialRequestsService;

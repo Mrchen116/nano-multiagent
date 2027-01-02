@@ -1,3 +1,5 @@
+import { presentPermissionRequest } from "@nano/product-contracts/permission-presentation";
+import type { ChatPermission } from "@nano/product-contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -1082,7 +1084,17 @@ function SidebarActivityGroup({
     }
     const p = unit.item.payload;
     if (unit.item.kind === "permission") {
-      const toolName = str(p.tool_name) || str(p.name) || (zh ? "工具授权" : "Tool approval");
+      const locale = zh ? "zh" : "en";
+      const presentation = presentPermissionRequest(
+        {
+          ...(p as unknown as ChatPermission),
+          tool_name: str(p.tool_name) || str(p.name) || undefined,
+        },
+        locale,
+      );
+      const summaryLabel = presentation.target
+        ? `${presentation.title}：${presentation.target}`
+        : presentation.title;
       const status = str(p.status);
       const activePending = status === "pending" && isActiveWorkPermissionTurn(online, turnStatus);
       const targetDmId = str(p.conversation_id) || ownerDirectChatId;
@@ -1093,15 +1105,15 @@ function SidebarActivityGroup({
             <span>
               {isLeftOwnerDirectChat
                 ? zh
-                  ? `等待审批：${toolName}（${isDrawer ? "请返回聊天处理" : "请在左侧聊天处理"}）`
-                  : `Awaiting approval: ${toolName} (${isDrawer ? "respond in chat" : "respond in the chat on the left"})`
+                  ? `等待审批 · ${summaryLabel}（${isDrawer ? "请返回聊天处理" : "请在左侧聊天处理"}）`
+                  : `Awaiting approval · ${summaryLabel} (${isDrawer ? "respond in chat" : "respond in the chat on the left"})`
                 : canManage
                   ? zh
-                    ? `等待审批：${toolName}（请前往与该助手的 1:1 私聊处理）`
-                    : `Awaiting approval: ${toolName} (respond in your 1:1 direct chat with this assistant)`
+                    ? `等待审批 · ${summaryLabel}（请前往与该助手的 1:1 私聊处理）`
+                    : `Awaiting approval · ${summaryLabel} (respond in your 1:1 direct chat with this assistant)`
                   : zh
-                    ? `等待管理者审批：${toolName}（将由助手管理者在其私聊处理）`
-                    : `Waiting for manager approval: ${toolName} (handled by the assistant's manager in their direct chat)`}
+                    ? `等待管理者审批 · ${summaryLabel}（将由助手管理者在其私聊处理）`
+                    : `Waiting for manager approval · ${summaryLabel} (handled by the assistant's manager in their direct chat)`}
             </span>
             {canManage && !isLeftOwnerDirectChat && targetDmId && (
               onNavigateConversation ? (
@@ -1136,11 +1148,9 @@ function SidebarActivityGroup({
           <span>
             {status === "pending"
               ? zh
-                ? `历史未结算审批记录：${toolName}`
-                : `Unsettled historical approval: ${toolName}`
-              : zh
-                ? `审批记录：${toolName}（已处理）`
-                : `Approval recorded: ${toolName}`}
+                ? `历史未结算审批 · ${summaryLabel}`
+                : `Unsettled historical approval · ${summaryLabel}`
+              : `${presentation.statusLabel} · ${summaryLabel}`}
           </span>
         </div>
       );
@@ -1800,7 +1810,9 @@ export function SidebarAgentWorkView({
                 <Eye size={20} strokeWidth={1.6} aria-hidden="true" />
                 <p className="saw-empty-title">{zh ? "暂时还没有工作记录" : "No work activity yet"}</p>
                 <p className="saw-empty-sub">
-                  {isDrawer
+                  {activeConversation?.is_observer
+                    ? zh ? "助手开始工作后，这里会实时显示执行过程。" : "Activity will appear here when the agent starts working."
+                    : isDrawer
                     ? zh
                       ? "在聊天中发消息后，这里的思考、工具调用与中间文字会实时呈现。"
                       : "Send a message in chat to watch thinking, tool calls, and output appear live here."
@@ -1915,12 +1927,11 @@ export function SidebarAgentWorkView({
                     <Eye size={12} aria-hidden="true" />
                     <span>
                       {canManage && stopState === "stopped"
-                        ? isDrawer
-                          ? zh ? "已停止本轮 · 返回聊天发言" : "Turn stopped · Reply in chat"
-                          : zh ? "已停止本轮 · 请在左侧聊天发言" : "Turn stopped · Reply in chat on the left"
-                        : isDrawer
-                          ? zh ? "只读工作流 · 返回聊天发言" : "Read-only stream · Reply in chat"
-                          : zh ? "只读工作流 · 请在左侧聊天发言" : "Read-only stream · Reply in chat on the left"}
+                        ? zh ? "已停止本轮" : "Turn stopped"
+                        : zh ? "只读工作流" : "Read-only stream"}
+                      {!activeConversation?.is_observer && (isDrawer
+                        ? zh ? " · 返回聊天发言" : " · Reply in chat"
+                        : zh ? " · 请在左侧聊天发言" : " · Reply in chat on the left")}
                     </span>
                   </>
                 )}

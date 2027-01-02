@@ -2,7 +2,9 @@ import { ExecutionModeField } from "./execution-mode-field";
 import { MessageCircle } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AgentIdentity, AgentNavigation, AgentSettingsButton, OverviewSignature, SettingsIndex, overviewPath, type AgentDetailSection } from "./agent-detail-navigation";
-import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
+import { isBlockingAgentDeletionOperation } from "@nano/product-contracts/agent-deletion";
+import { formatAgentConfigError, type AgentConfigErrorRecoveryAction } from "./agent-config-errors";
+import { AgentDeletionCard, AgentDeletionDialog, AgentDeletionStatus, deletionUnavailableReason, useAgentDeletion } from "./agent-deletion";
 import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import { ownerIdForUser } from './agent-ownership';
@@ -21,7 +23,7 @@ import { PersonalAgentSettings } from '../../personal-agent/personal-agent-setti
 import { AgentFeatureField, CollaborationScopeField, type FeatureItemStatus } from "./agent-behavior-fields";
 import {
   AgentDesktopPermissionsCard,
-  desktopPermissionsNeedAttention,
+  desktopPermissionsBadgeKind,
 } from "./agent-desktop-permissions-card";
 import {
   projectOptimisticCapabilityConfig,
@@ -51,7 +53,7 @@ import {
 } from "./model-reasoning-field";
 import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
-import { useRuntimeVerification, RuntimeFeedback, runtimeLabel, runtimeRecoveryReason } from "./runtime-verification";
+import { AgentRuntimeSummaryBar, useRuntimeVerification, RuntimeFeedback, runtimeLabel, knownRuntimeRecoveryReason } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -642,6 +644,7 @@ export function CronCard({ agentId, operationReadOnly, arrange }: {
 
 type SkillsUsageView = "list" | "agent" | "health";
 type EditorProps = {
+  checkingChannelOwner?: boolean;
   personal?: boolean;
 };
 
@@ -1188,7 +1191,7 @@ export function AgentDetailPage(props: EditorProps = {}) {
   return <AgentDetailPageContent key={agentId} agentId={agentId} {...props} />;
 }
 
-function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentId: string}) {
+function AgentDetailPageContent({agentId, personal=false, checkingChannelOwner}: EditorProps & {agentId: string}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
@@ -1201,6 +1204,10 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const [saved, setSaved] = useState(false);
   const location = useLocation();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorDiagnostic, setErrorDiagnostic] = useState<string | null>(null);
+  const [errorDiagnosticOpen, setErrorDiagnosticOpen] = useState(false);
+  const [errorRecoveryAction, setErrorRecoveryAction] = useState<AgentConfigErrorRecoveryAction | null>(null);
+  useEffect(() => { setErrorDiagnosticOpen(false); }, [errorDiagnostic]);
   const [chatError, setChatError] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed", { action: t("chat.contacts.message") }) : null);
   const [applyPending, setApplyPending] = useState(false);
   const capQueueItems = useAgentCapabilityQueueStore(s => s.itemsByAgent[agentId]) ?? EMPTY_CAP_QUEUE;
@@ -1224,8 +1231,17 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     // but preserve optimistic capability toggle state while an async capability change is settling.
     if (baseConfig.current && !localCapBusy) setDraft(baseConfig.current);
     if(!jumpTarget.current)return;
-    const target=bodyRef.current?.querySelector<HTMLElement>(`[data-group="${jumpTarget.current}"]`);
+    const wanted = jumpTarget.current;
     jumpTarget.current=undefined;
+    if (wanted === "delete") {
+      const banner = document.querySelector<HTMLElement>('[data-testid="agent-deletion-status"]');
+      if (banner) {
+        banner.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        banner.focus?.({ preventScroll: true });
+        return;
+      }
+    }
+    const target=bodyRef.current?.querySelector<HTMLElement>(`[data-group="${wanted}"]`);
     target?.scrollIntoView?.({block:"start"});
     target?.focus({preventScroll:true});
   },[activeSection]);
@@ -1256,12 +1272,30 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const showLifecycleNotice = lifecycle.restartMessage || lifecycle.query.isError || lifecycle.mutation.isError || (
     lifecycleState?.desired === "disabled" && !closed
   );
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const selfOwner = useAuthStore(s => ownerIdForUser(s.user));
   const settings = useAgentSettingsState(agentId);
-  const canManageOwner = Boolean(selfOwner && settings.query.data?.config.owner_id === selfOwner);
-  const deletion = useAgentDeletion(agentId, closed && !personal && canManageOwner);
-  const currentDeletion = closed && deletion.query.data?.revision === lifecycleState?.revision;
-  const deleting = Boolean(deletion.query.data?.operation);
+  const canManageOwner = !checkingChannelOwner && Boolean(selfOwner && settings.query.data?.config.owner_id === selfOwner);
+  const deletion = useAgentDeletion(agentId, canManageOwner, true);
+  const hasDeletionOperation = Boolean(deletion.query.data?.operation);
+  const deleting = isBlockingAgentDeletionOperation(deletion.query.data?.operation);
+  const scrollToDeletionStatus = () => {
+    void deletion.query.refetch();
+    const banner = document.querySelector<HTMLElement>('[data-testid="agent-deletion-status"]');
+    if (banner) {
+      banner.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      banner.focus?.();
+      return;
+    }
+    if (activeSection !== "config") {
+      jumpTarget.current = "delete";
+      setActiveSection("config");
+      return;
+    }
+    const card = document.querySelector<HTMLElement>('[data-group="delete"]');
+    card?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    card?.focus?.();
+  };
   const detailQuery = settings.query;
   const syncedDesktopPerms = detailQuery.data?.capabilities?.desktop_permissions ?? null;
   const syncedNodeName =
@@ -1444,7 +1478,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         if (
           !wasComputerUse &&
           confirmed.features?.computer_use === true &&
-          capabilities?.desktop_permissions?.platform === "darwin" &&
+          (capabilities?.desktop_permissions?.platform === "darwin" ||
+            capabilities?.desktop_permissions?.platform === "win32") &&
           capabilities.desktop_permissions.available === false
         ) {
           void settings.refreshCapabilitiesNow();
@@ -1551,7 +1586,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     () =>
       draft?.execution_mode === "native" ? null : validateWorkerPolicyDraft(
         draft?.worker_policy,
-        capabilities?.worker_runtimes ?? [],
+        capabilities?.worker_runtimes,
         draft?.work_mode,
         zh,
         detailQuery.data?.display.data?.revoked_runtimes,
@@ -1630,6 +1665,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       setConfirmingRuntimeSwitch(false);
       setApplyPending(false);
       setErrorMessage(null);
+      setErrorDiagnostic(null);
+      setErrorRecoveryAction(null);
       markSaved();
       if (updated && capabilities) {
         const nextConfig = {
@@ -1657,6 +1694,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         const reqErr = error instanceof AgentConfigRequestError ? error : null;
         setApplyPending(true);
         setErrorMessage(null);
+        setErrorDiagnostic(null);
+        setErrorRecoveryAction(null);
         queryClient.setQueryData<AgentDetailState | undefined>(
           ["settings", "agents", agentId, "detail-state"],
           prev => prev ? {
@@ -1675,56 +1714,76 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       if (error instanceof AgentConfigRequestError && error.code === "scope_widen_confirmation_required") {
         setApplyPending(false);
         setErrorMessage(null);
+        setErrorDiagnostic(null);
+        setErrorRecoveryAction(null);
         setConfirmingScopeWiden(true);
         return;
       }
       setApplyPending(!(error instanceof AgentConfigRequestError));
       void detailQuery.refetch();
-      if (capabilityEditor.reject(error)) { setErrorMessage(null); return; }
+      if (capabilityEditor.reject(error)) { setErrorMessage(null); setErrorDiagnostic(null); setErrorRecoveryAction(null); return; }
       const detail = getAgentConfigRequestDetail(error);
       const status = getAgentConfigRequestStatus(error);
       const code = error instanceof AgentConfigRequestError ? error.code : null;
+      const formattedError = formatAgentConfigError({ code, detail, zh, nodeName: syncedNodeName });
       if (code === "agent_busy" && next.execution_mode && next.execution_mode !== (detailQuery.data?.config.execution_mode ?? "super")) {
         setErrorMessage(zh
           ? "执行架构未切换。请等待助手完成当前任务，结束后台工作或收回已交给 Worker 的话题后重试。"
           : "Execution mode unchanged. Wait for the assistant to finish, stop background work or reclaim delegated topics, then retry.");
+        setErrorDiagnostic(formattedError.diagnostic ?? null);
+        setErrorRecoveryAction(null);
         return;
       }
       if (code === "catalog_timeout") {
         setErrorMessage(zh
           ? "节点响应超时，未能完成配置校验。修改未保存，请稍后重试。"
           : "The node timed out while validating settings. Changes were not saved. Try again shortly.");
+        setErrorDiagnostic(formattedError.diagnostic ?? null);
+        setErrorRecoveryAction(null);
         return;
       }
       if (code === "catalog_busy") {
         setErrorMessage(zh
           ? "节点当前较忙，未能完成配置校验。修改未保存，请稍后重试。"
           : "The node is busy validating capabilities. Changes were not saved. Try again shortly.");
+        setErrorDiagnostic(formattedError.diagnostic ?? null);
+        setErrorRecoveryAction(null);
         return;
       }
       if (code === "capability_usage_unavailable") {
         setErrorMessage(zh
           ? "暂时无法确认助手正在使用哪些功能。修改未保存，请稍后再试。"
           : "Couldn't check which features are in use. Changes not saved. Try saving again shortly.");
+        setErrorDiagnostic(formattedError.diagnostic ?? null);
+        setErrorRecoveryAction(null);
         return;
       }
       if (status === 409 && (code === "profile_version_conflict" || detail === "profile_version conflict")) {
         setErrorMessage(zh ? "本次修改未保存，请核对最新设置。" : "Changes not saved. Review the latest settings.");
+        setErrorDiagnostic(formattedError.diagnostic ?? null);
+        setErrorRecoveryAction(null);
         return;
       }
       if (next.runtime_verification) {
         const current = runtimeLabel(detailQuery.data!.config, mainRuntimes, platformDefaultModel);
-        const reason = runtimeRecoveryReason(code);
+        const reason = (code && code !== "invalid_agent_config" ? knownRuntimeRecoveryReason(code) : null)
+          ?? formattedError.summary;
         setErrorMessage(status && status < 500
           ? (zh ? `切换未生效，仍使用 ${current}。` : `Switch declined. Still using ${current}. `) + reason
           : (zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check."));
+        setErrorDiagnostic(formattedError.diagnostic ?? null);
+        setErrorRecoveryAction(formattedError.recoveryAction ?? null);
         return;
       }
       setErrorMessage(
-        status === 409 && !(error instanceof AgentConfigRequestError && error.code === "agent_node_offline")
-          ? t("agents.form.access.reasoning.saveConflict", { detail: `${status}: ${detail}` })
-          : detail,
+        code && ["agent_deletion_requested", "agent_deletion_cleanup_incomplete", "agent_configuration_pending_unsafe"].includes(code)
+          ? formattedError.summary
+          : status === 409 && !(error instanceof AgentConfigRequestError && error.code === "agent_node_offline")
+            ? t("agents.form.access.reasoning.saveConflict", { detail: `${status}: ${detail}` })
+            : detail,
       );
+      setErrorDiagnostic(formattedError.diagnostic ?? null);
+      setErrorRecoveryAction(formattedError.recoveryAction ?? null);
     }
   });
 
@@ -1851,11 +1910,17 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         className="flex items-center gap-3"
       >
         <span
-          className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-slate-200 border-t-[var(--im-accent)]"
+          className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-slate-200 border-t-[var(--im-action)]"
           aria-hidden="true"
         />
         <p className="m-0 text-sm font-medium text-slate-600">{t("agents.detail.loading")}</p>
       </section>
+    );
+  }
+
+  if (deleting && !draft) {
+    return renderDetailState(
+      <AgentDeletionStatus deletion={deletion} online={settings.nodeState.toLowerCase() === "online"} />
     );
   }
 
@@ -1982,7 +2047,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   );
   const effectiveDesktopPermissions =
     desktopPermissions &&
-    desktopPermissions.platform === "darwin" &&
+    (desktopPermissions.platform === "darwin" || desktopPermissions.platform === "win32") &&
     desktopPermissions.available === false &&
     computerUseEnablingInFlight
       ? { ...desktopPermissions, state: "starting" as const }
@@ -1990,19 +2055,37 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const computerUseEnabled = features.some(f => f.key === "computer_use")
     ? effectiveFeatures.computer_use === true
     : effectiveTools.includes("computer_use");
-  const desktopPermissionsNeedsAction = desktopPermissionsNeedAttention(effectiveDesktopPermissions);
-  const computerUseNeedsPermission = computerUseEnabled && displayedNodeStatus === "online" && desktopPermissionsNeedsAction;
+  const desktopPermissionsBadge = desktopPermissionsBadgeKind(effectiveDesktopPermissions);
+  const computerUseNeedsPermission =
+    computerUseEnabled && displayedNodeStatus === "online" && desktopPermissionsBadge === "needs_permissions";
+  const computerUseNeedsRecovery =
+    computerUseEnabled && displayedNodeStatus === "online" && desktopPermissionsBadge === "needs_recovery";
   const hasWaitingIdle =
     capQueueItems.some(item => item.phase === "waiting_idle") ||
     Boolean(serverPendingOp && serverPendingOp.reason !== "applying");
   const derivedFeatureStates: Record<string, FeatureItemStatus> = {};
   for (const item of capQueueItems) {
     if (item.kind !== "feature") continue;
-    if (!item.showBusy && item.phase !== "error") continue;
+    const isSupersedingQueued =
+      item.phase === "queued" &&
+      capQueueItems.some(
+        other =>
+          other.itemId !== item.itemId &&
+          other.targetKey === item.targetKey &&
+          (other.phase === "applying" || other.phase === "waiting_idle" || other.phase === "verifying"),
+      );
+    if (!item.showBusy && item.phase !== "error" && !isSupersedingQueued) continue;
+    // Later items for the same feature (e.g. a queued flip-back while waiting_idle) override earlier in-flight status.
     derivedFeatureStates[item.name] = {
-      phase: item.phase === "queued" ? (hasWaitingIdle ? "waiting_idle" : "applying") : item.phase,
+      phase: isSupersedingQueued
+        ? "applying"
+        : item.phase === "queued"
+          ? (hasWaitingIdle ? "waiting_idle" : "applying")
+          : item.phase,
       enabled: item.desiredEnabled,
       message: item.message,
+      diagnostic: item.diagnostic,
+      recoveryAction: item.recoveryAction,
     };
   }
   const localTrackedKeys = new Set(capQueueItems.map(item => item.targetKey));
@@ -2051,6 +2134,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       liveMode={activeSection === "abilities" || activeSection === "automation"}
       itemStates={derivedFeatureStates}
       needsPermissionKeys={computerUseNeedsPermission ? ["computer_use"] : []}
+      needsRecoveryKeys={computerUseNeedsRecovery ? ["computer_use"] : []}
       capabilitiesKnown={capabilitiesKnown}
       unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
       onRetryItem={(key) => {
@@ -2059,6 +2143,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       onDismissError={(key) => {
         useAgentCapabilityQueueStore.getState().dismissItem(agentId, `feature:${key}`);
       }}
+      onViewDeletionStatus={scrollToDeletionStatus}
       onToggle={(key, value) => {
         setErrorMessage(null);
         setSaved(false);
@@ -2130,7 +2215,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               <button
                 type="button"
                 className="im-settings-action agent-chat"
-                disabled={saving || openDirectChatMutation.isPending}
+                disabled={checkingChannelOwner || saving || openDirectChatMutation.isPending}
                 onClick={openChat}
               >
                 <MessageCircle size={17} aria-hidden="true"/>{openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("chat.contacts.message")}
@@ -2138,12 +2223,31 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
 
         </AgentIdentity>
         {overviewSignature && <OverviewSignature key={overviewSignature} text={overviewSignature} />}
-        {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
-        {(currentDeletion || deleting) && !personal && canManageOwner && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
+        {showLifecycleNotice && !deleting && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
+        {hasDeletionOperation && canManageOwner && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
           active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}}
-          trailing={<AgentLifecycleAction lifecycle={lifecycle} supportsRestart={personal || savedConfig.work_mode === "global"} canManage={!deleting && canManageOwner} online={displayedNodeStatus === "online"} name={savedName} />} />
+          trailing={
+            <AgentLifecycleAction
+              lifecycle={lifecycle}
+              supportsRestart={personal || savedConfig.work_mode === "global"}
+              canManage={canManageOwner && !deleting}
+              online={displayedNodeStatus === "online"}
+              name={savedName}
+              deletion={canManageOwner ? {
+                canDelete: true,
+                deleting,
+                disabledReason: deletionUnavailableReason(
+                  deletion.query.data,
+                  displayedNodeStatus === "online",
+                  zh,
+                  deletion.query.isError,
+                ),
+                onDelete: () => setDeleteDialogOpen(true),
+              } : undefined}
+            />
+          } />
       </header>
 
       {!settings.streamReady ? <>
@@ -2188,7 +2292,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             )}
           </AgentOverviewPanel>
         ) : activeSection === "channels" ? (
-          <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
+          <AgentChannelsPanel checkingOwner={checkingChannelOwner} nodeId={displayedNodeId} agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "events" && draft.work_mode === "global" ? (
           <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
@@ -2231,13 +2335,15 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         <section className="im-agent-card" tabIndex={-1} data-group="model">
           <div><h3 className="im-agent-card-title">{zh?"模型与推理":t("agents.redesign.model")}</h3></div>
           {globalEngine && <>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span className="[overflow-wrap:anywhere]">{zh ? "当前配置" : "Current"} · {current}</span>
-              {!closed && !deleting && !testingModel &&
-                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={testDisabled || mutation.isPending || check.busy} onClick={() => setTestingModel(true)}>
-                  {zh ? "测试模型" : "Test model"}
-                </button>}
-            </div>
+            <AgentRuntimeSummaryBar
+              candidate={savedConfig}
+              entries={mainRuntimes}
+              platformDefault={platformDefaultModel}
+              showTestButton={!closed && !deleting && !testingModel}
+              testDisabled={testDisabled || mutation.isPending || check.busy}
+              onStartTest={() => setTestingModel(true)}
+              zh={zh}
+            />
             {testingModel && !closed && !deleting && <div className="space-y-2">
               <RuntimeFeedback check={modelTest} intent="test" target={current}/>
               {!modelTest.busy && <div className="flex items-center gap-3">
@@ -2279,7 +2385,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
               workMode={draft.work_mode ?? "global"}
               mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
-              nodeCatalog={capabilities.worker_runtimes ?? []}
+              nodeCatalog={capabilities.worker_runtimes}
               dshModelOptions={availableModels}
               platformDefaultModel={platformDefaultModel}
               agentDefaultModel={draft.default_model ?? null}
@@ -2355,10 +2461,13 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             </dl>
           </details>
         </section>
-            {currentDeletion && !personal && canManageOwner && (
-              <div className="agent-management">
-                <AgentDeletionControls deletion={deletion} name={savedName} online={displayedNodeStatus === "online"} />
-              </div>
+            {canManageOwner && (
+              <AgentDeletionCard
+                deletion={deletion}
+                online={displayedNodeStatus === "online"}
+                personal={personal}
+                onOpenDelete={() => setDeleteDialogOpen(true)}
+              />
             )}
             </> : activeSection==="abilities" ? <>
         {capabilityInPlaceNotice}
@@ -2498,7 +2607,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           {featureControls(true)}
           {!capabilities.features?.some(feature => feature.key === "cron_scheduling") && (
             <label className="flex items-center gap-3">
-              <input type="checkbox" disabled={capabilitiesReadOnly} data-testid="cron-enabled-toggle"
+              <input type="checkbox" disabled={capabilityActionLocked} data-testid="cron-enabled-toggle"
                 checked={draft.features?.cron_scheduling ?? false} className="im-feature-checkbox"
                 onChange={event => {
                   setSaved(false);
@@ -2520,7 +2629,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           return (
             <HeartbeatCard
               agentId={agentId}
-              readOnly={capabilitiesReadOnly}
+              readOnly={capabilityActionLocked}
               draft={draft}
               onToggle={(enabled) => {
                 // feat-394 M9-E: enable is in features["heartbeat"]; toggle via features only.
@@ -2572,7 +2681,42 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
                   {zh ? "新引擎将从近期对话摘要开始，保留历史记录。" : "The new engine starts from a recent summary. Your history is preserved."}
                 </p>}
               </div>
-            : <p className={footerStatusClass} data-testid={versionConflict || errorMessage ? "agent-save-error" : undefined}>{footerStatusText}</p>}
+            : <div className="min-w-0">
+                <p className={footerStatusClass} data-testid={versionConflict || errorMessage ? "agent-save-error" : undefined}>{footerStatusText}</p>
+                {errorMessage && (errorRecoveryAction === "view_deletion" || errorDiagnostic) && (
+                  <div className="mt-1 space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      {errorRecoveryAction === "view_deletion" && (
+                        <button
+                          type="button"
+                          className="im-feature-slot-btn"
+                          data-testid="agent-save-view-deletion"
+                          onClick={scrollToDeletionStatus}
+                        >
+                          {zh ? "查看删除状态" : "View deletion status"}
+                        </button>
+                      )}
+                      {errorDiagnostic && (
+                        <button
+                          type="button"
+                          className="cursor-pointer text-slate-500 underline"
+                          aria-expanded={errorDiagnosticOpen}
+                          onClick={() => setErrorDiagnosticOpen(open => !open)}
+                        >
+                          {zh ? "查看技术详情" : "Technical details"}
+                        </button>
+                      )}
+                    </div>
+                    {errorDiagnostic && errorDiagnosticOpen && (
+                      <div data-testid="agent-save-diagnostic">
+                        <pre className="whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-[11px] text-slate-700">
+                          {errorDiagnostic}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>}
           {versionConflict ? (
             <AgentSettingsComparison
               latest={savedConfig}
@@ -2712,6 +2856,16 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           </Dialog.Overlay>
         </Dialog.Portal>
       </Dialog.Root>
+      {canManageOwner && (
+        <AgentDeletionDialog
+          open={deleteDialogOpen}
+          onOpenChange={setDeleteDialogOpen}
+          deletion={deletion}
+          name={savedName}
+          online={displayedNodeStatus === "online"}
+          personal={personal}
+        />
+      )}
     </form>
   );
 

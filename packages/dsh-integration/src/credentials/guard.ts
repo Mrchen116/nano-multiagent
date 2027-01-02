@@ -81,7 +81,9 @@ function resolveWithExistingAncestor(target: string): string {
   let cursor = target;
   while (true) {
     try {
-      const real = realpathSync(cursor);
+      // Use realpathSync.native so Windows 8.3 short paths (e.g. ADMINI~1 / CREDEN~1.YAM)
+      // expand canonically before matching protected credential targets.
+      const real = realpathSync.native(cursor);
       return trailing.length ? join(real, ...trailing.reverse()) : real;
     } catch {
       const parent = dirname(cursor);

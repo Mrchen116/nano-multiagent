@@ -11,6 +11,10 @@ import {
   DesktopTransferRequiredError,
   DesktopApiError,
   inspectDesktopLocalNode,
+  LOGS_ONLY_LOCAL_INSPECT_OPTIONS,
+  mergeDesktopLocalInspect,
+  STATUS_ONLY_LOCAL_INSPECT_OPTIONS,
+  type ScopedDesktopLocalInspect,
 } from "./desktop-api";
 import { desktopScopedKey, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
 import "./desktop.css";
@@ -53,7 +57,11 @@ export function DesktopNodeOnboardingBanner({
     ? bindingReceipt.nodeId : null;
   const inspectQuery = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
-    queryFn: () => inspectDesktopLocalNode(),
+    queryFn: async () => {
+      const next = await inspectDesktopLocalNode(STATUS_ONLY_LOCAL_INSPECT_OPTIONS);
+      const prev = client.getQueryData<ScopedDesktopLocalInspect>(["desktop", "local-node", user?.id]);
+      return mergeDesktopLocalInspect(prev, next);
+    },
     enabled,
     staleTime: 4_000,
     refetchInterval: (query) => {
@@ -64,6 +72,19 @@ export function DesktopNodeOnboardingBanner({
   });
 
   const inspect = inspectQuery.data;
+  const startupFailedState = Boolean(
+    awaitingNode &&
+      inspect &&
+      (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped") &&
+      awaitingNode === inspect.node_id &&
+      !inspect.running,
+  );
+  const startupLogsQuery = useQuery({
+    queryKey: ["desktop", "local-node", user?.id, "logs", "startup"],
+    queryFn: () => inspectDesktopLocalNode(LOGS_ONLY_LOCAL_INSPECT_OPTIONS),
+    enabled: enabled && startupFailedState,
+    refetchInterval: false,
+  });
   const usage = useOnboardingUsage(false, !inline && !dismissed && inspect?.ownership === 'unbound');
   useEffect(() => {
     if (inspect?.connected && inspect.ready) setBindingReceipt(null);
@@ -133,7 +154,12 @@ export function DesktopNodeOnboardingBanner({
       </div>}
       {startupFailed ? <div role="alert">
         <strong>{text("本机服务在连接 IM 前已停止。", "The local service stopped before connecting to IM.")}</strong>
-        {inspect.logs && inspect.logs.length > 0 && <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{inspect.logs.slice(-12).join("\n")}</pre></details>}
+        {(() => {
+          const startupLogs = startupLogsQuery.data?.logs ?? inspect.logs;
+          return startupLogs && startupLogs.length > 0 ? (
+            <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{startupLogs.slice(-12).join("\n")}</pre></details>
+          ) : null;
+        })()}
       </div> : <p role="status">{inspect.running
         ? (inspect.ready ? text("正在连接 IM…", "Connecting to IM…") : text("本机节点已绑定，正在启动运行环境…", "This node is bound. Starting its runtime…"))
         : text("本机节点已绑定，当前已停止。", "This node is bound and stopped.")}</p>}

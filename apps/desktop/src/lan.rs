@@ -837,6 +837,7 @@ fn relocate(state: &HostSharedState, t: Ticket, force: bool) -> Result<Value, Re
         *cfg = next;
         state.network_proxy.sync_verified_lan_direct_hosts(&cfg);
         state.auth_cache.lock().unwrap().clear();
+        state.pending_oauth_flows.lock().unwrap().clear();
         state.trajectory_tickets.lock().unwrap().clear();
         state.work_tickets.lock().unwrap().clear();
         state.workspace_html_tickets.lock().unwrap().clear();

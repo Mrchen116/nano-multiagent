@@ -1,7 +1,105 @@
-import type {
-  AcpDraftProbeOutcome,
-  CustomAcpWorkerProbeResult,
+import {
+  isCustomAcpWorkerRuntime,
+  type AcpDraftProbeOutcome,
+  type CustomAcpEnvUpdate,
+  type CustomAcpWorkerProbeResult,
+  type CustomAcpWorkerRuntime,
 } from "@nano/product-contracts/worker-runtimes";
+import { parseLiteralArgs } from "./acp-brand-presets";
+
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export interface ValidatedAcpConnectionFields {
+  displayName: string;
+  runtimeId: CustomAcpWorkerRuntime;
+  command: string;
+  args: string[];
+  envUpdates: CustomAcpEnvUpdate[];
+}
+
+export function validateAcpConnectionFields(opts: {
+  isEdit: boolean;
+  displayName: string;
+  runtimeIdCandidate: string;
+  existingIds: readonly string[];
+  command: string;
+  argsText: string;
+  existingEnvRows: readonly ExistingEnvRow[];
+  newEnvRows: readonly NewEnvRow[];
+  text: (cn: string, en: string) => string;
+}): { value: ValidatedAcpConnectionFields } | { error: string } {
+  const { text } = opts;
+  const trimmedName = opts.displayName.trim();
+  if (!trimmedName) {
+    return { error: text("请填写引擎显示名称。", "Please enter a display name.") };
+  }
+  if (!isCustomAcpWorkerRuntime(opts.runtimeIdCandidate)) {
+    return {
+      error: text(
+        "引擎标识仅支持小写字母、数字、点、下划线和连字符（长度 1–64，以字母或数字开头）。",
+        "Engine ID slug must start with a-z or 0-9 and contain only a-z, 0-9, ., _, - (max 64 chars).",
+      ),
+    };
+  }
+  if (!opts.isEdit && opts.existingIds.includes(opts.runtimeIdCandidate)) {
+    return {
+      error: text(
+        `该节点已存在标识为 ${opts.runtimeIdCandidate} 的引擎，请换一个标识或直接编辑已有条目。`,
+        `An engine with ID ${opts.runtimeIdCandidate} already exists on this node.`,
+      ),
+    };
+  }
+  const trimmedCommand = opts.command.trim();
+  if (!trimmedCommand) {
+    return {
+      error: text("请填写本地可执行命令或绝对路径。", "Please enter the local command or executable path."),
+    };
+  }
+
+  const args = parseLiteralArgs(opts.argsText);
+  const envUpdates: CustomAcpEnvUpdate[] = [];
+  const seenKeys = new Set<string>();
+  for (const row of opts.existingEnvRows) {
+    seenKeys.add(row.key);
+    if (row.markedDelete) {
+      envUpdates.push({ key: row.key, value: null });
+    } else if (row.overwriteValue.length > 0) {
+      envUpdates.push({ key: row.key, value: row.overwriteValue });
+    }
+  }
+  for (const row of opts.newEnvRows) {
+    const k = row.key.trim();
+    if (!k && !row.value) continue;
+    if (!k || !ENV_KEY_PATTERN.test(k)) {
+      return {
+        error: text(
+          `环境变量名「${k || "空"}」不合法（需以字母或下划线开头，仅含字母、数字和下划线）。`,
+          `Invalid environment variable name "${k || "(empty)"}".`,
+        ),
+      };
+    }
+    if (seenKeys.has(k)) {
+      return {
+        error: text(
+          `环境变量「${k}」重复，请在上方已有条目中修改或移除重复项。`,
+          `Duplicate environment variable "${k}".`,
+        ),
+      };
+    }
+    seenKeys.add(k);
+    envUpdates.push({ key: k, value: row.value });
+  }
+
+  return {
+    value: {
+      displayName: trimmedName,
+      runtimeId: opts.runtimeIdCandidate as CustomAcpWorkerRuntime,
+      command: trimmedCommand,
+      args,
+      envUpdates,
+    },
+  };
+}
 
 export interface ExistingEnvRow {
   key: string;
@@ -13,6 +111,45 @@ export interface NewEnvRow {
   id: string;
   key: string;
   value: string;
+}
+
+/** Return whether the custom ACP worker modal has unsaved user edits or an in-flight probe/save. */
+export function hasCustomAcpModalUnsavedState(input: {
+  open: boolean;
+  isEdit: boolean;
+  submitting: boolean;
+  probing: boolean;
+  launchDirty: boolean;
+  envHasChanges: boolean;
+  displayName: string;
+  initialDisplayName: string;
+  slug: string;
+  command: string;
+  argsText: string;
+  mode: string;
+  initialMode: string;
+  createStep: 1 | 2;
+  hasProbeResult: boolean;
+}): boolean {
+  if (!input.open) return false;
+  if (input.submitting || input.probing) return true;
+  if (input.isEdit) {
+    return (
+      input.launchDirty ||
+      input.displayName !== input.initialDisplayName ||
+      input.mode.trim() !== input.initialMode.trim()
+    );
+  }
+  return (
+    input.createStep === 2 ||
+    input.hasProbeResult ||
+    input.envHasChanges ||
+    input.displayName.trim().length > 0 ||
+    input.slug.trim().length > 0 ||
+    input.command.trim().length > 0 ||
+    input.argsText.length > 0 ||
+    input.mode.trim().length > 0
+  );
 }
 
 function probeFailureHeadline(
@@ -30,6 +167,7 @@ interface AcpTopBannersProps {
   probeFailed: boolean;
   probeResult: CustomAcpWorkerProbeResult | null;
   canSaveDraftWithoutProbe: boolean;
+  canSaveDraftOnError?: boolean;
   topErrorText: string | null;
   isEdit: boolean;
   launchDirty: boolean;
@@ -43,6 +181,7 @@ export function AcpTopBanners({
   probeFailed,
   probeResult,
   canSaveDraftWithoutProbe,
+  canSaveDraftOnError = false,
   topErrorText,
   isEdit,
   launchDirty,
@@ -103,6 +242,19 @@ export function AcpTopBanners({
       {!probing && topErrorText && (
         <div className="acp-banner error" role="alert" data-testid="acp-modal-error-banner">
           <div className="acp-banner-sub">{topErrorText}</div>
+          {canSaveDraftOnError && (
+            <div className="acp-banner-actions">
+              <button
+                type="button"
+                className="acp-modal-btn secondary compact"
+                data-testid="acp-save-draft-btn"
+                disabled={busy}
+                onClick={() => onSaveDraft("handshake_failed", topErrorText)}
+              >
+                {text("暂不验证，先保存配置", "Save configuration without verifying")}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -304,7 +456,7 @@ export function AcpEnvSection({
       </div>
       <span className="acp-modal-hint">
         {text(
-          "仅保存在本机受保护的密文文件中，不回显明文且不会注入其他引擎。",
+          "保存在节点的私有文件中，不回显明文且不会注入其他引擎。",
           "Stored in a protected local secrets file on this node. Values are never echoed back or shared with other engines.",
         )}
       </span>
@@ -370,7 +522,7 @@ export function AcpEnvSection({
                 type="password"
                 className="acp-modal-input acp-modal-env-value"
                 aria-label={text("环境变量值", "Env var value")}
-                placeholder={text("变量值（密文存储）", "Secret value")}
+                placeholder={text("变量值", "Secret value")}
                 value={row.value}
                 disabled={busy}
                 onChange={(e) => onNewValueChange(idx, e.target.value)}

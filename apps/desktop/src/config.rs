@@ -25,8 +25,10 @@ pub(crate) use diagnostics::{
 };
 pub(crate) use origin::parse_notification_link;
 pub use origin::{
-    classify_deep_link_connect, classify_im_origin, normalize_im_origin, parse_deep_link_origin,
-    DeepLinkConnectOutcome, ImOriginSecurity, OFFICIAL_IM_ORIGIN,
+    classify_deep_link_connect, classify_deep_link_oauth, classify_im_origin,
+    is_valid_desktop_oauth_nonce, normalize_im_origin, parse_deep_link_origin,
+    sanitize_oauth_return_to, DeepLinkConnectOutcome, DeepLinkOAuthOutcome, ImOriginSecurity,
+    OFFICIAL_IM_ORIGIN,
 };
 pub use paths::{home_dir, DesktopPaths};
 pub(crate) use paths::{prev_log_path, strip_windows_verbatim_prefix};

@@ -8,6 +8,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { useTranslation } from "../../i18n";
+import { AnchoredPortal } from "../chat/components/anchored-portal";
+import { isImeComposing } from "../chat/ime-guard";
 import { remarkStripBareUrlTrailingPunctuation } from "../navigation/in-app-im-link";
 import { TaskGraphLink } from "./task-graph-link";
 import {
@@ -49,10 +51,14 @@ export interface TaskDetailDrawerProps {
   onDeletedRoot?(): void;
 }
 
-function isIdentityCardEvent(target: EventTarget | null): boolean {
+function isPortaledDrawerOverlayEvent(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
-    Boolean(target.closest('[data-identity-card="true"], [data-identity-card-scrim="true"]'))
+    Boolean(
+      target.closest(
+        '[data-identity-card="true"], [data-identity-card-scrim="true"], .tasks-more-dropdown',
+      ),
+    )
   );
 }
 
@@ -73,6 +79,7 @@ function stripRawActorId(label: string): string {
 
 export function TaskDetailDrawer(props: TaskDetailDrawerProps) {
   const { t } = useTranslation();
+  const [drawerContentEl, setDrawerContentEl] = useState<HTMLDivElement | null>(null);
   if (props.docked) {
     return (
       <aside
@@ -95,6 +102,7 @@ export function TaskDetailDrawer(props: TaskDetailDrawerProps) {
       <Dialog.Portal>
         <Dialog.Overlay className="tasks-dialog-overlay tasks-drawer-overlay" />
         <Dialog.Content
+          ref={setDrawerContentEl}
           className="tasks-drawer-sheet"
           aria-label={t("tasks.nodeDetails")}
           aria-describedby={undefined}
@@ -104,14 +112,14 @@ export function TaskDetailDrawer(props: TaskDetailDrawerProps) {
             }
           }}
           onPointerDownOutside={event => {
-            if (isIdentityCardEvent(event.target)) event.preventDefault();
+            if (isPortaledDrawerOverlayEvent(event.target)) event.preventDefault();
           }}
           onInteractOutside={event => {
-            if (isIdentityCardEvent(event.target)) event.preventDefault();
+            if (isPortaledDrawerOverlayEvent(event.target)) event.preventDefault();
           }}
         >
           <Dialog.Title className="sr-only">{t("tasks.nodeDetails")}</Dialog.Title>
-          <TaskDetailDrawerContent {...props} />
+          <TaskDetailDrawerContent {...props} portalContainer={drawerContentEl} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -123,6 +131,7 @@ function TaskDetailDrawerContent({
   node,
   docked,
   hideCloseButton = false,
+  portalContainer = null,
   busy,
   error,
   returnChatId,
@@ -138,11 +147,13 @@ function TaskDetailDrawerContent({
   onOpenGoal,
   onAct,
   onDeletedRoot,
-}: TaskDetailDrawerProps) {
+}: TaskDetailDrawerProps & { portalContainer?: Element | null }) {
   const { t, i18n } = useTranslation();
   const [deleting, setDeleting] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDeleting(false);
@@ -152,11 +163,14 @@ function TaskDetailDrawerContent({
   useEffect(() => {
     if (!moreOpen) return;
     const closeOutside = (event: MouseEvent) => {
-      if (moreRef.current && !moreRef.current.contains(event.target as Node)) {
-        setMoreOpen(false);
-      }
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (moreMenuRef.current?.contains(target)) return;
+      if (moreRef.current?.contains(target)) return;
+      setMoreOpen(false);
     };
     const closeEsc = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         setMoreOpen(false);
@@ -281,6 +295,7 @@ function TaskDetailDrawerContent({
             {node.can_delete && (
               <div className="tasks-menu-anchor" ref={moreRef}>
                 <button
+                  ref={moreBtnRef}
                   type="button"
                   className="tasks-icon-btn"
                   aria-label={t("tasks.more")}
@@ -291,7 +306,17 @@ function TaskDetailDrawerContent({
                   <MoreHorizontal size={16} />
                 </button>
                 {moreOpen && (
-                  <div className="tasks-popover-menu tasks-popover-menu--right tasks-more-dropdown" role="menu">
+                  <AnchoredPortal
+                    anchorRef={moreBtnRef}
+                    panelRef={moreMenuRef}
+                    container={portalContainer}
+                    placement="below"
+                    gap={7}
+                    viewportPadding={8}
+                    onAnchorHidden={() => setMoreOpen(false)}
+                    className="tasks-popover-menu tasks-popover-menu--right tasks-more-dropdown"
+                    role="menu"
+                  >
                     <button
                       type="button"
                       role="menuitem"
@@ -306,7 +331,7 @@ function TaskDetailDrawerContent({
                         <span>{t("tasks.delete")}</span>
                       </span>
                     </button>
-                  </div>
+                  </AnchoredPortal>
                 )}
               </div>
             )}

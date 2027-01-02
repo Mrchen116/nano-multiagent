@@ -90,7 +90,9 @@ pub(crate) async fn execute_solo_hot_bundle_switch(
     notify_ui_updater_changed(state, &storage_key);
 
     let _pause = SoloUpdatePauseGuard::new(state);
-    crate::host_server::stop_solo_node_only(state).await;
+    crate::host_server::stop_solo_node_only(state)
+        .await
+        .log_if_not_stopped(&state.paths, "solo_update_switch", crate::config::SOLO_STORAGE_KEY);
     crate::local_im::stop_active_solo_im(state).await;
 
     let root_str = ready_root.to_string_lossy().to_string();

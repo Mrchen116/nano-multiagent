@@ -227,39 +227,26 @@ export function isExternalCliMainRuntime(value: unknown): value is ExternalCliMa
 }
 
 /**
- * Normalize an Agent's worker_policy for a target main_runtime during hot switching.
- *
- * External CLI main agents have no DSH parent session and unconditionally strip `dsh` from
- * `allowed_runtimes` (regardless of whether the node has LLM API providers configured). When
- * `default_runtime` was `dsh`, it re-selects the target `mainRuntime` if allowed or the first
- * remaining runtime; if no allowed runtimes remain, it collapses to `null` (inherit node defaults).
+ * Restrict node grants to workers supported by the main engine, in node order.
  *
  * Args:
- *   policy: Existing normalized worker_policy (or null when inheriting node defaults).
- *   mainRuntime: Target Agent main_runtime.
- * Returns:
- *   Compatible AgentWorkerPolicy or null.
+ *   enabled: Backends opened for background work on this node.
+ *   main: The main engine, which never grants background access itself.
  */
-export function normalizeWorkerPolicyForMainRuntime(
-  policy: AgentWorkerPolicy | null,
-  mainRuntime: MainAgentRuntime,
-): AgentWorkerPolicy | null {
-  if (policy === null || mainRuntime === 'dsh') return policy;
-  const remaining = policy.allowed_runtimes.filter((rt): rt is ExternalCliMainRuntime => rt !== 'dsh');
-  if (remaining.length === 0) return null;
-  const defaultRuntime = policy.default_runtime === 'dsh'
-    ? (remaining.includes(mainRuntime) ? mainRuntime : remaining[0]!)
-    : policy.default_runtime;
-  let runtimeModels: Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>> | undefined;
-  if (policy.runtime_models) {
-    const kept = Object.entries(policy.runtime_models).filter(([key]) => key !== 'dsh' && remaining.includes(key as ExternalCliMainRuntime));
-    if (kept.length > 0) runtimeModels = Object.fromEntries(kept) as Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>>;
-  }
-  return {
-    allowed_runtimes: remaining,
-    default_runtime: defaultRuntime,
-    ...(runtimeModels ? { runtime_models: runtimeModels } : {}),
-  };
+export function compatibleWorkerRuntimes(enabled: readonly WorkerRuntime[], main: WorkerRuntime): WorkerRuntime[] {
+  return enabled.filter(runtime => main === 'dsh' || runtime !== 'dsh');
+}
+
+/**
+ * Pick the inherited preference without promoting a disabled main engine.
+ *
+ * Args:
+ *   enabled: Ordered node grants.
+ *   main: Main engine to prefer when eligible.
+ */
+export function inheritedWorkerRuntime(enabled: readonly WorkerRuntime[], main: WorkerRuntime): WorkerRuntime | undefined {
+  const compatible = compatibleWorkerRuntimes(enabled, main);
+  return compatible.includes(main) ? main : compatible[0];
 }
 
 /** Return the preferred default runtime from a non-empty list (preferring built-in DSH). */

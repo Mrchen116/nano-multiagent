@@ -153,6 +153,15 @@ export async function savePersonalAgentCache(
   });
 }
 
+/** Remove any cached personal-agent snapshot for `userId` (e.g. immediately after PA deletion). */
+export async function clearPersonalAgentCache(userId: string): Promise<void> {
+  const generation = getChatCacheGeneration(userId);
+  await withSnapshotStore("readwrite", async (store) => {
+    if (getChatCacheGeneration(userId) !== generation) return;
+    await readRequest(store.delete([userId, "personal_agent"]));
+  });
+}
+
 /** Immediately remove a deleted or revoked conversation from `userId`'s cached summary list. */
 export async function removeConversationFromCache(userId: string, conversationId: string): Promise<void> {
   const generation = getChatCacheGeneration(userId);

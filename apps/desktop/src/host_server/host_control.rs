@@ -45,13 +45,20 @@ pub fn handle_deep_link_url(state: &HostSharedState, raw_url: &str) {
             state.ui_bridge.notify_host_context_updated();
         }
         DeepLinkConnectOutcome::NotConnectUrl => {
-            if let Ok(Some((scope, route))) = crate::config::parse_notification_link(raw_url) {
-                let active = state.session_tx.borrow();
-                if active.as_ref().is_some_and(|session| session.notification_scope() == scope) {
-                    state.ui_bridge.activate_route(&route);
+            match crate::config::classify_deep_link_oauth(raw_url) {
+                crate::config::DeepLinkOAuthOutcome::NotOAuthUrl => {
+                    if let Ok(Some((scope, route))) = crate::config::parse_notification_link(raw_url) {
+                        let active = state.session_tx.borrow();
+                        if active.as_ref().is_some_and(|session| session.notification_scope() == scope) {
+                            state.ui_bridge.activate_route(&route);
+                        }
+                    } else {
+                        state.ui_bridge.focus_window();
+                    }
                 }
-            } else {
-                state.ui_bridge.focus_window();
+                oauth_outcome => {
+                    oauth::handle_oauth_deep_link(state, oauth_outcome);
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ import { useAuthStore } from "../../auth/auth-store";
 import type { Message } from "../chat-types";
 import { DesktopHistoryProvider, useDesktopHistory, useDesktopHistoryPage } from "../desktop-history-view";
 import { MessageImage } from "./message-image";
+import { notifyMessageScrollerNavigation } from "./message-navigation";
 import { MessagePane } from "./message-pane";
 import { ThreadColumn } from "./thread-column";
 
@@ -77,6 +78,35 @@ afterEach(() => {
 });
 
 describe("browsing-mode ResizeObserver compensation and decode race", () => {
+  it("does not restore the old reading anchor over a second quote jump after expanding a group", () => {
+    const ro = setupMockResizeObserver();
+    try {
+      const { container } = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <MessagePane conversation={conversationFixture("c-anchor", "Chat")}
+              messages={[makeMessage("target", 1), makeMessage("quote", 2)]}
+              mentionCandidates={[]} selfUserId="u1" onSend={vi.fn()} onExitContext={vi.fn()} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const scroller = container.querySelector<HTMLElement>(".chat-pane-messages")!;
+      const metrics = { scrollTop: 200, scrollHeight: 1100, clientHeight: 600, clientWidth: 500 };
+      mockScrollerGeometry(scroller, metrics);
+      const quote = container.querySelector<HTMLElement>('[data-message-id="quote"]')!;
+      vi.spyOn(quote, "getBoundingClientRect").mockImplementation(() =>
+        new DOMRect(0, metrics.scrollHeight - 560 - metrics.scrollTop, 500, 120));
+      fireEvent.scroll(scroller);
+      // Revealing the member pushes the quote down before the smooth scroll starts.
+      metrics.scrollHeight += 1600;
+      notifyMessageScrollerNavigation(container.querySelector('[data-message-id="target"]'));
+      ro.triggerAll();
+      expect(metrics.scrollTop).toBe(200);
+    } finally {
+      ro.restore();
+    }
+  });
+
   it("compensates above-viewport vertical growth, survives two-frame decode race, and stays armed after horizontal resize in MessagePane", async () => {
     const ro = setupMockResizeObserver();
     try {

@@ -188,30 +188,79 @@ describe("company access", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("saves the shared crew name and public application policy and refreshes the current member projection", async () => {
-    let settings = {name:"Engineering Crew",public_application_enabled:false};
-    useAuthStore.getState().replaceUser({...TEST_AUTH_USER,team_role:"owner",team:{...settings,active_member_count:1,invite_enabled:false,pending_request_count:0}});
+  it("saves the shared crew name, welcome note, and capped open-join policy and refreshes the current member projection", async () => {
+    let settings: {
+      name: string;
+      welcome_note?: string | null;
+      public_application_enabled: boolean;
+      open_join_enabled?: boolean;
+      open_join_max_members?: number | null;
+    } = {
+      name: "Engineering Crew",
+      welcome_note: null,
+      public_application_enabled: false,
+      open_join_enabled: false,
+      open_join_max_members: null,
+    };
+    useAuthStore.getState().replaceUser({
+      ...TEST_AUTH_USER,
+      team_role: "owner",
+      team: { ...settings, active_member_count: 1, invite_enabled: false, pending_request_count: 0 },
+    });
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/team/settings")) {
-        if (init?.method === "PUT") settings = JSON.parse(String(init.body));
+        if (init?.method === "PUT") settings = { ...settings, ...JSON.parse(String(init.body)) };
         return response(settings);
       }
-      if (url.endsWith("/auth/me")) return response({...TEST_AUTH_USER,team_role:"owner",team:{...settings,active_member_count:1,invite_enabled:false,pending_request_count:0}});
-      if (url.endsWith("/auth/config")) return response({...DEFAULT_AUTH_CONFIG,team_name:settings.name,public_application_enabled:settings.public_application_enabled});
-      if (url.endsWith("/company/invites")) return response({invites:[]});
-      return response({members:[],next_cursor:null});
+      if (url.endsWith("/auth/me"))
+        return response({
+          ...TEST_AUTH_USER,
+          team_role: "owner",
+          team: { ...settings, active_member_count: 1, invite_enabled: false, pending_request_count: 0 },
+        });
+      if (url.endsWith("/auth/config"))
+        return response({
+          ...DEFAULT_AUTH_CONFIG,
+          team_name: settings.name,
+          team_welcome_note: settings.welcome_note,
+          public_application_enabled: settings.public_application_enabled,
+        });
+      if (url.endsWith("/company/invites")) return response({ invites: [] });
+      return response({ members: [], next_cursor: null });
     });
     mount("/settings/company");
     const name = await screen.findByLabelText("Crew name");
     await userEvent.clear(name);
-    await userEvent.type(name,"Design Crew");
-    await userEvent.click(screen.getByRole("button",{name:"Save"}));
+    await userEvent.type(name, "Design Crew");
+    await userEvent.type(screen.getByLabelText("Welcome note"), "Intranet playground");
+    await userEvent.click(screen.getByRole("radio", { name: /Open join/i }));
+    await userEvent.type(screen.getByLabelText("Auto-join member cap"), "100");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(useAuthStore.getState().user?.team?.name).toBe("Design Crew"));
-    await userEvent.click(screen.getByText("Joining options"));
-    await userEvent.click(screen.getByRole("checkbox",{name:"Allow public applications"}));
-    await waitFor(() => expect(useAuthStore.getState().user?.team?.public_application_enabled).toBe(true));
-    expect(fetch.mock.calls.filter(([,init]) => init?.method === "PUT")).toHaveLength(2);
+    expect(useAuthStore.getState().user?.team?.public_application_enabled).toBe(true);
+    expect(settings.open_join_enabled).toBe(true);
+    expect(settings.open_join_max_members).toBe(100);
+    expect(settings.welcome_note).toBe("Intranet playground");
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  });
+
+  it("hides no-approval open join for local solo crews", async () => {
+    useAuthStore.getState().replaceUser({
+      ...TEST_AUTH_USER,
+      is_solo_owner: true,
+      team_role: "owner",
+      team: { name: "Solo Crew", public_application_enabled: false, active_member_count: 1, invite_enabled: true, pending_request_count: 0 },
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/team/settings")) return response({ name: "Solo Crew", public_application_enabled: false });
+      if (url.endsWith("/company/invites")) return response({ invites: [] });
+      return response({ members: [], next_cursor: null });
+    });
+    mount("/settings/company");
+    expect(await screen.findByLabelText("Crew name")).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Open join/i })).not.toBeInTheDocument();
   });
 
 });

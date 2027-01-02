@@ -1,9 +1,11 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
 import { getPersonalAgent, type PersonalAgentState } from '../../personal-agent/personal-agent-api';
+import { PersonalAgentDialog } from '../../personal-agent/personal-agent-dialog';
+import { listNodes } from '../im-settings-api';
 import type { publicAgentsFromContacts } from './public-agents';
 import type { AgentRowProps } from './agent-row';
 import { AgentLifecycleRow as AgentRow } from './agent-lifecycle';
@@ -70,13 +72,42 @@ export function configuredPersonalAgent(state?: PersonalAgentState) {
 export function PersonalAgentEntry({state, failed, search, agent, isMobile, isActive = false, onRetry, onSelect}: {
   state?: PersonalAgentState; failed: boolean; search: string; agent?: AgentRowProps['agent']; isMobile: boolean; isActive?: boolean; onRetry: () => void; onSelect: (id: string) => void;
 }) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
+  const zh = i18n.language.startsWith('zh');
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const ownerId = useAuthStore(s => ownerIdForUser(s.user));
   const binding = configuredPersonalAgent(state);
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const canOfferCreate = !failed && state !== undefined && !binding && !state.creation && !search.trim();
+  const nodesQuery = useQuery({
+    queryKey: ['chat', 'nodes'],
+    queryFn: ({ signal }) => listNodes(signal),
+    enabled: canOfferCreate || showCreateDialog,
+  });
   const matches = binding && `${binding.display_name} ${binding.agent_id} ${t('pa.label')} ${agent?.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase());
   return <>
     {failed && <div className="agents-pa-feedback" role="status"><span>{t('pa.retry')}</span><button onClick={onRetry} type="button">{t('agents.retry')}</button></div>}
     {state?.creation && <div className="agents-pa-feedback" role="status"><span>{t('agents.paSettingUp')}</span><Link to="/onboarding">{t('firstUse.continue')}</Link></div>}
+    {canOfferCreate && <section className="agents-pa-section agents-pa-create-card" aria-label={zh ? '个人助手' : 'Personal assistant'}>
+      <strong>{zh ? '尚未创建个人助手' : 'No personal assistant yet'}</strong>
+      <p>{zh ? '可随时选择运行电脑、主引擎与名称，创建你的专属个人助手。' : 'Choose a computer, engine, and name to create your personal assistant.'}</p>
+      <button type="button" className="im-settings-action agents-pa-create-btn" onClick={() => setShowCreateDialog(true)}>
+        {zh ? '创建个人助手' : 'Create personal assistant'}
+      </button>
+    </section>}
+    {showCreateDialog && state && <PersonalAgentDialog
+      state={state}
+      nodes={nodesQuery.data ?? []}
+      onClose={() => setShowCreateDialog(false)}
+      onCreated={(conversationId) => {
+        setShowCreateDialog(false);
+        void queryClient.invalidateQueries({ queryKey: ['personal-agent'] });
+        void queryClient.invalidateQueries({ queryKey: ['contacts'] });
+        void queryClient.invalidateQueries({ queryKey: ['chat', 'conversations'] });
+        navigate(`/chat/${encodeURIComponent(conversationId)}`);
+      }}
+    />}
     {matches && <section className="agents-pa-section" aria-label={t('pa.create')}>
       <h2>{t('pa.create')}</h2>
       <AgentRow

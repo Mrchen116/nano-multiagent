@@ -266,4 +266,122 @@ final class ChatUnreadAnchorTests: XCTestCase {
         )
         XCTAssertEqual(anchorAction, .anchor(targetID: "r2"))
     }
+
+    func testLiveBookmarkRecordsSingleDividerAndClearBookmarkPreventsEntryResurrection() {
+        var anchor = ChatUnreadAnchorState()
+        anchor.reset(scopeKey: "chat-bookmark", expectingUnread: true, hasExplicitTarget: false)
+
+        // Entry with unread m2 latches divider and anchors once.
+        let entryAction = anchor.evaluate(
+            firstUnreadMessageID: "m2",
+            serverHydrated: true,
+            loadedMessageIDs: ["m1", "m2"],
+            hasMoreOlder: false,
+            isLoadingOlder: false,
+            maxAutoPages: 3
+        )
+        XCTAssertEqual(entryAction, .anchor(targetID: "m2"))
+        XCTAssertEqual(anchor.entryFirstUnreadID, "m2")
+        anchor.finishSettling()
+
+        // User sends a new message -> clearBookmark removes entry divider and prevents resurrection on re-evaluate.
+        anchor.clearBookmark()
+        XCTAssertNil(anchor.entryFirstUnreadID)
+        let afterSendAction = anchor.evaluate(
+            firstUnreadMessageID: "m2",
+            serverHydrated: true,
+            loadedMessageIDs: ["m1", "m2", "m3-self"],
+            hasMoreOlder: false,
+            isLoadingOlder: false,
+            maxAutoPages: 3
+        )
+        XCTAssertEqual(afterSendAction, .none)
+        XCTAssertNil(anchor.entryFirstUnreadID)
+
+        // Later scrolled up / backgrounded arrival sets a fresh single live bookmark without stacking.
+        anchor.recordLiveUnreadBookmark("m4-peer")
+        anchor.recordLiveUnreadBookmark("m5-peer")
+        XCTAssertEqual(anchor.entryFirstUnreadID, "m4-peer")
+
+        // Sending again clears the live bookmark cleanly.
+        anchor.clearBookmark()
+        XCTAssertNil(anchor.entryFirstUnreadID)
+    }
+
+    func testThreadReplyWindowTracksLiveUnreadCountAndRefreshEpochSeparatelyFromInitial() {
+        let root = sampleMessage(id: "root-retry")
+        let r1 = sampleMessage(id: "r1")
+        var window = ThreadReplyWindow()
+
+        let initialPage = ThreadPage(
+            root: root,
+            following: true,
+            items: [TimelineItem(type: "message", message: r1)],
+            next_before: nil,
+            viewer_last_read_message_id: nil,
+            first_unread_message_id: nil,
+            unread_count: 0
+        )
+        XCTAssertTrue(window.applyLive(initialPage, bridge: [], for: .latest))
+        XCTAssertEqual(window.initialUnreadCount, 0)
+        XCTAssertEqual(window.latestUnreadCount, 0)
+        XCTAssertEqual(window.unreadRefreshEpoch, 0)
+
+        // Streaming completion adds late @mention unread on same message ID r1.
+        let lateUnreadPage = ThreadPage(
+            root: root,
+            following: true,
+            items: [TimelineItem(type: "message", message: r1)],
+            next_before: nil,
+            viewer_last_read_message_id: "r1",
+            first_unread_message_id: "r1",
+            unread_count: 1
+        )
+        XCTAssertTrue(window.applyLive(lateUnreadPage, bridge: [], for: .latest))
+        XCTAssertEqual(window.initialUnreadCount, 0)
+        XCTAssertNil(window.initialFirstUnreadMessageID)
+        XCTAssertEqual(window.latestUnreadCount, 1)
+        XCTAssertEqual(window.unreadRefreshEpoch, 1)
+    }
+
+    func testThreadIncomingReplyTrackerIgnoresPreHydrationAndPrependedOlderPages() {
+        var tracker = ThreadIncomingReplyTracker()
+        let old1 = sampleMessage(id: "r-old-1", senderUserID: "u-peer")
+        let old2 = sampleMessage(id: "r-old-2", senderUserID: "u-peer")
+        let r1 = sampleMessage(id: "r1", senderUserID: "u-peer")
+        let r2 = sampleMessage(id: "r2", senderUserID: "u-peer")
+        let selfReply = sampleMessage(id: "r3-self", senderUserID: "u-self")
+        let liveNew = sampleMessage(id: "r4-new", senderUserID: "u-peer")
+
+        // Cached replies arriving before server hydration must not initialize or trigger live bookmarks.
+        XCTAssertTrue(tracker.observe(replies: [r1], serverHydrated: false, selfUserID: "u-self").isEmpty)
+        XCTAssertFalse(tracker.initialized)
+
+        // First server-hydrated snapshot establishes seen baseline without fabricating live incoming.
+        XCTAssertTrue(tracker.observe(replies: [r1, r2], serverHydrated: true, selfUserID: "u-self").isEmpty)
+        XCTAssertTrue(tracker.initialized)
+
+        // Prepending older history pages while scrolled up must NOT report older messages as live incoming.
+        let afterPrepend = tracker.observe(
+            replies: [old1, old2, r1, r2],
+            serverHydrated: true,
+            selfUserID: "u-self"
+        )
+        XCTAssertTrue(afterPrepend.isEmpty)
+
+        // Own tail reply is ignored; subsequent peer tail reply is reported as the first live incoming message.
+        let afterSelf = tracker.observe(
+            replies: [old1, old2, r1, r2, selfReply],
+            serverHydrated: true,
+            selfUserID: "u-self"
+        )
+        XCTAssertTrue(afterSelf.isEmpty)
+
+        let afterLive = tracker.observe(
+            replies: [old1, old2, r1, r2, selfReply, liveNew],
+            serverHydrated: true,
+            selfUserID: "u-self"
+        )
+        XCTAssertEqual(afterLive.map(\.id), ["r4-new"])
+    }
 }

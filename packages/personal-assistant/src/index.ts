@@ -1,3 +1,5 @@
+export * from './handoff.js';
+export * from './handoff-context.js';
 export { NodeStore } from './store.js';
 export {
   ThreadDelegationStore,

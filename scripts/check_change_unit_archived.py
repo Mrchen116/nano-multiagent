@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 try:
+    from scripts.change_unit_ids import validate_unit_id_registry
     from scripts.ci_pr_diff import (
         ChangeManifest,
         build_change_manifest,
@@ -20,6 +21,7 @@ try:
         resolve_base_ref as _resolve_base_ref,
     )
 except ModuleNotFoundError:
+    from change_unit_ids import validate_unit_id_registry
     from ci_pr_diff import (
         ChangeManifest,
         build_change_manifest,
@@ -930,6 +932,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     repo_root = (args.repo_root or Path.cwd()).resolve()
     head_ref = args.head_ref.strip()
+
+    registry_problems = validate_unit_id_registry(repo_root)
+    if registry_problems:
+        for problem in registry_problems:
+            print(problem.render(), file=sys.stderr)
+        return 1
+
     prefix, _, name = head_ref.partition("/")
     is_unit = prefix == "unit" or (
         prefix == "codex"

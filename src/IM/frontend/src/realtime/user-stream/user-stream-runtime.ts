@@ -35,10 +35,13 @@ export interface UserStreamSubscriber {
   onRecovery?(snapshot?: UserStreamSync): void | Promise<void>;
   /** A connected account can reuse reads confirmed since the last continuity break. */
   onReadContinuity?(account: string | null): void;
+  /** Server admission is independent of reconnect notices and read-cache continuity. */
+  onAdmission?(userId: string | null, workspace: string | null): void;
   onConnectionStatus?(status: UserStreamConnectionStatus): void;
 }
 
 interface SessionSnapshot {
+  workspace?: string | null;
   userId: string | null;
   accessToken: string | null;
 }
@@ -142,6 +145,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let connectedAt: number | null = null;
   let sawHealthyFrame = false;
   let streamAdmitted = false;
+  let activeWorkspace: string | null = null;
   let activeUserId: string | null = null;
   let activeToken: string | null = null;
   let recoveryInFlight: Promise<void> | null = null;
@@ -161,6 +165,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let followerQueuedEvents: UserStreamEvent[] = [];
   let followerCatchUpInFlight = false;
   let latestLeaderStatus: UserStreamConnectionStatus = null;
+  let latestLeaderAdmitted = false;
   let latestLeaderContinuousAccount: string | null = null;
   let latestLeaderCursor = 0;
   let sawLeaderState = false;
@@ -218,9 +223,21 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     followerQueuedEvents = [];
     followerCatchUpInFlight = false;
     latestLeaderStatus = null;
+    latestLeaderAdmitted = false;
     latestLeaderContinuousAccount = null;
     latestLeaderCursor = 0;
     sawLeaderState = false;
+  }
+
+  function setStreamAdmitted(admitted: boolean): void {
+    if (streamAdmitted === admitted) return;
+    streamAdmitted = admitted;
+    for (const subscriber of subscribers) {
+      subscriber.onAdmission?.(admitted ? activeUserId : null, admitted ? activeWorkspace : null);
+    }
+    if (tabRole === "leader" && tabScopeKey) {
+      broadcastToFollowers({ type: "admission", scopeKey: tabScopeKey, leaderId: tabId, admitted });
+    }
   }
 
   function setReadContinuity(account: string | null): void {
@@ -287,7 +304,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     socket = null;
     connectedAt = null;
     sawHealthyFrame = false;
-    streamAdmitted = false;
+    setStreamAdmitted(false);
     active?.close();
   }
 
@@ -303,7 +320,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     consecutivePolicyCloses = 0;
     pausedReplaced = false;
     if (streamAdmitted) return;
-    streamAdmitted = true;
+    setStreamAdmitted(true);
     clearGraceState();
     setConnectionStatus(null);
     if (!options?.skipReadContinuity && !recoveryInFlight && resyncInFlightGeneration !== currentGeneration) {
@@ -321,9 +338,10 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     socket = null;
     connectedAt = null;
     sawHealthyFrame = false;
-    streamAdmitted = false;
+    setStreamAdmitted(false);
     pausedReplaced = false;
     previous?.close();
+    activeWorkspace = null;
     activeUserId = null;
     activeToken = null;
     reconnectAttempt = 0;
@@ -795,8 +813,9 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     socket = null;
     connectedAt = null;
     sawHealthyFrame = false;
-    streamAdmitted = false;
+    setStreamAdmitted(false);
     previous?.close();
+    activeWorkspace = snapshot.workspace ?? null;
     activeUserId = snapshot.userId;
     activeToken = snapshot.accessToken;
     recoveryInFlight = null;
@@ -861,7 +880,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       clearHandshakeTimer();
       connectedAt = Date.now();
       sawHealthyFrame = false;
-      streamAdmitted = false;
+      setStreamAdmitted(false);
       // Keep recovering/cooldown status and grace state intact until the server confirms admission
       // with `stream.ready` (or another valid server frame) so an immediate `Close(1013)` never flashes.
       nextSocket.send(
@@ -892,7 +911,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       const wasHealthy = sawHealthyFrame || (connectedAt !== null && Date.now() - connectedAt >= HEALTHY_CONNECTION_UPTIME_MS);
       connectedAt = null;
       sawHealthyFrame = false;
-      streamAdmitted = false;
+      setStreamAdmitted(false);
       if (wasHealthy) reconnectAttempt = 0;
       clearTimers();
       socket = null;
@@ -1018,6 +1037,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     }
 
     followerSynced = true;
+    setStreamAdmitted(latestLeaderAdmitted);
     const queued = followerQueuedEvents;
     followerQueuedEvents = [];
     for (const event of queued) {
@@ -1054,6 +1074,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         case "follower_hello":
           broadcastToFollowers({
             type: "leader_state",
+            admitted: streamAdmitted,
             scopeKey: tabScopeKey,
             leaderId: tabId,
             targetTabId: msg.tabId,
@@ -1089,9 +1110,15 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
     if (tabRole !== "follower") return;
     switch (msg.type) {
+      case "admission":
+        latestLeaderAdmitted = msg.admitted === true;
+        if (followerSynced) setStreamAdmitted(latestLeaderAdmitted);
+        return;
       case "leader_hello":
       case "leader_state":
         if (msg.type === "leader_state" && msg.targetTabId && msg.targetTabId !== tabId) return;
+        latestLeaderAdmitted = msg.type === "leader_state" && msg.admitted === true;
+        if (followerSynced) setStreamAdmitted(latestLeaderAdmitted);
         applyLeaderStatusInFollower(coordGen, generation, userId, msg.status, msg.continuousAccount, msg.cursor);
         return;
       case "status":
@@ -1150,6 +1177,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     const nextScopeKey = provider.getScopeKey(userId);
     teardownTabCoordination();
     invalidateConnection();
+    activeWorkspace = snapshot.workspace ?? null;
     activeUserId = userId;
     activeToken = snapshot.accessToken;
     const coordGen = ++tabCoordGeneration;
@@ -1188,6 +1216,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       followerLockAbort = null;
       followerSynced = false;
       followerQueuedEvents = [];
+      setStreamAdmitted(false);
       tabRole = "leader";
       if (wasPausedReplaced && isHidden()) {
         clearGraceState();
@@ -1267,7 +1296,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     }
     const nextScope = dependencies.tabCoordination ? dependencies.tabCoordination.getScopeKey(current.userId) : null;
     const sameScope = !dependencies.tabCoordination || nextScope === tabScopeKey;
-    if (current.userId === activeUserId && sameScope) {
+    if (current.userId === activeUserId && (current.workspace ?? null) === activeWorkspace && sameScope) {
       if (current.accessToken === activeToken) return;
       if (tabRole === "follower" || tabRole === "electing") {
         activeToken = current.accessToken;
@@ -1293,6 +1322,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     retryNow,
     subscribe(subscriber) {
       subscribers.add(subscriber);
+      subscriber.onAdmission?.(streamAdmitted ? activeUserId : null, streamAdmitted ? activeWorkspace : null);
       subscriber.onReadContinuity?.(continuousAccount);
       subscriber.onConnectionStatus?.(connectionStatus);
       if (subscribers.size === 1) {

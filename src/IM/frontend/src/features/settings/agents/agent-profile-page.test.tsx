@@ -1,9 +1,12 @@
 import { httpFixture } from "../../../test/http-fixture";
 import { createTestQueryClient, withMemoryDataRouter } from "../../../test/query-providers";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import * as wechat from "./wechat-channel-setup-api";
+import * as agentApi from "./im-agent-config-api";
+import { confirmedSettingsRead, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 import { AgentProfilePage } from "./agent-profile-page";
 import { NewChatModal } from "../../chat/components/new-chat-modal";
 import { NewGroupModal } from "../../chat/components/new-group-modal";
@@ -298,4 +301,50 @@ it("filters the complete directory without per-key requests and drops revoked ma
   expect(fetch).toHaveBeenCalledTimes(1);
   act(() => client.setQueryData(["contacts", visitor.id], []));
   await waitFor(() => expect(screen.queryByText("Muse")).toBeNull());
+});
+
+it.each(["access removed", "account switched"])("keeps the owner's WeChat code across a directory reset and cancels when %s", async reason => {
+  const own = {...contact, owner_id: visitor.id};
+  const queryKey = ["contacts", visitor.id, "agents"];
+  const setup = vi.spyOn(wechat, "setupWeChatChannel").mockResolvedValue({
+    setup_id: "scan-1", state: "need_verify_code",
+  });
+  vi.spyOn(agentApi, "getAgentDetailState").mockResolvedValue({
+    config: { ...savedAgentConfig({agent_id: own.agent_id, owner_id: visitor.id}), model_fallbacks: [], reasoning_effort: null },
+    capabilities: nodeCapabilities(),
+    ...confirmedSettingsRead(),
+  });
+  vi.spyOn(agentApi, "listAgentChannels").mockResolvedValue([]);
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    if (url.includes("/contacts?")) return response({items:[own], next_cursor:null});
+    return new Response(null, {status:404});
+  }));
+  const {client} = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=channels");
+  const user = userEvent.setup();
+  const panel = within(await screen.findByTestId("agent-channels-panel"));
+  await user.click(panel.getByRole("button", {name:"Add connection"}));
+  await user.click(panel.getByRole("button", {name:/WeChat/}));
+  const pin = await panel.findByLabelText(/numeric verification code/);
+  const confirm = panel.getByRole("button", {name:"Confirm binding"});
+  await user.type(pin, "123456");
+
+  // contacts.changed without a delta resets this query before the replacement arrives.
+  await act(async () => { client.getQueryCache().find({queryKey})!.reset(); });
+  await waitFor(() => expect(confirm).toBeDisabled());
+  expect(pin).toBeVisible();
+  expect(screen.getByRole("button", {name: "Message"})).toBeDisabled();
+  await act(async () => { client.setQueryData(queryKey, [own]); });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  expect(pin).toBeVisible();
+  expect(pin).toHaveValue("123456");
+  expect(setup.mock.calls.map(([,req]) => req.action)).toEqual(["start"]);
+
+  await act(async () => {
+    if (reason === "access removed") client.setQueryData(queryKey, []);
+    else useAuthStore.setState({ user: { ...visitor, id: "other", owner_id: "other" } });
+  });
+  await waitFor(() => expect(pin).not.toBeInTheDocument());
+  expect(setup.mock.calls.map(([,req]) => req.action)).toEqual(["start", "cancel"]);
+  expect(setup.mock.calls[1][1]).toMatchObject({setup_id:"scan-1"});
 });

@@ -24,6 +24,8 @@ const owners = {
     'src/IM/ios/NanoIM/Client/UserStream.swift',
   ],
   ipc: [
+    // Per-slot PR package transfer checked by test_mini_candidate.py.
+    'scripts/mini_ios/candidate.py', 'scripts/mini_ios/worker.py',
     'scripts/mini_ios/source_cache.py', // Per-job archive transfer checked by test_mini_source_cache.py.
     'scripts/mini_ios/release_worker.py', // Local release ticket verified by test_mini_release.py.
     'apps/node/src/local-bridge.ts', 'apps/node/src/logical-clock.ts', 'scripts/proactivity_evidence.py',
@@ -44,6 +46,8 @@ const owners = {
     'apps/im-server/src/usage.ts', 'apps/im-server/src/usage-worker.ts',
     'apps/desktop/src/host_server/boot_context.rs', 'apps/desktop/src/image_viewer_window.rs', 'apps/desktop/src/tray.rs', 'apps/desktop/src/sidebar_browser/macos.rs', 'apps/im-server/src/server.ts',
     'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
+    // The viewer boot probe binds a test port and exercises the browser module loader.
+    'packages/dsh-trajectory-viewer/src/static-modules.js', 'packages/dsh-trajectory-viewer/probes/viewer-boot.probe.ts',
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
     'src/IM/frontend/src/desktop/desktop-sidebar-stream.ts', 'src/IM/frontend/src/desktop/desktop-terminal-stream.ts',
     'src/IM/frontend/src/features/auth/auth-session.ts', 'src/IM/frontend/src/features/auth/page-bootstrap.ts',

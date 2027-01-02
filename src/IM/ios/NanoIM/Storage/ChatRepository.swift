@@ -767,6 +767,22 @@ actor ChatRepository {
                 throw ChatRepositoryError.staleWrite
             }
             try Self.applyExecutionCleanup(id, revision: executionCleanupRevision, db: db)
+            let discarded = Set(try String.fetchAll(db, sql: "SELECT message_id FROM discarded_messages WHERE conversation_id=?", arguments: [id]))
+            // Memory-only hidden conversations are intentionally absent from SQLite `conversations`;
+            // return a filtered page without triggering foreign-key errors on `messages`/`conversation_boundaries`.
+            guard try Self.conversationExists(id, db: db) else {
+                let filtered = items.filter { item in
+                    if let message = item.message { return !discarded.contains(message.id) }
+                    return !discarded.contains(item.before_message_id ?? "")
+                }
+                return ChatTimelinePage(
+                    items: filtered,
+                    nextBefore: filtered.first?.id,
+                    isAtLocalStart: hasEarlierMessages == false,
+                    olderNeedsNetwork: hasEarlierMessages ?? false,
+                    executionCleanupRevision: executionCleanupRevision
+                )
+            }
             if replaceWindow {
                 // Drop discontinuous pre-gap rows so the cached live tail never contains an unbridged hole.
                 try db.execute(sql: "DELETE FROM messages WHERE conversation_id=?", arguments: [id])
@@ -777,7 +793,6 @@ actor ChatRepository {
             }
             let writtenAt = Self.iso(Date())
             var incoming = Set<String>()
-            let discarded = Set(try String.fetchAll(db, sql: "SELECT message_id FROM discarded_messages WHERE conversation_id=?", arguments: [id]))
             for item in items {
                 if let message = item.message {
                     guard !discarded.contains(message.id) else { continue }
@@ -816,6 +831,14 @@ actor ChatRepository {
             }
             if event.event_type == "conversation.execution_cleanup", let conversation {
                 try Self.applyExecutionCleanup(conversation, revision: event.data?["execution_cleanup_revision"].intValue ?? 0, db: db)
+            }
+            // The complete card is authoritative only for an already cached, matching private message.
+            if let conversation, let id = event.data?["message_id"].stringValue, let update = event.paOperationUpdate,
+               let snapshot = try String.fetchOne(db, sql: "SELECT payload_json FROM messages WHERE conversation_id=? AND id=?", arguments: [conversation, id]),
+               var message = try? Self.decode(ChatMessage.self, from: snapshot), let current = message.pa_operation {
+                message.pa_operation = current.newer(update)
+                let payload = String(decoding: try Self.encode(message), as: UTF8.self)
+                try db.execute(sql: "UPDATE messages SET payload_json=? WHERE conversation_id=? AND id=?", arguments: [payload, conversation, id])
             }
             if event.event_type == "message.discarded", let conversation,
                let messageID = event.data?["message_id"].stringValue {
@@ -869,6 +892,25 @@ actor ChatRepository {
         }
     }
 
+    /// Remove a hidden conversation from the visible local list cache without writing a revocation tombstone.
+    func hideConversation(_ id: String, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            try db.execute(sql: "DELETE FROM drafts WHERE conversation_id=?", arguments: [id])
+            try db.execute(sql: "DELETE FROM conversations WHERE id=?", arguments: [id])
+            try db.execute(sql: "DELETE FROM cache_meta WHERE key IN (?,?,?)",
+                           arguments: ["timeline.earlier_incomplete.\(id)", "preview.message_id.\(id)", "preview.awaiting_server.\(id)"])
+        }
+    }
+
+    /// Clear any stale revocation tombstone when the server confirms a hidden conversation is still readable.
+    func clearRevocationTombstone(_ id: String, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            try db.execute(sql: "DELETE FROM revoked_conversations WHERE conversation_id=?", arguments: [id])
+        }
+    }
+
     func revoke(_ id: String, reason: ChatRevokeReason, write context: ChatWriteContext) throws {
         try write { db in
             try validate(context, db: db)
@@ -898,6 +940,7 @@ actor ChatRepository {
             if body.isEmpty && reply == nil {
                 try db.execute(sql: "DELETE FROM drafts WHERE conversation_id=?", arguments: [id])
             } else {
+                guard try Self.conversationExists(id, db: db) else { return }
                 try db.execute(sql: "INSERT OR REPLACE INTO drafts(conversation_id, body, updated_at, reply_json) VALUES(?,?,?,?)",
                                arguments: [id, body, Self.iso(Date()), try reply.map(Self.encodeReply)])
             }
@@ -951,6 +994,7 @@ actor ChatRepository {
                     INSERT OR IGNORE INTO drafts(conversation_id, body, updated_at, reply_json)
                     SELECT conversation_id, ?, ?, reply_json FROM pending_sends
                     WHERE conversation_id=? AND source_message_id='' AND attempt_key=?
+                      AND EXISTS (SELECT 1 FROM conversations WHERE id=pending_sends.conversation_id)
                     """, arguments: [attempt.draft.content, Self.iso(Date()), attempt.conversationID, attempt.draft.key])
             }
             try db.execute(sql: "DELETE FROM pending_sends WHERE conversation_id=? AND source_message_id=? AND attempt_key=?",
@@ -965,6 +1009,7 @@ actor ChatRepository {
     /// server projection until U3 owns the rules.
     func markReadBoundary(_ id: String, messageID: String) throws {
         try write { db in
+            guard try Self.conversationExists(id, db: db) else { return }
             try db.execute(sql: "INSERT OR REPLACE INTO read_state(conversation_id, last_read_message_id, reported_at) VALUES(?,?,?)",
                            arguments: [id, messageID, Self.iso(Date())])
         }
@@ -1153,6 +1198,10 @@ actor ChatRepository {
         try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM revoked_conversations WHERE conversation_id=?)", arguments: [id]) ?? false
     }
 
+    private static func conversationExists(_ id: String, db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?)", arguments: [id]) ?? false
+    }
+
     /// The only delete primitive for pending rows. Callers must have decided that the
     /// conversation is unusable; a dismissed tombstone drops its reason, a repeat keeps it.
     private static func revokeRows(_ id: String, reason: ChatRevokeReason, db: Database, now: Date) throws {
@@ -1283,7 +1332,13 @@ actor ChatRepository {
         return true
     }
 
-    private static func upsertMessage(_ message: ChatMessage, writtenAt: String, db: Database) throws {
+    private static func upsertMessage(_ incoming: ChatMessage, writtenAt: String, db: Database) throws {
+        var message = incoming
+        if let card = incoming.pa_operation,
+           let snapshot = try String.fetchOne(db, sql: "SELECT payload_json FROM messages WHERE id=?", arguments: [incoming.id]),
+           let cached = try? decode(ChatMessage.self, from: snapshot).pa_operation {
+            message.pa_operation = cached.newer(card)
+        }
         let payload = (try? encode(message)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         let attachments = (try? encode(message.attachments)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         let taskCards: String?

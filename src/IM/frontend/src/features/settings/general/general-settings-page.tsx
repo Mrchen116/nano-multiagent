@@ -130,14 +130,10 @@ export function GeneralSettingsPage() {
               ? t("settings.general.desktopTitle")
               : t("settings.general.webTitle")}
           </h1>
-          <p>
-            {desktopMode
-              ? t("settings.general.desktopSubtitle")
-              : t("settings.general.webSubtitle")}
-          </p>
+          {desktopMode && <p>{t("settings.general.desktopSubtitle")}</p>}
         </header>
 
-        <DisplayPreferencesCard />
+        <DisplayPreferencesCard hideHeader={!desktopMode} />
 
         {desktopMode && (
           <section

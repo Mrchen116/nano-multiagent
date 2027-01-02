@@ -8,10 +8,16 @@ import { AuthAlert } from "./auth-page-frame";
 import "./team-join.css";
 
 /** Accept an invitation with an explicit destination confirmation before changing crews. */
-export function TeamInviteForm({ redeem }: { redeem?: (code: string) => Promise<void> }) {
+export function TeamInviteForm({
+  redeem,
+  defaultExpanded = false,
+}: {
+  redeem?: (code: string) => Promise<void>;
+  defaultExpanded?: boolean;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [input, setInput] = useState("");
   const [target, setTarget] = useState<ReturnType<typeof parseTeamInviteInput> | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,7 +53,9 @@ export function TeamInviteForm({ redeem }: { redeem?: (code: string) => Promise<
     <input id="team-invite-input" ref={inputRef} autoFocus autoComplete="off" className="im-auth-input" value={input} disabled={busy} placeholder={t("teamJoin.invitePlaceholder")} onChange={event => {setInput(event.target.value);setTarget(null);setError(null);}} />
     {error && <AuthAlert>{t(error)}</AuthAlert>}
     {target ? <div className="team-join-target" aria-live="polite">
-      <p>{t("teamJoin.destination")}</p><strong>{new URL(target.origin).host}</strong>
+      <p>{t("teamJoin.destination")}</p>
+      <strong>{target.teamName || new URL(target.origin).host}</strong>
+      {target.teamName && <span className="team-join-target-host">{new URL(target.origin).host}</span>}
       <p>{t("teamJoin.destinationHint")}</p>
       <div className="team-join-target-actions">
         <button type="button" className="im-btn im-btn-muted" disabled={busy} onClick={() => {setTarget(null);inputRef.current?.focus();}}>{t("common.cancel")}</button>

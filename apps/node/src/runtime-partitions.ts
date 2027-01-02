@@ -36,6 +36,7 @@ interface Options {
   /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents or pending recovery need it. */
   lazyOrdinaryDsh?: () => boolean;
   /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
+  hasHandoff?: (sessionId:string)=>boolean;
   beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
   /** Optional node-level guardrail interceptor for `pa.review` targeting an agent in the `cli-main` partition. */
   onCliMainPaReview?: (params: Record<string, unknown>) => Promise<unknown>;
@@ -59,6 +60,7 @@ export class RuntimePartitions {
   private readonly approvals = new Map<string, {partition: RuntimePartition; agentId: string; sessionId: string}>();
   private readonly handlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
   private readonly listeners = new Set<NotificationListener>();
+  private readonly returning = new Map<string, {partition: RuntimePartition; subscriptions: Array<() => void>}>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly awaitingModelSnapshot = new Set<RuntimePartition>();
   private started = false;
@@ -83,6 +85,11 @@ export class RuntimePartitions {
   /** Return whether the ordinary DSH partition is currently dormant (not launched). */
   isDormant(key: string): boolean {
     return this.partitions.get(key)?.state === 'dormant';
+  }
+  /** Wait for an already in-flight partition launch without initiating a new launch. */
+  async waitForPartitionStart(key: string): Promise<void> {
+    const pending = this.starting.get(key);
+    if (pending) await pending;
   }
   /** Shut down the ordinary DSH partition and return it to `dormant` when zero DSH agents remain. */
   async reclaimDormantOrdinaryIfEmpty(): Promise<boolean> {
@@ -109,7 +116,8 @@ export class RuntimePartitions {
     current.generation++;
     return true;
   }
-  availableFor(agentId: string) { return this.options.allowed?.(agentId) !== false && this.agents.get(agentId)?.runtime.available === true; }
+  isRetired(agentId: string) { return this.options.retired?.(agentId) === true; }
+  availableFor(agentId: string) { return this.options.allowed?.(agentId) !== false && !this.isRetired(agentId) && this.agents.get(agentId)?.runtime.available === true; }
   private agentId(value: Record<string, unknown>): string | undefined {
     const ids = [value.agentId, value.rootAgentId].filter((id): id is string => typeof id === 'string');
     for (const id of [value.rootSessionId, value.parentSessionId, value.sessionId]) if (typeof id === 'string') {
@@ -148,6 +156,26 @@ export class RuntimePartitions {
       this.sessions.delete(id);
     }
   }
+  /** Unregister a dedicated partition once its runtime has been shut down during deletion. */
+  removePartition(partitionKey: string): void {
+    const partition = this.partitions.get(partitionKey);
+    if (!partition) return;
+    this.awaitingModelSnapshot.delete(partition);
+    this.starting.delete(partitionKey);
+    this.partitions.delete(partitionKey);
+    for (const [id, current] of this.agents) {
+      if (current === partition) this.agents.delete(id);
+    }
+    for (const [id, current] of this.sessions) {
+      if (current === partition) this.sessions.delete(id);
+    }
+    for (const [id, observer] of this.observers) {
+      if (observer.partition === partition) this.observers.delete(id);
+    }
+    for (const [id, owner] of this.approvals) {
+      if (owner.partition === partition) this.approvals.delete(id);
+    }
+  }
   forAgent(agentId: string): RuntimePartition {
     const partition = this.agents.get(agentId);
     if (!partition) throw new Error(`Unknown runtime Agent: ${agentId}`);
@@ -160,7 +188,7 @@ export class RuntimePartitions {
     return {
       capture: () => this.scoped(partition, generation ?? partition.generation),
       request: (method, input) => this.scopedRequest(partition, current, method, input),
-      onNotification: listener => partition.runtime.onNotification((...notice) => {
+      onNotification: listener => this.listen(partition, (...notice) => {
         const [, value] = notice;
         try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(...notice)); } catch (error) { this.options.onError(error); }
       }),
@@ -272,7 +300,9 @@ export class RuntimePartitions {
       await main;
       await this.startPartition(cliMain);
     }
-    const personal = [...this.partitions.values()].filter(p => p.key.startsWith('personal:') && p.agents.length);
+    const personal = [...this.partitions.values()].filter(
+      p => p.key.startsWith('personal:') && p.agents.length && !p.agents.every(a => this.options.retired?.(a.agentId)),
+    );
     await this.startPersonal(main, personal);
   }
   /** Wake the ordinary host for scoped maintenance even when the current Agent runs on CLI. */
@@ -347,8 +377,10 @@ export class RuntimePartitions {
     if (partition.runtime.available) partition.state = 'available';
     this.partitions.set(key, partition);
     for (const [method, handler] of this.handlers) this.attachHandler(partition, method, handler);
-    partition.runtime.onNotification((...notice) => {
+    this.listen(partition, (...notice) => {
       const [method, value] = notice;
+      // Only the active ordinary runtime owns the node's authenticated service catalog.
+      if (method === 'model.setup.catalogChanged' && (partition.key !== 'ordinary' || partition.state === 'dormant')) return;
       try {
         if(!this.validateOrigin(partition, value, true)) return;
         const data = object(value);
@@ -414,6 +446,20 @@ export class RuntimePartitions {
     }
     if (!targets.length || targets.some(target => target !== targets[0])) throw new Error('Missing or conflicting runtime identity');
     return targets[0]!;
+  }
+  private listen(partition: RuntimePartition, listener: NotificationListener) {
+    return partition.runtime.onNotification((...notice) => {
+      // DSH emits its subscription inside configuration.apply, before the
+      // new route owns this agent. Replay through normal origin checks on commit.
+      if (notice[0] === 'heartbeat.subscription') {
+        const pending = this.returning.get(notice[1].agentId);
+        if (pending?.partition === partition) {
+          pending.subscriptions.push(() => listener(...notice));
+          return;
+        }
+      }
+      listener(...notice);
+    });
   }
   private validateOrigin(partition: RuntimePartition, params: unknown, notification = false): boolean {
     const data = object(params);
@@ -485,6 +531,8 @@ export class RuntimePartitions {
     if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.state !== 'dormant' && p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
     if (method.startsWith('model.setup.')) {
       const ordinary = this.partitions.get('ordinary')!;
+      // A queued catalog notification can outlive its ordinary partition.
+      if (method === 'model.setup.catalog' && value.provider === 'deepseek-official' && ordinary.state === 'dormant') return [];
       // Cancelling when ordinary is dormant or unavailable is a no-op; never wake a dormant DSH just to cancel.
       if ((method === 'model.setup.cancel' || method === 'model.setup.cancelVerify') && (ordinary.state === 'dormant' || !ordinary.runtime.available)) {
         return {};
@@ -547,6 +595,16 @@ export class RuntimePartitions {
       } else {
         partition = candidate.personal ? this.forAgent(candidate.agentId) : this.partitions.get('ordinary')!;
       }
+    } else if (method === 'session.handoff.read') {
+      const retired = this.options.bindings().find(b=>b.sessionId===value.sessionId);
+      if (!retired || retired.agentId!==owner || retired.conversationId!=='history:'+retired.sessionId)
+        throw new Error('Unknown retired root');
+      const agent = this.options.agents.find(a=>a.agentId===owner);
+      if(!agent)throw new Error('Unknown history owner');
+      const key = agent.personal ? `personal:${agent.personal.bindingId}:${agent.personal.epoch}` : 'ordinary';
+      partition=this.partitions.get(key)??this.create(key);
+      if(this.started&&!partition.runtime.available)await this.startPartition(partition);
+      return decode(await partition.runtime.request(method, params));
     } else if (method === 'trajectory.prepare') {
       const rootAgentId = typeof value.rootAgentId === 'string' ? value.rootAgentId : undefined;
       const rootSessionId = typeof value.rootSessionId === 'string' ? value.rootSessionId : undefined;
@@ -577,6 +635,7 @@ export class RuntimePartitions {
     }
     if (method === 'session.ensure') {
       const id = String(value.sessionId);
+      if (partition.key!=='cli-main' && this.options.hasHandoff?.(id)) params={...value,hasHandoff:true};
       const existing = this.sessions.get(id);
       if (existing && existing !== partition) throw new Error('Session runtime binding conflict');
       this.sessions.set(id, partition);
@@ -595,11 +654,24 @@ export class RuntimePartitions {
       method === 'session.submit' && partition.key !== 'cli-main' && this.options.beforeDshSubmit && typeof value.sessionId === 'string'
         ? this.options.beforeDshSubmit(value.sessionId, value)
         : params;
-    const result = await this.invoke(partition, method, effectiveParams, decode, readOnly);
-    if (method === 'configuration.apply' && object(result).effective === true) {
-      const {operationId: _operationId, fingerprint: _fingerprint, ...applied} = value;
-      this.assign(applied as unknown as AgentConfiguration);
+    if (method === 'configuration.apply') {
+      const agentId = String(value.agentId);
+      const moving = this.agents.get(agentId)?.key === 'cli-main' && partition.key !== 'cli-main';
+      const subscriptions: Array<() => void> = [];
+      if (moving) this.returning.set(agentId, {partition, subscriptions});
+      try {
+        const result = await this.invoke(partition, method, effectiveParams, decode, readOnly);
+        if (object(result).effective === true) {
+          const {operationId: _operationId, fingerprint: _fingerprint, ...applied} = value;
+          this.assign(applied as unknown as AgentConfiguration);
+          for (const notify of subscriptions) notify();
+        }
+        return result;
+      } finally {
+        if (moving) this.returning.delete(agentId);
+      }
     }
+    const result = await this.invoke(partition, method, effectiveParams, decode, readOnly);
     if (method === 'session.fork') { const id = object(result).sessionId; if (typeof id === 'string') { this.sessions.set(id, partition); const owner = this.agentId(value); if (owner) this.sessionAgents.set(id, owner); } }
     return result;
   }

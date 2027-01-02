@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
@@ -6,6 +8,19 @@ const IM_PROXY_TARGET = process.env.VITE_IM_PROXY_TARGET ?? "http://127.0.0.1:80
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
+    name: "retain-previous-crewden-assets",
+    apply: "build",
+    generateBundle(_, bundle) {
+      // Release builders supply the supported previous frontend dist, never an old index.html.
+      const previous = process.env.IM_PREVIOUS_FRONTEND_DIST_DIR;
+      if (!previous) return;
+      for (const entry of readdirSync(join(previous, "assets"), {withFileTypes:true})) {
+        if (!entry.isFile() || !/^[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:m?js|css|woff2?|ttf|svg|png|webp|jpe?g)$/.test(entry.name)) continue;
+        const fileName = "assets/" + entry.name;
+        if (!(fileName in bundle)) this.emitFile({type:"asset",fileName,source:readFileSync(join(previous,fileName))});
+      }
+    },
+  }, {
     name: "keep-card-icons-eager",
     apply: "build",
     async moduleParsed(card) {

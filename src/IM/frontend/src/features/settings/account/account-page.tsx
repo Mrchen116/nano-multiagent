@@ -245,8 +245,13 @@ export function AccountPage() {
             ‹ {t("me.title")}
           </Link>
         )}
-        <header className="settings-heading !mb-4">
-          <h1>{t("settings.account.title")}</h1>
+        <header className="settings-heading">
+          <h1>{t("settings.center.account")}</h1>
+          <p>
+            {getCurrentLanguage().startsWith("zh")
+              ? "管理你的个人头像、昵称签名、登录安全与使用偏好。"
+              : "Manage your profile, avatar, sign-in security, and preferences."}
+          </p>
         </header>
         {computerCount === 0 && (
           <div className="im-account-onboarding-banner" data-testid="account-onboarding-banner">
@@ -329,6 +334,23 @@ export function AccountPage() {
                         <span className="im-account-role-badge">
                           {t(`settings.account.spaces.states.${authUser?.team_role === "owner" ? "owner" : teamState}`)}
                         </span>
+                      </div>
+                      <div className="im-account-sub-meta">
+                        <span>{t("settings.account.identity.userId")}</span>
+                        <code data-testid="account-user-id">
+                          {profile.user_id || profile.id}
+                        </code>
+                        {profile.created_at && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {t("settings.account.identity.createdAt")}{" "}
+                              {new Date(profile.created_at).toLocaleDateString(
+                                getCurrentLanguage(),
+                              )}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <input
@@ -416,61 +438,42 @@ export function AccountPage() {
                 <p id="account-signature-hint" className={`settings-field-hint ${!signatureValid ? "settings-error-text" : ""}`}>
                   {getCurrentLanguage() === "zh" ? "选填，单行，团队可见" : "Optional, one line, visible to your team"} · {signatureLength}/80
                 </p>
-                <details className="settings-details">
-                  <summary>{t("settings.account.identity.details")}</summary>
-                  <dl className="settings-metadata">
-                    <dt>{t("settings.account.identity.userId")}</dt>
-                    <dd data-testid="account-user-id">
-                      {profile.user_id || profile.id}
-                    </dd>
-                    {profile.created_at && (
-                      <>
-                        <dt>{t("settings.account.identity.createdAt")}</dt>
-                        <dd>
-                          {new Date(profile.created_at).toLocaleDateString(
-                            getCurrentLanguage(),
-                          )}
-                        </dd>
-                      </>
-                    )}
-                  </dl>
-                </details>
+                {saved && !dirty && <p role="status" className="settings-success-text mt-3">{t("settings.surface.saved")}</p>}
+                {(dirty || mutation.isPending) && (
+                  <footer className="settings-card-save-bar" data-testid="account-save-footer">
+                    <p role={mutation.isError ? "alert" : "status"} className={mutation.isError ? "settings-error-text" : ""}>
+                      {t(mutation.isError ? "settings.surface.saveFailed" : "settings.surface.unsaved")}
+                    </p>
+                    <div>
+                      <button
+                        className="im-btn im-btn-muted"
+                        type="button"
+                        disabled={!dirty || mutation.isPending}
+                        onClick={() => {
+                          setDraft(null);
+                          setSignatureDraft(null);
+                          setSaved(false);
+                          mutation.reset();
+                        }}
+                      >
+                        {t("settings.account.actions.discard")}
+                      </button>
+                      <button
+                        className="im-btn im-btn-primary"
+                        type="submit"
+                        disabled={!dirty || !valid || !signatureValid || avatarBusy || mutation.isPending}
+                      >
+                        {t(
+                          mutation.isPending
+                            ? "settings.account.actions.saving"
+                            : "settings.account.actions.saveAccount",
+                        )}
+                      </button>
+                    </div>
+                  </footer>
+                )}
               </div>
             </section>
-            {saved && !dirty && <p role="status" className="settings-success-text">{t("settings.surface.saved")}</p>}
-            {(dirty || mutation.isPending) && (
-              <footer className="settings-save" data-testid="account-save-footer">
-                <p role={mutation.isError ? "alert" : "status"} className={mutation.isError ? "settings-error-text" : ""}>
-                  {t(mutation.isError ? "settings.surface.saveFailed" : "settings.surface.unsaved")}
-                </p>
-                <div>
-                  <button
-                    className="im-btn im-btn-muted"
-                    type="button"
-                    disabled={!dirty || mutation.isPending}
-                    onClick={() => {
-                      setDraft(null);
-                      setSignatureDraft(null);
-                      setSaved(false);
-                      mutation.reset();
-                    }}
-                  >
-                    {t("settings.account.actions.discard")}
-                  </button>
-                  <button
-                    className="im-btn im-btn-primary"
-                    type="submit"
-                    disabled={!dirty || !valid || !signatureValid || avatarBusy || mutation.isPending}
-                  >
-                    {t(
-                      mutation.isPending
-                        ? "settings.account.actions.saving"
-                        : "settings.account.actions.saveAccount",
-                    )}
-                  </button>
-                </div>
-              </footer>
-            )}
           </form>
         ) : (
           <div className="settings-card settings-state">

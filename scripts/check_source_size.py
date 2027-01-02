@@ -98,8 +98,19 @@ def _event_refs() -> tuple[str, str, bool]:
         target = payload["pull_request"]["base"]
         base = target["sha"]
         main = target["ref"] == "main"
-        if _commit("HEAD^1") != base:
-            raise ValueError("PR 合并提交第一父与事件基线不符")
+        first = _commit("HEAD^1")
+        if first != base:
+            # GitHub may rebuild the test merge after the base branch advances.
+            # Only trust the two parents of the immutable checkout, never a live ref.
+            parents = _git("show", "-s", "--format=%P", head).decode().split()
+            if (
+                parents != [first, payload["pull_request"]["head"]["sha"]]
+                or base
+                not in _git("rev-list", "--first-parent", first).decode().splitlines()
+            ):
+                raise ValueError("PR 合并提交与事件来源或基线不符")
+            print(f"PR 基线已前进 {base} -> {first}")
+            base = first
     elif event == "merge_group":
         group = payload["merge_group"]
         base = group["base_sha"]

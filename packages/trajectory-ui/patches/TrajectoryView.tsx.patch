@@ -48,7 +48,7 @@ Index: TrajectoryView.tsx
    jsonStringWrapping?: Omit<NonNullable<JsonTreeProps['stringWrapping']>, 'label'>
    hooks: {
      duration: SnapshotStore<boolean>
-@@ -132,9 +136,9 @@
+@@ -145,9 +149,9 @@
  }
  
  export function TrajectoryView({
@@ -59,7 +59,7 @@ Index: TrajectoryView.tsx
    & Pick<PropsRenderSlots<'conversation.trajectory.images'>, 'renderSlot'>
    & InjectFace<TrajectoryViewInjected>
    & PropsLocale<'trajectory'>) {
-@@ -157,8 +161,12 @@
+@@ -170,8 +174,12 @@
    const [timelineRecordFocus, setTimelineRecordFocus] = useState<{
      readonly index: number
    } | null>(null)
@@ -72,7 +72,7 @@ Index: TrajectoryView.tsx
    const [historyTailSeq, setHistoryTailSeq] = useState(latestNodeSeq)
    const [historyNodeLimit, setHistoryNodeLimit] = useState(HISTORY_PAGE_NODES)
    const fixedTailSeq = historyTailSeq ?? latestNodeSeq
-@@ -167,25 +175,38 @@
+@@ -180,25 +188,38 @@
      : completeInspection.eventNodes.findLastIndex(node => node.seq <= fixedTailSeq)
    const historyEndIndex = historyTailIndex < 0 && latestNodeSeq !== undefined
      ? completeInspection.eventNodes.length
@@ -116,7 +116,7 @@ Index: TrajectoryView.tsx
    const olderHistoryLoading = useSession(snapshot => snapshot.loadingOlder)
    const sessionHasOlderHistory = useSession(snapshot => snapshot.hasMore)
    const hasResidentOlderHistory = historyStartIndex > 0
-@@ -326,12 +347,18 @@
+@@ -344,12 +365,18 @@
        requests,
        systemPrompts: inspection.systemPrompts,
        callSchemas,
@@ -137,7 +137,7 @@ Index: TrajectoryView.tsx
    const timelinePartialSignature = partialStructureSignature(partial)
    const partialStartTime = partial?.timing?.stepStartTime
    const partialFirstTokenTime = partial?.timing?.firstTokenTime
-@@ -344,10 +371,15 @@
+@@ -362,10 +389,15 @@
        ...(partial.timing === undefined ? {} : { timing: partial.timing }),
      },
    [partialStep, partialTurn, timelinePartialSignature, partialStartTime, partialFirstTokenTime])
@@ -155,7 +155,7 @@ Index: TrajectoryView.tsx
    const timelineMode: TrajectoryTimelineMode = actualDuration
      ? actualTime ? 'actual' : 'duration'
      : actualTime ? 'time' : 'sequence'
-@@ -403,27 +435,31 @@
+@@ -421,27 +453,31 @@
        }
      }
      return indexes
@@ -190,7 +190,16 @@ Index: TrajectoryView.tsx
      setTimelineRecordSelection({ index })
      setSelectedTimelineIndex(index)
    }, [])
-@@ -540,10 +576,29 @@
+@@ -562,18 +598,37 @@
+     setActualTime(next)
+     setTimelineSelection(null)
+   }, [])
+ 
+-  const clearTimelineSelection = useCallback(() => { setTimelineSelection(null) }, [])
++  const clearTimelineSelection = useCallback(() => { setAutoFocus(false); setTimelineSelection(null) }, [])
+ 
+   const loadEarlierHistory = useCallback(async () => {
+     if (!hasResidentOlderHistory && !await loadOlder()) return false
      setHistoryNodeLimit(limit => limit + HISTORY_PAGE_NODES)
      return true
    }, [hasResidentOlderHistory, loadOlder])
@@ -211,16 +220,16 @@ Index: TrajectoryView.tsx
 +    openError={sessionState.openError} hasIndexes={Boolean(execution.indexes?.size)}
 +    autoFocus={autoFocus} locate={locate} refocus={() => { setAutoFocus(true); setTimelineSelection(null) }} />
 +  if (navigationState.blocked) {
-+    return <div className={css.root} data-conversation-composer-overlay="">{scope}</div>
++    return <div className={css.root}>{scope}</div>
 +  }
    return (
-     <div className={css.root} data-conversation-composer-overlay="">
+     <div className={css.root}>
 +      {scope}
        <TrajectoryToolbar
          actualDuration={actualDuration}
-         onActualDurationChange={(nextActualDuration) => {
-           setActualDuration(nextActualDuration)
-@@ -568,8 +623,10 @@
+         onActualDurationChange={handleActualDurationChange}
+         actualTime={actualTime}
+@@ -592,8 +647,10 @@
          t={t}
          turns={timelineTurns}
          mode={timelineMode}
@@ -231,7 +240,7 @@ Index: TrajectoryView.tsx
          onLoadEarlier={loadEarlierHistory}
          selectedIndex={selectedTimelineIndex}
          searchMatchIndexes={searchMatchIndexes}
-@@ -587,8 +644,15 @@
+@@ -611,8 +668,15 @@
            }}
            renderSlot={renderSlot}
            loadImage={loadImage}
@@ -247,14 +256,3 @@ Index: TrajectoryView.tsx
            streamingCells={streamingCells}
            timelineFocusIndexes={timelineFocusIndexes}
            searchMatchIndexes={searchMatchIndexes}
-@@ -600,9 +664,9 @@
-           olderHistoryLoading={olderHistoryLoading}
-           historyStartSeq={historyBaseSeq}
-           hasOlderRecords={hasOlderHistory}
-           onLoadOlder={loadEarlierHistory}
--          onClearSelection={() => { setTimelineSelection(null) }}
-+          onClearSelection={() => { setAutoFocus(false); setTimelineSelection(null) }}
-           collapsedTurns={collapsedTurns}
-           onToggleTurn={toggleTurn}
-           collapsedAssistants={collapsedAssistants}
-           onToggleAssistant={toggleAssistant}

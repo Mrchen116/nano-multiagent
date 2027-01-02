@@ -10,7 +10,7 @@ import {
   retryPrivateDrafts
 } from "./interaction-background";
 import type { Conversation } from "./chat-types";
-import { readingPositionStoreFor } from "./components/composer-draft-store";
+import { composerStoreFor, readingPositionStoreFor, restoreComposerMembership } from "./components/composer-draft-store";
 import { HISTORY_PAGE_SIZE } from "./use-chat-history";
 
 export function isAccessDenied(error: unknown): boolean {
@@ -92,6 +92,11 @@ export function useChatVisit({
   if (activeConversation && visitKey) {
     mountedVisitKeyRef.current = visitKey;
   }
+  useEffect(() => {
+    if (activeConversation && activeConversation.can_write !== false && !activeConversation.dissolved_at) {
+      restoreComposerMembership(composerStoreFor(selfUserId), [activeConversation.id]);
+    }
+  }, [activeConversation, selfUserId]);
   const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
   const canPreviewConversation = Boolean(
     conversationId

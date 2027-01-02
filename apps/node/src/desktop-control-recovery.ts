@@ -1,4 +1,4 @@
-import { ensureDesktopDriverRunning } from '@nano/cli-runtime';
+import { ensureDesktopDriverRunning, isSupportedDesktopPlatform } from '@nano/cli-runtime';
 import type { NodeStore } from '@nano/personal-assistant';
 import type { AgentConfiguration } from '@nano/product-contracts';
 
@@ -23,9 +23,9 @@ export function hasActiveComputerUseAgent(
   );
 }
 
-/** Silently recover the macOS desktop control component on node cold start / Mac reboot. */
+/** Silently recover the macOS or Windows desktop control component on node cold start / reboot. */
 export function scheduleDesktopControlBootRecovery(options: DesktopControlBootRecoveryOptions): () => void {
-  if (process.platform !== 'darwin') return () => {};
+  if (!isSupportedDesktopPlatform()) return () => {};
   if (!hasActiveComputerUseAgent(options.agents, options.store)) return () => {};
 
   const controller = new AbortController();

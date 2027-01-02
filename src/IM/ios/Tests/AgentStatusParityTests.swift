@@ -282,7 +282,7 @@ final class AgentStatusParityTests: XCTestCase {
 
             let deleted = AgentLifecycleChatNoticePresentation.content(agentName: "Ops", isDeleted: true, state: nil)
             XCTAssertEqual(deleted?.title, "Ops · Agent 已删除")
-            XCTAssertNil(deleted?.body)
+            XCTAssertEqual(deleted?.body, "历史消息保留为只读，不再处理新消息。")
         }
     }
 
@@ -414,6 +414,56 @@ final class AgentStatusParityTests: XCTestCase {
         )
         XCTAssertTrue(httpStoppingReceipt.isOlderThan(confirmed))
         XCTAssertFalse(confirmed.isOlderThan(httpStoppingReceipt))
+    }
+
+    func testAgentDeletionViewDecodesRequiresStopStoppingStateFailureStageAndUpgradeReason() throws {
+        let runningPayload = Data(#"""
+        {
+          "agent_id": "pa-1",
+          "eligible": true,
+          "requires_stop": true,
+          "revision": 3,
+          "profile_version": 2,
+          "workspace": { "path": "/Users/owner/pa-1", "witness": "w-1" }
+        }
+        """#.utf8)
+        let running = try JSONDecoder().decode(AgentDeletionSnapshot.self, from: runningPayload)
+        XCTAssertTrue(running.eligible)
+        XCTAssertEqual(running.requires_stop, true)
+        XCTAssertEqual(running.workspace?.path, "/Users/owner/pa-1")
+
+        let stoppingFailedPayload = Data(#"""
+        {
+          "agent_id": "pa-1",
+          "eligible": false,
+          "revision": 4,
+          "profile_version": 2,
+          "operation": {
+            "operation_id": "op-1",
+            "state": "failed",
+            "failure_stage": "stop",
+            "delete_workspace": false,
+            "error_code": "stop_failed",
+            "error_detail": "timed out"
+          }
+        }
+        """#.utf8)
+        let failed = try JSONDecoder().decode(AgentDeletionSnapshot.self, from: stoppingFailedPayload)
+        XCTAssertEqual(failed.operation?.state, "failed")
+        XCTAssertEqual(failed.operation?.failure_stage, "stop")
+
+        let upgradePayload = Data(#"""
+        {
+          "agent_id": "pa-1",
+          "eligible": false,
+          "reason": "node_upgrade_required",
+          "revision": 3,
+          "profile_version": 2
+        }
+        """#.utf8)
+        let upgrade = try JSONDecoder().decode(AgentDeletionSnapshot.self, from: upgradePayload)
+        XCTAssertFalse(upgrade.eligible)
+        XCTAssertEqual(upgrade.reason, "node_upgrade_required")
     }
 }
 

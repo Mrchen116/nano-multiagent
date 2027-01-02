@@ -191,4 +191,28 @@ if (typeof Element !== "undefined") {
   if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = vi.fn(() => false);
   if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = vi.fn();
   if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = vi.fn();
+  if (!Element.prototype.getClientRects) {
+    Element.prototype.getClientRects = (() => ({
+      length: 0,
+      item: () => null,
+      [Symbol.iterator]: function* () {},
+    })) as unknown as typeof Element.prototype.getClientRects;
+  }
+}
+
+// jsdom omits Range layout APIs and document.elementFromPoint required by ProseMirror/Tiptap.
+if (typeof Range !== "undefined") {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = (() => ({
+      length: 0,
+      item: () => null,
+      [Symbol.iterator]: function* () {},
+    })) as unknown as typeof Range.prototype.getClientRects;
+  }
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+  }
+}
+if (typeof document !== "undefined" && typeof document.elementFromPoint !== "function") {
+  document.elementFromPoint = () => null;
 }

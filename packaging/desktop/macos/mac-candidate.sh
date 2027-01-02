@@ -3,13 +3,28 @@
 set -eo pipefail
 case "$1" in
   build)
+    # The native host embeds ui-placeholder. The Web payload is added during packaging.
+    # Only PR runners overlap compilation; the Mini release worker keeps its CPU budget.
+    native_pid=""
+    if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+      mkdir -p apps/desktop/capabilities
+      cargo build --manifest-path apps/desktop/Cargo.toml --release --locked &
+      native_pid=$!
+      trap 'kill "$native_pid" 2>/dev/null || true' EXIT
+    fi
     pnpm install --frozen-lockfile
     pnpm build
     pnpm exec vitest run apps/node/tests/platform-conformance.test.ts
     npm --prefix src/IM/frontend ci
     npm --prefix src/IM/frontend run build
+    if [[ -n "$native_pid" ]]; then
+      wait "$native_pid"
+      trap - EXIT
+    fi
     cargo test --manifest-path apps/desktop/Cargo.toml
-    cargo build --manifest-path apps/desktop/Cargo.toml --release
+    if [[ -z "$native_pid" ]]; then
+      cargo build --manifest-path apps/desktop/Cargo.toml --release
+    fi
     ;;
   package)
     python3 scripts/package-macos-desktop.py --out-dir dist/desktop-macos-release
@@ -67,7 +82,7 @@ print(pid_info["pid"])
       SHA="$(python3 -c 'import json; print(json.load(open("dist/desktop-macos-release/manifest.desktop-darwin-arm64.json"))["sha256"])')"
     fi
     NODE_BIN="$ISO_ROOT/desktop/versions/$SHA/runtime/bin/node"
-    test "$("$NODE_BIN" -v)" = "v24.22.1"
+    test "$("$NODE_BIN" -v)" = "v24.22.3"
     "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/apps/node/lib/cli.js" --help >/dev/null
     "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"
     "$APP/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --stop

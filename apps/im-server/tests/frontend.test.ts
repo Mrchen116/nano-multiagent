@@ -107,3 +107,22 @@ it("only caches native vendor assets under their actual revision", async () => {
     expect((await app.inject('/trajectory/')).headers['cache-control']).toBe('no-cache');
   } finally { await app.close(); rmSync(dir, {recursive: true, force: true}); }
 });
+
+it("keeps only immutable assets of supported previous Web releases addressable", async () => {
+  const dir=mkdtempSync(join(tmpdir(),'crewden-web-upgrade-'));
+  const previous=join(dir,'previous'),current=join(dir,'current');
+  for (const dist of [current,previous]) mkdirSync(join(dist,'assets'),{recursive:true});
+  writeFileSync(join(previous,'assets','models-abcdefgh.js'),'previous model editor');
+  writeFileSync(join(previous,'assets','config.json'),'stale config');
+  writeFileSync(join(previous,'assets','shared-abcdefgh.js'),'stale');
+  writeFileSync(join(current,'assets','shared-abcdefgh.js'),'current');
+  const app=await createServer({dbPath:join(dir,'im.sqlite3'),publicUrl:'http://localhost',frontendDistDir:current,previousFrontendDistDir:previous});
+  try {
+    expect((await app.inject('/assets/models-abcdefgh.js')).body).toBe('previous model editor');
+    expect((await app.inject('/assets/config.json')).statusCode).toBe(404);
+    expect((await app.inject('/assets/shared-abcdefgh.js')).body).toBe('current');
+  } finally {
+    await app.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});

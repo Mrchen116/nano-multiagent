@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCredentialProtection } from "../../node-secrets";
+import { useAuthStore } from "../../auth/auth-store";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
@@ -115,7 +117,7 @@ function SourceRecentEvents({ agentId, sourceId }: { agentId: string; sourceId: 
               <span
                 className={
                   item.delivery_mode === "immediate_wake"
-                    ? "rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700"
+                    ? "rounded-full bg-[var(--im-tint)] px-2 py-0.5 text-[11px] font-medium text-[var(--im-text)]"
                     : "rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
                 }
               >
@@ -176,6 +178,19 @@ export function AgentEventSourcesPanel({
 
   const nodeOnline = (listQuery.data?.node_online ?? nodeStatus === "online") && !readOnly;
   const writesDisabled = !nodeOnline;
+  const ownerId = useAuthStore(state => state.user?.owner_id);
+  const nodeId = listQuery.data?.node_id;
+  const pluginProtection = useCredentialProtection(nodeOnline && modal?.sourceType === "local_plugin" ? nodeId : undefined, "event-source");
+  const gmailProtection = useCredentialProtection(nodeOnline && (modal?.sourceType === "gmail"
+    || listQuery.data?.sources.some(s => s.source_type === "gmail")) ? nodeId : undefined, "gmail");
+  const draft = useRef<{nodeId: string; sourceId?: string} | null>(null);
+  useEffect(() => {
+    setModal(null);
+    setTokenReveal(null);
+  }, [agentId, nodeId, ownerId]);
+  useEffect(() => {
+    if (!modal || modal.sourceType !== "local_plugin") draft.current = null;
+  }, [modal]);
   const gmailOAuthConfigured = listQuery.data?.capabilities?.gmail_oauth_configured ?? true;
   const oauthStatus = searchParams.get("oauth");
   const oauthReason = searchParams.get("reason");
@@ -281,7 +296,9 @@ export function AgentEventSourcesPanel({
   });
 
   const saveMutation = useMutation({
-    mutationFn: async (state: SourceModalState) => {
+    gcTime: 0,
+    mutationFn: async () => {
+      const state = modal!;
       const displayName = state.displayName.trim();
       if (!displayName) throw new Error(t("agents.eventSources.modal.nameRequired"));
       let config: Record<string, unknown> = {};
@@ -324,7 +341,7 @@ export function AgentEventSourcesPanel({
           display_name: displayName,
           config,
           ...(secret ? { secret } : {}),
-        });
+        }, secret && nodeId ? (draft.current ??= { nodeId }) : undefined);
         if (state.sourceType === "gmail") {
           if (!gmailOAuthConfigured) {
             return { created, gmailOAuthSkipped: true as const };
@@ -353,7 +370,7 @@ export function AgentEventSourcesPanel({
             }
           : {}),
         expected_revision: state.editing!.source_revision,
-      });
+      }, state.editing);
       return { updated };
     },
     onSuccess: async result => {
@@ -450,6 +467,9 @@ export function AgentEventSourcesPanel({
   });
 
   const sources = listQuery.data?.sources ?? [];
+  const showProposalSource = useCallback((node: HTMLElement | null) => {
+    node?.scrollIntoView?.({ block: "nearest" });
+  }, []);
 
   const clearOAuthBanner = () => {
     const next = new URLSearchParams(searchParams);
@@ -482,7 +502,7 @@ export function AgentEventSourcesPanel({
             </h3>
             <button
               type="button"
-              className="text-[13px] font-medium text-[var(--im-accent)] hover:underline"
+              className="text-[13px] font-medium text-[var(--im-action)] hover:underline"
               onClick={() => setModal(null)}
             >
               {t("agents.eventSources.actions.close")}
@@ -506,7 +526,7 @@ export function AgentEventSourcesPanel({
                     data-testid={`event-source-type-${type}`}
                     className={`rounded-xl border p-3 text-left transition ${
                       selected
-                        ? "border-[var(--im-accent)] bg-purple-50/60"
+                        ? "border-[var(--im-action)] bg-[var(--im-tint-surface)]"
                         : "border-slate-200 bg-white hover:border-slate-300"
                     }`}
                     onClick={() => {
@@ -740,11 +760,17 @@ export function AgentEventSourcesPanel({
                       value={modal.secretText}
                       onChange={e => setModal(prev => (prev ? { ...prev, secretText: e.target.value } : prev))}
                     />
+                    {pluginProtection === "legacy" && (
+                      <p className="m-0 text-xs text-slate-600">{t("app.legacyNodeConnection")}</p>
+                    )}
                   </div>
                 ) : null}
               </>
             ) : null}
 
+            {modal.sourceType === "gmail" && modal.mode === "create" && gmailOAuthConfigured && gmailProtection === "legacy" ? (
+              <p className="m-0 text-xs text-slate-600">{t("app.legacyNodeConnection")}</p>
+            ) : null}
             {modalError ? (
               <p role="alert" className="m-0 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-700">
                 {modalError}
@@ -761,13 +787,13 @@ export function AgentEventSourcesPanel({
               </button>
               <button
                 type="button"
-                disabled={saveMutation.isPending}
+                disabled={writesDisabled || saveMutation.isPending}
                 data-testid="event-source-modal-submit"
                 onClick={() => {
                   setModalError(null);
-                  saveMutation.mutate(modal);
+                  saveMutation.mutate();
                 }}
-                className="rounded-lg bg-[var(--im-accent)] px-4 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
+                className="rounded-lg bg-[var(--im-action)] px-4 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:opacity-50"
               >
                 {saveMutation.isPending
                   ? t("agents.eventSources.actions.saving")
@@ -847,7 +873,7 @@ export function AgentEventSourcesPanel({
           </button>
           <button
             type="button"
-            className="rounded-lg bg-[var(--im-accent)] px-3.5 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg bg-[var(--im-action)] px-3.5 py-2 text-[13px] font-medium text-white transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={writesDisabled}
             onClick={() => {
               setModalError(null);
@@ -965,6 +991,7 @@ export function AgentEventSourcesPanel({
             return (
               <article
                 key={source.source_id}
+                ref={!oauthStatus && searchParams.get("source_id") === source.source_id ? showProposalSource : undefined}
                 data-testid={`event-source-item-${source.source_id}`}
                 className="p-4 sm:p-5"
               >
@@ -1011,7 +1038,7 @@ export function AgentEventSourcesPanel({
                             {source.webhook_endpoint ? (
                               <button
                                 type="button"
-                                className="text-[11px] font-medium text-[var(--im-accent)] hover:underline"
+                                className="text-[11px] font-medium text-[var(--im-action)] hover:underline"
                                 onClick={async () => {
                                   if (await copyText(source.webhook_endpoint!)) {
                                     setCopiedId(source.source_id);
@@ -1124,10 +1151,13 @@ export function AgentEventSourcesPanel({
                           : t("agents.eventSources.banner.runtimeError")}
                       </span>
                       <div className="flex items-center gap-2">
+                        {needsGmailAuth && gmailProtection === "legacy" ? (
+                          <span className="text-xs text-slate-600">{t("app.legacyNodeConnection")}</span>
+                        ) : null}
                         {needsGmailAuth ? (
                           <button
                             type="button"
-                            className="rounded-md bg-[var(--im-accent)] px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-50"
+                            className="rounded-md bg-[var(--im-action)] px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-50"
                             disabled={writesDisabled || reauthMutation.isPending}
                             onClick={() => reauthMutation.mutate(source.source_id)}
                           >

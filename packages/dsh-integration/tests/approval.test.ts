@@ -105,7 +105,10 @@ export function apply(ctx) {
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     const requests: Record<string, unknown>[] = [];
-    client.rpc.onNotification((method, value) => { if (method === 'approval.request') { requests.push(value as Record<string, unknown>); const request = value as { requestId: string; sessionId: string };
+    const resolutions: Record<string, unknown>[] = [];
+    client.rpc.onNotification((method, value) => {
+      if (method === 'approval.resolved') { resolutions.push(value as Record<string, unknown>); return; }
+      if (method === 'approval.request') { requests.push(value as Record<string, unknown>); const request = value as { requestId: string; sessionId: string };
       if (['approval-timeout', 'approval-threshold'].includes(request.sessionId)) return;
       if (request.sessionId === 'approval-cancel') { void client!.rpc.request('session.cancel', { sessionId: request.sessionId }); return; }
       void client!.rpc.request('approval.answer', { requestId: request.requestId, decision: request.sessionId === 'approval-reject' ? 'rejected' : 'allowed-once', ...(request.sessionId === 'approval-reject' ? { reason: 'Do not overwrite the report' } : {}) }); } });
@@ -135,6 +138,14 @@ export function apply(ctx) {
     const effects = (await readFile(join(home, 'effects.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).scenario);
     expect(effects).toEqual(['allow', 'threshold', 'fault']);
     expect(requests).toHaveLength(5);
+    const timeoutReq = requests.find(request => request.sessionId === 'approval-timeout');
+    expect(timeoutReq).toBeTruthy();
+    expect(typeof timeoutReq?.expiresAt).toBe('number');
+    expect(resolutions).toContainEqual(expect.objectContaining({
+      requestId: timeoutReq!.requestId,
+      sessionId: 'approval-timeout',
+      outcome: 'timed_out',
+    }));
     const rejected = await client.rpc.request('session.observe', { sessionId: 'approval-reject' }) as { events: { type: string; data: unknown }[] };
     expect(JSON.stringify(rejected.events)).toContain('Do not overwrite the report');
     const rejection = requests.find(request => request.sessionId === 'approval-reject')!;

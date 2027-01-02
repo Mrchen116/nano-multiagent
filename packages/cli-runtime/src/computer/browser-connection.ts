@@ -4,6 +4,9 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const WINDOWS_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
 const exec = promisify(execFile);
 const extensionId = 'mmlmfjhmonkocbjadbfplnigmagldckm';
@@ -54,9 +57,18 @@ export async function recordCheck(id: string, state: 'verified' | 'reconnect') {
   const temp = file + '.' + randomUUID() + '.tmp';
   try {
     await writeFile(temp, JSON.stringify({ id, state, at: new Date().toISOString() }), { flag: 'wx', mode: 0o600 });
-    await rename(temp, file + '.status');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temp, file + '.status');
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (process.platform !== 'win32' || attempt >= 5 || !WINDOWS_LOCK_CODES.has(code)) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
   } finally {
-    await rm(temp, { force: true });
+    await rm(temp, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
   }
 }
 
@@ -105,16 +117,23 @@ export async function dailyPrerequisites(profile: string) {
   try {
     if (windows) {
       // A product version from a live process also establishes that opening the connect page will not cold-start Chrome.
+      const powershell = join(
+        process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows',
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe',
+      );
       version = (
         await exec(
-          'powershell.exe',
+          powershell,
           [
             '-NoProfile',
             '-NonInteractive',
             '-Command',
             '(Get-Process chrome -ErrorAction Stop | Where-Object { $_.Path -eq $env:NANO_CHROME_EXE } | Select-Object -First 1 -ExpandProperty ProductVersion)',
           ],
-          { env: { ...process.env, NANO_CHROME_EXE: exe }, windowsHide: true },
+          { env: { ...process.env, NANO_CHROME_EXE: exe }, windowsHide: true, timeout: 10_000 },
         )
       ).stdout.trim();
       if (!version) throw new Error();

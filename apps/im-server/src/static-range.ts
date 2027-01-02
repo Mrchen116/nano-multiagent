@@ -48,10 +48,16 @@ export async function resolveSafeFile(directory: string, segments: readonly stri
     const root = await realpath(directory);
     const candidate = join(root, ...segments);
     const rootPrefix = root.endsWith(sep) ? root : root + sep;
-    if (!candidate.startsWith(rootPrefix)) return null;
+    const isWin32 = process.platform === 'win32';
+    const within = isWin32
+      ? candidate.toLowerCase().startsWith(rootPrefix.toLowerCase())
+      : candidate.startsWith(rootPrefix);
+    if (!within) return null;
     // Reject any symlink indirection, including symlinks that point back inside root.
-    if (await realpath(candidate) !== candidate) return null;
-    return candidate;
+    // On Windows, compare canonical paths case-insensitively so on-disk casing differences do not 404.
+    const real = await realpath(candidate);
+    if (isWin32 ? real.toLowerCase() !== candidate.toLowerCase() : real !== candidate) return null;
+    return real;
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
     throw error;

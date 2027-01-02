@@ -11,8 +11,11 @@ import { expectPrivateFile, grantInheritedGuestRead, expectInheritedGuestRead } 
 import { openDatabase } from "../src/db.js";
 import {
   DockerMigrationExportError,
+  NON_NTFS_SECURITY_NOTICE,
   exportDockerMigrationArchive,
 } from "../src/docker-migration-export.js";
+import { publishArchiveFile } from "../src/docker-migration-archive.js";
+import { mapWindowsPrivateExitCode } from "../src/windows-private.js";
 import { createIdentity } from "../src/identity.js";
 import { createServer, resolveSecret } from "../src/server.js";
 
@@ -235,7 +238,7 @@ it("validates inputs, cleans stale .staging-* dirs, and maps ENOSPC to 507 disk_
   }
 });
 
-it.runIf(process.platform === 'win32')('protects staged seeds and the published migration archive from inherited readers', async () => {
+it.runIf(process.platform === 'win32')('protects staged seeds outside outputDir and preserves private ACL on published migration archive', async () => {
   const root = await mkdtemp(join(tmpdir(), 'im 迁移 '));
   const seeded = await seedSoloWorkspace(root);
   try {
@@ -248,22 +251,359 @@ it.runIf(process.platform === 'win32')('protects staged seeds and the published 
     const result = await exportDockerMigrationArchive({
       sourceDbPath: seeded.dbPath, outputDir,
       adminUsername: 'founder', adminPassword: 'StrongPassword123!', publicUrl: 'https://crew.example.com',
-      async onBeforeArchive() {
-        const staging = (await readdir(outputDir)).find(name => name.startsWith('.staging-'))!;
-        const seed = join(outputDir, staging, 'crewden-im-migration', 'seed-data');
-        expectPrivateFile(join(outputDir, staging, 'archive.tmp'), true);
+      async onBeforeArchive({ stagingDir }) {
+        expect((await readdir(outputDir)).filter(name => name.startsWith('.staging-'))).toEqual([]);
+        const seed = join(stagingDir, 'crewden-im-migration', 'seed-data');
+        expectPrivateFile(join(stagingDir, 'archive.tmp'), true);
         expectPrivateFile(join(seed, 'im_service.sqlite3'));
         expectPrivateFile(join(seed, '.im_jwt_secret'));
         checked = true;
       },
     });
     expect(checked).toBe(true);
+    expect(result.storage_acl_protected).toBe(true);
+    expect(result.security_notice).toBeUndefined();
     expectPrivateFile(result.archive_path, true);
     expectInheritedGuestRead(control);
     expect((await readdir(outputDir)).sort()).toEqual(['control', result.file_name].sort());
   } finally {
     seeded.db.close();
     await rm(root, {recursive:true,force:true});
+  }
+});
+
+it("maps Windows private exit codes and handles 3-tier Windows publish, staging fallback, EEXIST/ENOSPC guards, and POSIX EXDEV", async () => {
+  expect(mapWindowsPrivateExitCode(0, "archive")).toBeNull();
+  expect(mapWindowsPrivateExitCode(112, "archive")).toMatchObject({ code: "ENOSPC" });
+  expect(mapWindowsPrivateExitCode(183, "archive")).toMatchObject({ code: "EEXIST" });
+  expect(mapWindowsPrivateExitCode(50, "archive")).toMatchObject({ code: "EACLUNSUPPORTED" });
+  expect(mapWindowsPrivateExitCode(5, "archive")).toMatchObject({ code: "EACCES" });
+  expect(mapWindowsPrivateExitCode(1, "export")).toBeInstanceOf(Error);
+
+  const root = await mkdtemp(join(tmpdir(), "im-mig-tiers-"));
+  const seeded = await seedSoloWorkspace(root);
+  const altTempRoot = join(root, "local-ntfs-temp");
+  await mkdir(altTempRoot, { recursive: true });
+  try {
+    // Helper simulating `createWindowsPrivate(..., "export")` on any OS: creates dir + empty `archive.tmp`.
+    const makeFakeWinExport = (rejectDirPrefix?: string, rejectCode = "EACLUNSUPPORTED") => {
+      return (targetPath: string, kind: "secret" | "export" | "archive") => {
+        if (rejectDirPrefix && targetPath.startsWith(rejectDirPrefix)) {
+          throw Object.assign(new Error(`injected ${rejectCode}`), { code: rejectCode });
+        }
+        if (kind === "export") {
+          execFileSync(process.execPath, [
+            "-e",
+            `const fs = require('node:fs'); fs.mkdirSync(process.argv[1], { recursive: true }); fs.writeFileSync(require('node:path').join(process.argv[1], 'archive.tmp'), '');`,
+            targetPath,
+          ]);
+          return;
+        }
+        if (kind === "archive") {
+          execFileSync(process.execPath, [
+            "-e",
+            `const fs = require('node:fs'); fs.writeFileSync(process.argv[1], '', { flag: 'wx' });`,
+            targetPath,
+          ]);
+        }
+      };
+    };
+
+    // 1. Windows Tier 2 (cross-volume NTFS): link fails with EXDEV -> private archive CreateNew + stream succeeds with storage_acl_protected=true.
+    const crossNtfsDir = join(root, "drive-d-ntfs");
+    let sawPrivateArchiveCreate = false;
+    const tier2 = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath,
+      outputDir: crossNtfsDir,
+      adminUsername: "founder",
+      adminPassword: "StrongPassword123!",
+      publicUrl: "https://im.team.example.com",
+      async onBeforeArchive({ stagingDir }) {
+        expect(stagingDir.startsWith(crossNtfsDir)).toBe(false);
+        expect((await readdir(crossNtfsDir)).filter((n) => n.startsWith(".staging-"))).toEqual([]);
+      },
+      platformOps: {
+        platform: "win32",
+        tempRoot: altTempRoot,
+        createWindowsPrivate: (p, kind) => {
+          if (kind === "archive") sawPrivateArchiveCreate = true;
+          makeFakeWinExport()(p, kind);
+        },
+        link: async () => {
+          throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+        },
+      },
+    });
+    expect(sawPrivateArchiveCreate).toBe(true);
+    expect(tier2.storage_acl_protected).toBe(true);
+    expect(tier2.security_notice).toBeUndefined();
+    expect(existsSync(tier2.archive_path)).toBe(true);
+
+    // 2. Windows Tier 2 local NTFS EACCES must NOT downgrade to Tier 3!
+    const deniedNtfsDir = join(root, "denied-ntfs");
+    await expect(
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: deniedNtfsDir,
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+        platformOps: {
+          platform: "win32",
+          tempRoot: altTempRoot,
+          createWindowsPrivate: (p, kind) => {
+            if (kind === "archive") {
+              throw Object.assign(new Error("Access denied on local NTFS"), { code: "EACCES" });
+            }
+            makeFakeWinExport()(p, kind);
+          },
+          link: async () => {
+            throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "EACCES" });
+    expect(await readdir(deniedNtfsDir)).toEqual([]);
+
+    // 3. Windows Tier 3 (FAT32/exFAT/SMB) + sourceDbDir on non-NTFS: staging falls back to altTempRoot,
+    // link fails with ENOSYS, archive ACL throws EACLUNSUPPORTED -> exclusive wx write succeeds with security_notice!
+    const fat32OutDir = join(root, "usb-exfat");
+    let usedStagingDir = "";
+    const tier3 = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath,
+      outputDir: fat32OutDir,
+      adminUsername: "founder",
+      adminPassword: "StrongPassword123!",
+      publicUrl: "https://im.team.example.com",
+      onBeforeArchive({ stagingDir }) {
+        usedStagingDir = stagingDir;
+      },
+      platformOps: {
+        platform: "win32",
+        tempRoot: altTempRoot,
+        createWindowsPrivate: (p, kind) => {
+          if (kind === "archive") {
+            throw Object.assign(new Error("Non-NTFS volume"), { code: "EACLUNSUPPORTED" });
+          }
+          // Reject staging inside sourceDbDir so it must fall back to altTempRoot.
+          makeFakeWinExport(seeded.soloDataDir, "EACLUNSUPPORTED")(p, kind);
+        },
+        link: async () => {
+          throw Object.assign(new Error("hardlink unsupported"), { code: "ENOSYS" });
+        },
+      },
+    });
+    expect(usedStagingDir.startsWith(altTempRoot)).toBe(true);
+    expect(existsSync(usedStagingDir)).toBe(false);
+    expect(tier3.storage_acl_protected).toBe(false);
+    expect(tier3.security_notice).toBe(NON_NTFS_SECURITY_NOTICE);
+    const extracted = join(root, "extracted-tier3");
+    await mkdir(extracted, { recursive: true });
+    extractArchive(tier3.archive_path, extracted);
+    expect(existsSync(join(extracted, "crewden-im-migration/seed-data/im_service.sqlite3"))).toBe(true);
+
+    // 4. Staging must skip sourceDbDir when outputDir contains or equals sourceDbDir.
+    let overlapStagingDir = "";
+    const overlapRes = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath,
+      outputDir: seeded.soloDataDir,
+      adminUsername: "founder",
+      adminPassword: "StrongPassword123!",
+      publicUrl: "https://im.team.example.com",
+      onBeforeArchive({ stagingDir }) {
+        overlapStagingDir = stagingDir;
+      },
+      platformOps: {
+        tempRoot: altTempRoot,
+      },
+    });
+    expect(overlapStagingDir.startsWith(altTempRoot)).toBe(true);
+    expect(existsSync(overlapRes.archive_path)).toBe(true);
+
+    // 5. POSIX cross-mount EXDEV on rename falls back cleanly via temp copy in outputDir + atomic rename.
+    const posixExdevDir = join(root, "posix-smb-mount");
+    let renameCalls = 0;
+    const { rename: fsRename } = await import("node:fs/promises");
+    const posixRes = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath,
+      outputDir: posixExdevDir,
+      adminUsername: "founder",
+      adminPassword: "StrongPassword123!",
+      publicUrl: "https://im.team.example.com",
+      platformOps: {
+        platform: "darwin",
+        tempRoot: altTempRoot,
+        rename: async (src, dst) => {
+          renameCalls += 1;
+          if (renameCalls === 1) {
+            throw Object.assign(new Error("cross-device rename"), { code: "EXDEV" });
+          }
+          await fsRename(src, dst);
+        },
+      },
+    });
+    expect(renameCalls).toBe(2);
+    expect(posixRes.storage_acl_protected).toBe(true);
+    expect(posixRes.security_notice).toBeUndefined();
+    expect(existsSync(posixRes.archive_path)).toBe(true);
+
+    // 6. `publishArchiveFile` EEXIST on Tier 2 and Tier 3 must NEVER delete or overwrite an existing archive!
+    const existingTarget = join(root, "existing-export.tar.gz");
+    const sampleTmp = join(root, "sample.tmp");
+    await writeFile(existingTarget, "precious-existing-archive");
+    await writeFile(sampleTmp, "new-bytes");
+
+    await expect(
+      publishArchiveFile(sampleTmp, existingTarget, {
+        platform: "win32",
+        link: async () => {
+          throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+        },
+        createWindowsPrivate: () => {
+          throw Object.assign(new Error("exists"), { code: "EEXIST" });
+        },
+      }),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(existingTarget, "utf8")).toBe("precious-existing-archive");
+
+    await expect(
+      publishArchiveFile(sampleTmp, existingTarget, {
+        platform: "win32",
+        link: async () => {
+          throw Object.assign(new Error("hardlink unsupported"), { code: "ENOSYS" });
+        },
+        createWindowsPrivate: () => {
+          throw Object.assign(new Error("non-ntfs"), { code: "EACLUNSUPPORTED" });
+        },
+      }),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(existingTarget, "utf8")).toBe("precious-existing-archive");
+
+    // 7. Staging ENOSPC must NOT fall back to tempRoot and must immediately map to 507 disk_space_exhausted.
+    let stagingWinPrivateCalls = 0;
+    await expect(
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: join(root, "enospc-staging-out"),
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+        platformOps: {
+          platform: "win32",
+          tempRoot: altTempRoot,
+          createWindowsPrivate: () => {
+            stagingWinPrivateCalls += 1;
+            throw Object.assign(new Error("Windows disk full"), { code: "ENOSPC" });
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 507, errorCode: "disk_space_exhausted" });
+    expect(stagingWinPrivateCalls).toBe(1);
+
+    // 8. Read-only (EROFS) sourceDbDir staging candidate falls back cleanly to tempRoot.
+    let erofsStagingDir = "";
+    const erofsOutDir = join(root, "erofs-fallback-out");
+    const erofsRes = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath,
+      outputDir: erofsOutDir,
+      adminUsername: "founder",
+      adminPassword: "StrongPassword123!",
+      publicUrl: "https://im.team.example.com",
+      onBeforeArchive({ stagingDir }) {
+        erofsStagingDir = stagingDir;
+      },
+      platformOps: {
+        tempRoot: altTempRoot,
+        mkdir: async (dirPath, opts) => {
+          if (dirPath.startsWith(seeded.soloDataDir)) {
+            throw Object.assign(new Error("read-only filesystem"), { code: "EROFS" });
+          }
+          return await mkdir(dirPath, opts);
+        },
+      },
+    });
+    expect(erofsStagingDir.startsWith(altTempRoot)).toBe(true);
+    expect(existsSync(erofsRes.archive_path)).toBe(true);
+
+    // 9. Mid-stream ENOSPC in Tier 2 (r+) and Tier 3 (wx) unlinks partial destination file and maps to 507.
+    const tier2EnospcOut = join(root, "tier2-enospc-out");
+    await expect(
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: tier2EnospcOut,
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+        platformOps: {
+          platform: "win32",
+          tempRoot: altTempRoot,
+          createWindowsPrivate: makeFakeWinExport(),
+          link: async () => {
+            throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+          },
+          streamCopy: async (_src, dst) => {
+            await writeFile(dst, "partial-tier2");
+            throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 507, errorCode: "disk_space_exhausted" });
+    expect(await readdir(tier2EnospcOut)).toEqual([]);
+
+    const tier3EnospcOut = join(root, "tier3-enospc-out");
+    await expect(
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: tier3EnospcOut,
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+        platformOps: {
+          platform: "win32",
+          tempRoot: altTempRoot,
+          createWindowsPrivate: (p, kind) => {
+            if (kind === "archive") {
+              throw Object.assign(new Error("non-ntfs"), { code: "EACLUNSUPPORTED" });
+            }
+            makeFakeWinExport()(p, kind);
+          },
+          link: async () => {
+            throw Object.assign(new Error("hardlink unsupported"), { code: "ENOSYS" });
+          },
+          streamCopy: async (_src, dst) => {
+            await writeFile(dst, "partial-tier3");
+            throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 507, errorCode: "disk_space_exhausted" });
+    expect(await readdir(tier3EnospcOut)).toEqual([]);
+
+    // 10. When outputDir contains tempRoot and sourceDbDir is read-only, temp candidate is skipped BEFORE mkdir/mkdtemp!
+    const tempOverlapOut = join(root, "temp-overlap-out");
+    await mkdir(tempOverlapOut, { recursive: true });
+    await expect(
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: tempOverlapOut,
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+        platformOps: {
+          tempRoot: tempOverlapOut,
+          mkdir: async (dirPath, opts) => {
+            if (dirPath.startsWith(seeded.soloDataDir)) {
+              throw Object.assign(new Error("read-only filesystem"), { code: "EROFS" });
+            }
+            return await mkdir(dirPath, opts);
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "EROFS" });
+    expect(await readdir(tempOverlapOut)).toEqual([]);
+  } finally {
+    seeded.db.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -445,3 +785,37 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000); // Includes the compiled CLI, native permission check, extraction, second server and real login.
+
+it("generates unique collision-safe archive filenames for concurrent same-second exports", async () => {
+  const root = await mkdtemp(join(tmpdir(), "im-mig-concurrent-"));
+  const seeded = await seedSoloWorkspace(root);
+  try {
+    const outDir = join(root, "exports");
+    const [first, second] = await Promise.all([
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: outDir,
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+      }),
+      exportDockerMigrationArchive({
+        sourceDbPath: seeded.dbPath,
+        outputDir: outDir,
+        adminUsername: "founder",
+        adminPassword: "StrongPassword123!",
+        publicUrl: "https://im.team.example.com",
+      }),
+    ]);
+
+    expect(first.file_name).not.toBe(second.file_name);
+    expect(existsSync(first.archive_path)).toBe(true);
+    expect(existsSync(second.archive_path)).toBe(true);
+    expect((await readdir(outDir)).filter((f) => f.endsWith(".tar.gz")).sort()).toEqual(
+      [first.file_name, second.file_name].sort(),
+    );
+  } finally {
+    seeded.db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -1,4 +1,4 @@
-import { ChevronDown, Play, Power, RotateCw } from 'lucide-react';
+import { ChevronDown, Play, Power, RotateCw, Trash2 } from 'lucide-react';
 import { randomUuid } from "../../../random-uuid";
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts/agent-lifecycle';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -43,9 +43,17 @@ export function useAgentLifecycle(agentId: string) {
   });
   useEffect(() => subscribeUserStream({
     onEvent: event => {
-      if (event.eventType === 'agent.lifecycle.changed' && event.payload.agent_id === agentId) void client.invalidateQueries({queryKey: ['agent-lifecycle', self, agentId]});
+      if (event.eventType === 'agent.lifecycle.changed' && event.payload.agent_id === agentId) {
+        void client.invalidateQueries({queryKey: ['agent-lifecycle', self, agentId]});
+        void client.invalidateQueries({queryKey: ['agent-deletion', self, agentId]});
+      }
     },
-    onRecovery: async () => { await client.invalidateQueries({queryKey: ['agent-lifecycle', self, agentId]}); }
+    onRecovery: async () => {
+      await Promise.all([
+        client.invalidateQueries({queryKey: ['agent-lifecycle', self, agentId]}),
+        client.invalidateQueries({queryKey: ['agent-deletion', self, agentId]}),
+      ]);
+    }
   }), [agentId, self, client]);
   const mutation = useMutation({
     onMutate: () => client.cancelQueries({queryKey: key}),
@@ -75,6 +83,7 @@ export function useAgentLifecycle(agentId: string) {
       if (state) {
         updateLifecycleCaches(client, self, agentId, lifecycleFlagsFromSnapshot(state));
       }
+      void client.invalidateQueries({queryKey: ['agent-deletion', self, agentId]});
     },
     onError: () => { void client.invalidateQueries({queryKey: key}); }
   });
@@ -105,7 +114,7 @@ type Lifecycle = ReturnType<typeof useAgentLifecycle>;
 export function AgentLifecycleChatNotice({agentId, name, deleted = false}: {agentId:string; name:string; deleted?:boolean}) {
   const lifecycle = useAgentLifecycle(deleted ? "" : agentId);
   const l = useLabels();
-  if (deleted) return <div className="chat-observer-notice" role="status"><strong>{name} · {l('Agent 已删除', 'Agent deleted')}</strong></div>;
+  if (deleted) return <div className="chat-observer-notice" role="status"><strong>{name} · {l('Agent 已删除', 'Agent deleted')}</strong><span>{l('历史消息保留为只读，不再处理新消息。', 'History is kept read-only and no new messages are processed.')}</span></div>;
   const state = lifecycle.query.data;
   if (state?.desired !== 'disabled') return null;
   if (confirmedDisabled(state)) {
@@ -120,7 +129,28 @@ function useLabels() {
 export function confirmedDisabled(state: {desired?:unknown; observed?:unknown; revision?:unknown; applied_revision?:unknown} | null | undefined) {
   return lifecycleFlagsFromSnapshot(state).lifecycle_disabled;
 }
-export function AgentLifecycleAction({lifecycle, canManage, online, name, supportsRestart = false}: {lifecycle:Lifecycle; canManage:boolean; online:boolean; name?:string; supportsRestart?:boolean}) {
+export interface AgentHeaderDeletionAction {
+  canDelete: boolean;
+  disabledReason?: string | null;
+  deleting?: boolean;
+  onDelete: () => void;
+}
+
+export function AgentLifecycleAction({
+  lifecycle,
+  canManage,
+  online,
+  name,
+  supportsRestart = false,
+  deletion,
+}: {
+  lifecycle: Lifecycle;
+  canManage: boolean;
+  online: boolean;
+  name?: string;
+  supportsRestart?: boolean;
+  deletion?: AgentHeaderDeletionAction;
+}) {
   const l = useLabels();
   const [panel, setPanel] = useState<'manage' | 'disable' | 'restart' | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -132,8 +162,10 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name, suppor
   const action = state?.desired === 'enabled' ? 'disable' : state && confirmedDisabled(state) ? 'enable'
     : online && state?.observed === 'stop_unconfirmed' && state.error_code !== 'node_upgrade_required' ? 'retry' : null;
   const agentKey = state?.agent_id ?? '';
-  const manage = supportsRestart && action === 'disable' && !lifecycle.mutation.isPending;
-  const restartAllowed = manage && online && state?.observed === 'enabled' && !lifecycle.restart.isPending;
+  const hasDelete = Boolean(deletion?.canDelete);
+  const deleting = Boolean(deletion?.deleting);
+  const manage = (supportsRestart || hasDelete) && action === 'disable' && !lifecycle.mutation.isPending && !deleting;
+  const restartAllowed = supportsRestart && manage && online && state?.observed === 'enabled' && !lifecycle.restart.isPending;
 
   useEffect(() => {
     setPanel(null);
@@ -180,13 +212,15 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name, suppor
       : action === 'disable' ? 'is-disable'
         : action === 'enable' ? 'is-enable'
           : state ? 'is-pending' : 'is-loading';
-  const disabled = !action || lifecycle.mutation.isPending || lifecycle.query.isError;
+  const disabled = deleting || !action || lifecycle.mutation.isPending || lifecycle.query.isError;
+  const deleteLabel = l('删除助手', 'Delete assistant');
+  const deleteDisabled = deleting || Boolean(deletion?.disabledReason);
   const closeAndReturnFocus = () => {
     setPanel(null);
     triggerRef.current?.focus({ preventScroll: true });
   };
 
-  return <>
+  return <div className="im-agent-header-trailing">
     <button
       ref={triggerRef}
       type="button"
@@ -206,6 +240,18 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name, suppor
       <span>{visibleLabel}</span>
       {manage && <ChevronDown size={14} aria-hidden="true" />}
     </button>
+    {action === 'enable' && hasDelete && (
+      <button
+        type="button"
+        className="im-agent-lifecycle-action is-delete"
+        disabled={deleteDisabled}
+        title={deletion?.disabledReason || deleteLabel}
+        onClick={() => deletion?.onDelete()}
+      >
+        <Trash2 size={14} aria-hidden="true" />
+        <span>{deleteLabel}</span>
+      </button>
+    )}
     {panel && action === 'disable' && createPortal(
       <div
         ref={panelRef}
@@ -219,12 +265,31 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name, suppor
         className={panel === 'manage' ? 'im-agent-lifecycle-popover is-menu' : 'im-agent-lifecycle-popover'}
       >
         {panel === 'manage' ? <>
-          <button type="button" disabled={!restartAllowed} onClick={() => setPanel('restart')}>
-            <RotateCw size={16} aria-hidden="true" />{l('重启助手', 'Restart assistant')}
-          </button>
+          {supportsRestart && (
+            <button type="button" disabled={!restartAllowed} onClick={() => setPanel('restart')}>
+              <RotateCw size={15} aria-hidden="true" />{l('重启助手', 'Restart assistant')}
+            </button>
+          )}
           <button type="button" onClick={() => setPanel('disable')}>
-            <Power size={16} aria-hidden="true" />{l('停用助手', 'Disable assistant')}
+            <Power size={15} aria-hidden="true" />{l('停用助手', 'Disable assistant')}
           </button>
+          {hasDelete && <>
+            <div className="im-agent-lifecycle-menu-divider" role="separator" />
+            <button
+              type="button"
+              className="is-danger"
+              disabled={deleteDisabled}
+              onClick={() => {
+                setPanel(null);
+                deletion?.onDelete();
+              }}
+            >
+              <span className="im-agent-lifecycle-menu-row">
+                <Trash2 size={15} aria-hidden="true" />{deleteLabel}
+              </span>
+              {deletion?.disabledReason && <small className="im-agent-lifecycle-menu-reason">{deletion.disabledReason}</small>}
+            </button>
+          </>}
         </> : <>
           <h3 id={titleId} className="im-agent-lifecycle-popover-title">
             {panel === 'restart' ? l('重启助手？', 'Restart assistant?') : name ? l(`停用 ${name}？`, `Disable ${name}?`) : l('停用该 Agent？', 'Disable this Agent?')}
@@ -259,7 +324,7 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name, suppor
       </div>,
       document.body,
     )}
-  </>;
+  </div>;
 }
 function ConfirmedDisabledStatus({compact = false}: {compact?: boolean}) {
   const l = useLabels();

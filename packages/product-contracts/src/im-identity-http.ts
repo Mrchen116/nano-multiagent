@@ -11,11 +11,20 @@ const membership = z.enum(['pending', 'active', 'rejected', 'suspended']);
 export const registrationModes = z.enum(['open', 'invite', 'closed']);
 export const oauthProviders = z.enum(['google', 'github']);
 export const passwordResetModes = z.enum(['email', 'admin']);
-export const oauthClients = z.enum(['web', 'ios']);
+export const oauthClients = z.enum(['web', 'ios', 'desktop']);
+export type OAuthClient = z.output<typeof oauthClients>;
 
 export const teamRole = z.enum(['owner', 'admin', 'member']).nullable();
-export const teamSettings = z.object({name: z.string(), public_application_enabled: z.boolean()});
-export const teamProjection = teamSettings.extend({active_member_count: z.number().int().nonnegative(), invite_enabled: z.boolean(), pending_request_count: z.number().int().nonnegative()});
+export const authAdmissionModes = z.enum(['invite_only', 'approval_required', 'open_instant']);
+export type AuthAdmissionMode = z.output<typeof authAdmissionModes>;
+const teamProjectionBase = z.object({name: z.string(), public_application_enabled: z.boolean()});
+export const teamSettings = teamProjectionBase.extend({
+  welcome_note: z.string().nullable().optional(),
+  open_join_enabled: z.boolean().optional(),
+  open_join_max_members: z.number().int().min(1).nullable().optional(),
+  open_join_max_members_ceiling: z.number().int().min(1).nullable().optional(),
+});
+export const teamProjection = teamProjectionBase.extend({active_member_count: z.number().int().nonnegative(), invite_enabled: z.boolean(), pending_request_count: z.number().int().nonnegative()});
 
 const member = z.object({
   id: z.string(), username: z.string(), display_name: z.string(), avatar_version: z.string().nullable().optional(),
@@ -163,7 +172,12 @@ export const authConfigResponse = z.object({
   setup_required: z.boolean().default(false),
   solo_mode: z.boolean().optional(),
   team_name: z.string(),
+  team_welcome_note: z.string().nullable().optional(),
   public_application_enabled: z.boolean(),
+  admission_mode: authAdmissionModes.optional(),
+  open_join_capacity_reached: z.boolean().optional(),
+  node_secret_policy: z.enum(['compatible','sealed-only']).optional(),
+  desktop_oauth_supported: z.boolean().optional(),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;
 
@@ -212,6 +226,7 @@ export const accountSecurityResponse = z.object({
   oauth_providers: z.array(linkedOAuthAccount),
   available_oauth_providers: z.array(oauthProviders),
   email_enabled: z.boolean(),
+  desktop_oauth_supported: z.boolean().optional(),
 });
 export type AccountSecurity = z.output<typeof accountSecurityResponse>;
 
@@ -233,6 +248,7 @@ const confirmBindEmailBody = z.object({
 const startOAuthLinkBody = z.object({
   client: oauthClients,
   return_to: textField(0, 512).optional(),
+  desktop_nonce: textField(16, 128).optional(),
 });
 const startOAuthLinkResponse = z.object({ authorize_url: z.string().min(1) });
 
@@ -273,7 +289,17 @@ export type InvitePreviewAgent = z.output<typeof invitePreviewAgent>;
 /** Bind Fastify registrations, request inputs and successful response decoders to identity operations. */
 export const identityHttp = {
   teamSettings: {route: route('/im/v1/team/settings','GET'), response: teamSettings},
-  updateTeamSettings: {route: route('/im/v1/team/settings','PUT'), body: z.object({name: textField(1, 128).optional(), public_application_enabled: z.boolean().optional()}), response: teamSettings},
+  updateTeamSettings: {
+    route: route('/im/v1/team/settings','PUT'),
+    body: z.object({
+      name: textField(1, 128).optional(),
+      welcome_note: textField(0, 200).nullable().optional(),
+      public_application_enabled: z.boolean().optional(),
+      open_join_enabled: z.boolean().optional(),
+      open_join_max_members: z.number().int().min(1).max(100000).nullable().optional(),
+    }),
+    response: teamSettings,
+  },
   invitePreview: {
     route: route('/im/v1/auth/invite-preview','GET'),
     query: z.object({code:z.string().max(128),agent:z.string().max(128).optional()}),
@@ -337,12 +363,15 @@ export interface IdentityRequest<T> {
 }
 
 function request<T>(endpoint: {url: string; method: string}, response: z.ZodType<T>, options: {
-  path?: string; body?: object; browser?: boolean;
+  path?: string; body?: object; browser?: boolean; credentials?: RequestCredentials;
 } = {}): IdentityRequest<T> {
   const init: RequestInit = {method: endpoint.method};
   if (options.body !== undefined) {
     init.headers = {'Content-Type':'application/json'};
     init.body = JSON.stringify(options.body);
+  }
+  if (options.credentials !== undefined) {
+    init.credentials = options.credentials;
   }
   if (options.browser) {
     init.credentials = 'include';
@@ -405,9 +434,12 @@ export const identityRequests = {
     const op = identityHttp.confirmResetLink;
     return request(op.route, op.response, {body: {token, new_password: newPassword}});
   },
-  oauthExchange(code: string) {
+  oauthExchange(code: string, client: 'web' | 'desktop' = 'web') {
     const op = identityHttp.oauthExchange;
-    return request(op.route, op.session.browser, {browser:true, body:{code, client:'web'}});
+    return request(op.route, op.session.browser, {
+      ...(client === 'web' ? {browser: true} : {credentials: 'include'}),
+      body: {code, client},
+    });
   },
   refresh() {
     const op = identityHttp.refresh;

@@ -1,0 +1,1110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>feat-1217 原型：聊天一键移出列表</title>
+  <style>
+    :root {
+      --im-bg: #ffffff;
+      --im-surface: #ffffff;
+      --im-surface-2: #f6f6f6;
+      --im-hover: #f5f5f5;
+      --im-accent: #6b43d8;
+      --im-accent-2: #5732bf;
+      --im-accent-soft: #eee7fc;
+      --im-accent-border: #d1bff3;
+      --im-text: #30263e;
+      --im-text-muted: #6d6676;
+      --im-border: #e9e6ec;
+      --im-border-strong: #dad6e0;
+      --im-danger: #c44747;
+      --im-danger-soft: #fef2f2;
+      --im-warning: #aa6b1d;
+      --im-warning-soft: #fff8e6;
+      --im-success: #20835d;
+      --im-butter: #fff0b5;
+      --im-user-bubble-text: #443424;
+      --im-shadow: 0 8px 24px -12px rgb(48 32 73 / 0.12);
+      --im-shadow-strong: 0 18px 48px -16px rgb(48 32 73 / 0.18);
+      --im-font-sans: "Helvetica Neue", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", ui-sans-serif, system-ui, sans-serif;
+      --proto-accent: #f97316;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; font-family: var(--im-font-sans); color: var(--im-text);
+      background: #eceaf2; min-height: 100vh;
+    }
+
+    /* ===== 外部评审顶栏（仅演示，非产品区） ===== */
+    .proto-bar {
+      position: sticky; top: 0; z-index: 80;
+      background: #17151f; color: #f4f2f8; border-bottom: 2px solid var(--proto-accent);
+      padding: 10px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+      font-size: 12.5px;
+    }
+    .proto-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #fff; }
+    .proto-pill { background: var(--proto-accent); color: #1a1106; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
+    .proto-sep { width: 1px; height: 18px; background: rgba(255,255,255,.18); }
+    .proto-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .proto-group-label { font-size: 11px; color: #a79fb8; margin-right: 2px; }
+    .proto-btn {
+      border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.06); color: #f4f2f8;
+      padding: 4px 9px; border-radius: 7px; font: inherit; font-size: 12px; cursor: pointer;
+    }
+    .proto-btn:hover { background: rgba(255,255,255,.14); }
+    .proto-btn.active { background: var(--proto-accent); border-color: var(--proto-accent); color: #1a1106; font-weight: 700; }
+    .proto-btn.demo-act { border-color: rgba(249,115,22,.65); color: #fdba74; }
+    .proto-btn.demo-act:hover { background: rgba(249,115,22,.2); }
+    .proto-btn.demo-act.on { background: rgba(249,115,22,.28); color: #fff; border-color: var(--proto-accent); }
+    .proto-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: #fdba74; user-select: none; }
+    .proto-toggle input { accent-color: var(--proto-accent); }
+
+    .proto-decisions {
+      background: #211d2c; color: #e6e1f0; padding: 11px 18px; font-size: 12.5px; line-height: 1.55;
+      border-bottom: 1px solid #352e46;
+    }
+    .proto-decisions[hidden] { display: none; }
+    .proto-decisions h1 { margin: 0 0 6px; font-size: 13.5px; color: #fff; }
+    .proto-decisions ul { margin: 4px 0 6px 18px; padding: 0; }
+    .proto-decisions li { margin: 2px 0; }
+    .proto-legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: #c7bfd8; margin-top: 6px; }
+    .proto-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch-bg { width: 12px; height: 12px; border-radius: 3px; background: #fff; border: 1px solid #999; }
+    .swatch-new { width: 12px; height: 12px; border-radius: 3px; border: 2px dashed var(--proto-accent); background: rgba(249,115,22,.12); }
+    .swatch-demo { width: 12px; height: 12px; border-radius: 3px; background: var(--proto-accent); }
+
+    /* 变化标注：仅用 outline，开关不挤动布局 */
+    body.show-annotations [data-change] {
+      outline: 2px dashed var(--proto-accent) !important;
+      outline-offset: 2px;
+    }
+
+    /* ===== 产品舞台 ===== */
+    .stage-wrap {
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+    }
+    .app-frame {
+      width: min(1240px, 100%);
+      height: 580px;
+      background: var(--im-bg);
+      border-radius: 14px;
+      border: 1px solid var(--im-border-strong);
+      box-shadow: var(--im-shadow-strong);
+      display: grid;
+      grid-template-columns: 58px 308px minmax(0, 1fr);
+      overflow: hidden;
+      position: relative;
+    }
+    .app-frame.mobile-mode {
+      width: 390px;
+      height: 620px;
+      grid-template-columns: 1fr;
+    }
+    .app-frame.mobile-mode .nav-rail { display: none; }
+    .app-frame.mobile-mode .chat-pane { display: none; }
+    .app-frame.mobile-mode.mobile-in-chat .chat-sidebar { display: none; }
+    .app-frame.mobile-mode.mobile-in-chat .chat-pane { display: flex; }
+
+    /* 左侧导航栏（现有背景） */
+    .nav-rail {
+      background: #faf9fd;
+      border-right: 1px solid var(--im-border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px 0;
+      gap: 10px;
+    }
+    .rail-logo {
+      width: 34px; height: 34px; border-radius: 10px; background: var(--im-accent); color: #fff;
+      display: grid; place-items: center; font-weight: 800; font-size: 15px;
+    }
+    .rail-icon {
+      width: 38px; height: 38px; border-radius: 10px; border: 0; background: transparent;
+      color: var(--im-text-muted); display: grid; place-items: center; position: relative; font-size: 16px;
+    }
+    .rail-icon.active { background: var(--im-accent-soft); color: var(--im-accent); }
+    .rail-badge {
+      position: absolute; top: 3px; right: 3px; min-width: 16px; height: 16px; padding: 0 4px;
+      border-radius: 999px; background: var(--im-danger); color: #fff; font-size: 10px; font-weight: 700;
+      display: grid; place-items: center;
+    }
+
+    /* 会话侧栏 */
+    .chat-sidebar {
+      border-right: 1px solid var(--im-border);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--im-bg);
+    }
+    .offline-banner {
+      background: var(--im-warning-soft);
+      color: var(--im-warning);
+      font-size: 12px;
+      padding: 6px 12px;
+      border-bottom: 1px solid #f0dfb8;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .offline-banner[hidden] { display: none; }
+    .sidebar-head {
+      padding: 12px 12px 8px;
+      display: flex; flex-direction: column; gap: 8px;
+      border-bottom: 1px solid var(--im-border);
+    }
+    .sidebar-top { display: flex; align-items: center; gap: 8px; }
+    .sidebar-search {
+      flex: 1; min-width: 0; border: 1px solid var(--im-border); border-radius: 10px;
+      background: var(--im-surface-2); padding: 7px 10px; font: inherit; font-size: 12.5px; color: var(--im-text);
+    }
+    .sidebar-add-btn {
+      width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--im-border);
+      background: #fff; color: var(--im-text); font-size: 17px; cursor: default;
+    }
+    .filter-tabs {
+      display: flex; gap: 4px; overflow-x: auto; padding-bottom: 2px;
+    }
+    .filter-tab {
+      border: 0; background: transparent; color: var(--im-text-muted); font: inherit; font-size: 12px;
+      font-weight: 600; padding: 4px 8px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+    }
+    .filter-tab:hover { background: var(--im-hover); color: var(--im-text); }
+    .filter-tab.active { background: var(--im-accent-soft); color: var(--im-accent); }
+
+    .sidebar-scroll { flex: 1; overflow-y: auto; padding: 6px 8px 12px; }
+    .pa-section { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--im-border); }
+
+    .conv-row {
+      width: 100%; border: 0; background: transparent; border-radius: 10px;
+      padding: 8px 9px; display: flex; align-items: center; gap: 10px; text-align: left;
+      cursor: pointer; position: relative; font: inherit; color: var(--im-text);
+      margin-bottom: 2px;
+    }
+    .conv-row:hover { background: var(--im-hover); }
+    .conv-row.active { background: var(--im-accent-soft); }
+    .conv-row.pa-row { background: #fbf9ff; border: 1px solid #ebe4fa; }
+    .conv-row.pa-row.active { background: var(--im-accent-soft); border-color: var(--im-accent-border); }
+
+    .avatar {
+      width: 36px; height: 36px; border-radius: 50%; flex: none;
+      display: grid; place-items: center; font-weight: 700; font-size: 13px;
+      position: relative;
+    }
+    .av-human { background: #ffe8c9; color: #795839; }
+    .av-agent { background: #e8e0fa; color: #5431b5; }
+    .av-pa { background: linear-gradient(135deg, #7c53e6, #5230b8); color: #fff; }
+    .av-group { background: #e4f3ec; color: #206b4d; border-radius: 10px; }
+    .av-net { background: #eef1f7; color: #475569; border-radius: 10px; font-size: 11px; }
+    .av-dot {
+      position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px;
+      border-radius: 50%; border: 2px solid #fff; background: #22c55e;
+    }
+    .av-dot.deleted { background: #9ca3af; }
+
+    .conv-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .conv-top { display: flex; align-items: center; gap: 5px; }
+    .conv-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+    .conv-tag {
+      font-size: 10px; padding: 1px 5px; border-radius: 4px; background: #f1eff6; color: var(--im-text-muted); flex: none;
+    }
+    .conv-tag.running { background: #ede9fe; color: var(--im-accent); }
+    .conv-time { font-size: 11px; color: var(--im-text-muted); flex: none; }
+    .conv-bottom { display: flex; align-items: center; gap: 6px; }
+    .conv-preview { font-size: 12px; color: var(--im-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+    .draft-prefix { color: var(--im-danger); font-weight: 600; }
+    .unread-pill {
+      min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+      background: var(--im-accent); color: #fff; font-size: 11px; font-weight: 700;
+      display: grid; place-items: center; flex: none;
+    }
+    .unread-pill.muted { background: #cfc9d8; color: #4f465f; }
+    .pin-icon, .mute-icon { font-size: 11px; color: var(--im-text-muted); flex: none; }
+
+    /* 主聊天区 */
+    .chat-pane {
+      display: flex; flex-direction: column; min-width: 0; background: #fff; position: relative;
+    }
+    .chat-header {
+      height: 56px; padding: 0 16px; border-bottom: 1px solid var(--im-border);
+      display: flex; align-items: center; gap: 10px; flex: none;
+    }
+    .back-btn {
+      display: none; border: 0; background: transparent; font-size: 18px; cursor: pointer; color: var(--im-text); padding: 4px 6px;
+    }
+    .app-frame.mobile-mode .back-btn { display: inline-flex; }
+    .header-info { flex: 1; min-width: 0; }
+    .header-title { font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .header-sub { font-size: 12px; color: var(--im-text-muted); }
+    .hidden-view-badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #f3f0fa; color: var(--im-accent); font-weight: 600;
+    }
+    .icon-btn {
+      width: 32px; height: 32px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+      cursor: pointer; display: grid; place-items: center; color: var(--im-text-muted); font-size: 16px;
+    }
+    .icon-btn:hover { background: var(--im-hover); color: var(--im-text); }
+    .header-menu-wrap { position: relative; }
+
+    .messages-area {
+      flex: 1; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+      background: #fcfbfd;
+    }
+    .msg-row { display: flex; flex-direction: column; max-width: 78%; gap: 3px; }
+    .msg-row.self { align-self: flex-end; align-items: flex-end; }
+    .msg-meta { font-size: 11px; color: var(--im-text-muted); }
+    .msg-bubble {
+      padding: 9px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.5;
+      background: #fff; border: 1px solid var(--im-border); color: var(--im-text);
+    }
+    .msg-row.self .msg-bubble {
+      background: var(--im-butter); border-color: #f3dfa0; color: var(--im-user-bubble-text);
+    }
+    .readonly-bar {
+      padding: 11px 16px; border-top: 1px solid var(--im-border); background: #faf9fd;
+      font-size: 12.5px; color: var(--im-text-muted); text-align: center;
+    }
+    .composer {
+      padding: 10px 14px; border-top: 1px solid var(--im-border); background: #fff;
+      display: flex; gap: 8px; align-items: center;
+    }
+    .composer input {
+      flex: 1; border: 1px solid var(--im-border-strong); border-radius: 10px;
+      padding: 9px 12px; font: inherit; font-size: 13.5px; color: var(--im-text);
+    }
+    .composer button {
+      border: 0; background: var(--im-accent); color: #fff; padding: 9px 14px;
+      border-radius: 9px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .composer button:disabled { opacity: .45; cursor: not-allowed; }
+
+    .empty-pane {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: var(--im-text-muted); gap: 8px; padding: 24px; text-align: center;
+    }
+    .empty-pane h2 { margin: 0; font-size: 16px; color: var(--im-text); }
+    .empty-pane p { margin: 0; font-size: 13px; max-width: 340px; }
+
+    /* 群详情抽屉（用来对比：移出列表 vs 退群/解散） */
+    .group-drawer {
+      position: absolute; top: 56px; right: 0; bottom: 0; width: 270px;
+      background: #fff; border-left: 1px solid var(--im-border); box-shadow: -8px 0 24px rgba(0,0,0,.06);
+      display: flex; flex-direction: column; z-index: 25;
+    }
+    .group-drawer[hidden] { display: none; }
+    .drawer-head {
+      padding: 12px 14px; border-bottom: 1px solid var(--im-border);
+      display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 13.5px;
+    }
+    .drawer-body { flex: 1; padding: 12px 14px; font-size: 12.5px; color: var(--im-text-muted); display: flex; flex-direction: column; gap: 10px; }
+    .drawer-footer {
+      padding: 12px 14px; border-top: 1px solid var(--im-border); display: flex; flex-direction: column; gap: 8px;
+    }
+    .danger-outline-btn {
+      width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid #f0c2c2;
+      background: #fff; color: var(--im-danger); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .danger-outline-btn:hover { background: var(--im-danger-soft); }
+
+    /* 右键菜单 & 顶栏下拉菜单（复刻 global.css 真实样式） */
+    .ctx-menu {
+      position: fixed; z-index: 90; min-width: 168px; padding: 6px;
+      border: 1px solid var(--im-border); border-radius: 9px;
+      background: #fff; box-shadow: var(--im-shadow-strong);
+    }
+    .ctx-menu.dropdown {
+      position: absolute; right: 0; top: calc(100% + 6px); left: auto;
+    }
+    .ctx-menu[hidden] { display: none; }
+    .ctx-item {
+      width: 100%; min-height: 34px; border: 0; border-radius: 6px; background: transparent;
+      color: var(--im-text); cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600;
+      text-align: left; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .ctx-item:hover:not(:disabled) { background: var(--im-hover); }
+    .ctx-item.danger { color: var(--im-danger); }
+    .ctx-item.danger:hover:not(:disabled) { background: var(--im-danger-soft); }
+    .ctx-item:disabled { opacity: .48; cursor: not-allowed; }
+    .ctx-sub { font-size: 11px; font-weight: 400; color: var(--im-text-muted); }
+    .ctx-divider { height: 1px; background: var(--im-border); margin: 5px 4px; }
+
+    /* 轻量 Toast 反馈（非阻塞） */
+    .toast-host {
+      position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%);
+      z-index: 70; pointer-events: none;
+    }
+    .toast {
+      background: #231d30; color: #fff; padding: 8px 14px; border-radius: 9px;
+      font-size: 12.5px; font-weight: 500; box-shadow: var(--im-shadow-strong);
+      display: inline-flex; align-items: center; gap: 8px;
+    }
+    .toast.error { background: var(--im-danger); }
+
+    .sidebar-empty {
+      padding: 28px 16px; text-align: center; color: var(--im-text-muted); font-size: 12.5px;
+    }
+  </style>
+</head>
+<body class="show-annotations">
+  <!-- ===== 评审控制顶栏（仅演示） ===== -->
+  <div class="proto-bar">
+    <div class="proto-brand">
+      <span class="proto-pill">feat-1217 原型</span>
+      <span>一键移出列表</span>
+    </div>
+    <div class="proto-sep"></div>
+    <div class="proto-group">
+      <span class="proto-group-label">场景</span>
+      <button class="proto-btn active" data-scene="dm">1. 私聊/只读一键移出</button>
+      <button class="proto-btn" data-scene="group">2. 群聊移出 vs 退群</button>
+      <button class="proto-btn" data-scene="network">3. AI 协作观察</button>
+      <button class="proto-btn" data-scene="pa">4. 活跃 PA 保护</button>
+      <button class="proto-btn" data-scene="reopen">5. 回看与新消息重现</button>
+    </div>
+    <div class="proto-sep"></div>
+    <div class="proto-group">
+      <span class="proto-group-label">仅演示</span>
+      <button class="proto-btn demo-act" id="btn-sim-msg">模拟对方发新消息</button>
+      <button class="proto-btn demo-act" id="btn-sim-search">模拟搜索只读回看</button>
+      <button class="proto-btn demo-act" id="btn-offline">切换离线</button>
+      <button class="proto-btn demo-act" id="btn-fail">模拟失败</button>
+      <button class="proto-btn demo-act" id="btn-mobile">手机视口</button>
+      <button class="proto-btn demo-act" id="btn-lang">EN</button>
+      <button class="proto-btn demo-act" id="btn-reset">重置</button>
+    </div>
+    <div class="proto-sep"></div>
+    <label class="proto-toggle">
+      <input type="checkbox" id="chk-ann" checked />
+      标出本次新增
+    </label>
+    <button class="proto-btn" id="btn-toggle-desc">收起说明</button>
+  </div>
+
+  <div class="proto-decisions" id="proto-decisions">
+    <h1>本原型用于判断以下体验决定（直接右键任意列表行或点私聊右上角「···」体验）：</h1>
+    <ul>
+      <li><strong>无弹窗一键移出</strong>：动作直接命名为「移出列表 / Remove from list」，点击即刻收起（不弹确认框、不写四套解释文案），仅底部给 1 行轻量 Toast「已移出列表」。</li>
+      <li><strong>与群聊退群/解散自然区分</strong>：侧栏右键提供「移出列表」（不退群、来新消息重现），群详情底部保持「退出群聊 / 解散群聊」。</li>
+      <li><strong>权限边界清晰</strong>：活跃 PA 固定行不出现「移出列表」；「AI 协作」只读观察行只显示「移出列表」（不暴露置顶/静音）；打开已移出会话只读回看时不重新插回侧栏、顶栏不显示置顶与重复移除，输入发消息即自然回到列表。</li>
+      <li><strong>离线与失败保护</strong>：离线时「移出列表」置灰并标注离线，失败时保留原会话并弹轻量错误提示。</li>
+    </ul>
+    <div class="proto-legend">
+      <span><i class="swatch-bg"></i>现有 Crewden 界面背景</span>
+      <span><i class="swatch-new"></i>本次新增或修改（右上角可关闭标注）</span>
+      <span><i class="swatch-demo"></i>仅演示模拟控制</span>
+    </div>
+  </div>
+
+  <!-- ===== 产品区 ===== -->
+  <div class="stage-wrap">
+    <div class="app-frame" id="app-frame">
+      <!-- 左侧导航栏 -->
+      <nav class="nav-rail" aria-label="主导航">
+        <div class="rail-logo">C</div>
+        <button class="rail-icon active" title="聊天">
+          💬
+          <span class="rail-badge" id="global-unread-badge">4</span>
+        </button>
+        <button class="rail-icon" title="任务">✓</button>
+        <button class="rail-icon" title="助手">🤖</button>
+        <button class="rail-icon" title="设置">⚙️</button>
+      </nav>
+
+      <!-- 会话侧栏 -->
+      <aside class="chat-sidebar">
+        <div class="offline-banner" id="offline-banner" hidden>
+          <span id="offline-banner-text">网络连接中断，正在重连…</span>
+        </div>
+        <div class="sidebar-head">
+          <div class="sidebar-top">
+            <input class="sidebar-search" id="sidebar-search" readonly value="" placeholder="搜索会话或消息  ⌘K" />
+            <button class="sidebar-add-btn" title="新建（背景）">＋</button>
+          </div>
+          <div class="filter-tabs" id="filter-tabs">
+            <button class="filter-tab active" data-filter="all">全部</button>
+            <button class="filter-tab" data-filter="direct-user">私聊</button>
+            <button class="filter-tab" data-filter="direct-agent">助手</button>
+            <button class="filter-tab" data-filter="group">群聊</button>
+            <button class="filter-tab" data-filter="agent-network">AI 协作</button>
+          </div>
+        </div>
+        <div class="sidebar-scroll" id="sidebar-scroll">
+          <div class="pa-section" id="pa-section"></div>
+          <div id="conv-list"></div>
+        </div>
+      </aside>
+
+      <!-- 主聊天区 -->
+      <main class="chat-pane" id="chat-pane"></main>
+
+      <!-- 轻量非阻塞 Toast -->
+      <div class="toast-host" id="toast-host"></div>
+    </div>
+  </div>
+
+  <!-- 侧栏右键菜单 -->
+  <div class="ctx-menu" id="sidebar-ctx-menu" role="menu" hidden></div>
+
+  <script>
+    const I18N = {
+      zh: {
+        searchPh: "搜索会话或消息  ⌘K",
+        offlineBanner: "网络连接中断，正在重连…",
+        filters: { all: "全部", "direct-user": "私聊", "direct-agent": "助手", group: "群聊", "agent-network": "AI 协作" },
+        pin: "置顶", unpin: "取消置顶", mute: "静音", unmute: "取消静音", markRead: "标为已读",
+        rename: "重命名", agentConfig: "助手设置",
+        removeFromList: "移出列表",
+        offlineTag: "离线",
+        removedToast: "已移出列表",
+        removeFailToast: "移出失败，请稍后重试",
+        resurfacedToast: "收到新消息，会话已重新回到列表",
+        reopenSearchToast: "已从搜索打开历史（未重新加入左侧列表）",
+        sentUnhideToast: "消息已发送，会话已回到列表",
+        emptyTitle: "选择一个聊天开始协作",
+        emptyDesc: "右键左侧会话或点击私聊右上角「···」即可一键移出列表；历史记录始终保留，随时可搜回。",
+        emptyList: "当前分类下暂无会话",
+        hiddenViewBadge: "已移出列表 · 仅查看历史",
+        readonlyDeleted: "该助手已删除，聊天记录保留为只读。",
+        readonlyObserver: "只读观察会话，仅查看双方协作记录。",
+        composerPh: "输入消息，按 Enter 发送…",
+        send: "发送",
+        groupDrawerTitle: "群聊设置",
+        leaveGroup: "退出群聊",
+        dissolveGroup: "解散群聊",
+        groupDrawerNote: "退出群聊或解散群聊仍保留在这里；若只想暂时清理左侧列表，请在列表右键点「移出列表」。",
+        draftTag: "[草稿]",
+        runningTag: "回复中",
+        deletedTag: "已删除",
+        paTag: "个人助手",
+      },
+      en: {
+        searchPh: "Search chats or messages  ⌘K",
+        offlineBanner: "Connection lost, reconnecting…",
+        filters: { all: "All", "direct-user": "People", "direct-agent": "Agents", group: "Groups", "agent-network": "Network" },
+        pin: "Pin", unpin: "Unpin", mute: "Mute", unmute: "Unmute", markRead: "Mark as read",
+        rename: "Rename", agentConfig: "Agent settings",
+        removeFromList: "Remove from list",
+        offlineTag: "Offline",
+        removedToast: "Removed from list",
+        removeFailToast: "Failed to remove. Try again.",
+        resurfacedToast: "New message arrived — chat returned to list",
+        reopenSearchToast: "Opened from search (kept out of sidebar)",
+        sentUnhideToast: "Sent — chat returned to list",
+        emptyTitle: "Select a chat to start",
+        emptyDesc: "Right-click any row or use the direct chat menu to remove from list in one click. History is always kept.",
+        emptyList: "No conversations in this filter",
+        hiddenViewBadge: "Removed from list · History view",
+        readonlyDeleted: "This assistant was deleted. Chat history is read-only.",
+        readonlyObserver: "Read-only collaboration view.",
+        composerPh: "Type a message and press Enter…",
+        send: "Send",
+        groupDrawerTitle: "Group settings",
+        leaveGroup: "Leave group",
+        dissolveGroup: "Dissolve group",
+        groupDrawerNote: "Leaving or dissolving stays here. To simply tidy your sidebar without leaving, use 'Remove from list' in the list menu.",
+        draftTag: "[Draft]",
+        runningTag: "Replying",
+        deletedTag: "Deleted",
+        paTag: "PA",
+      }
+    };
+
+    function initialConversations() {
+      return [
+        {
+          id: "c_pa", title: "小助（我的 PA）", kind: "direct-agent", type: "direct", isPA: true,
+          avatar: "助", avClass: "av-pa", time: "15:52", preview: "今天的日程和待办都整理好了，随时叫我。",
+          unread: 0, pinned: true, muted: false, hidden: false, canWrite: true, isObserver: false,
+          messages: [
+            { sender: "小助", self: false, time: "15:52", text: "今天的日程和待办都整理好了，随时叫我。" }
+          ]
+        },
+        {
+          id: "c_alice", title: "林婉清", kind: "direct-user", type: "direct",
+          avatar: "林", avClass: "av-human", time: "15:40", preview: "下周评审的 PPT 链接我发你啦",
+          draft: "好，我晚上看下再回复你",
+          unread: 2, pinned: true, muted: false, hidden: false, canWrite: true, isObserver: false,
+          messages: [
+            { sender: "林婉清", self: false, time: "15:38", text: "这版交互稿我微调了两页，你方便看一眼吗？" },
+            { sender: "林婉清", self: false, time: "15:40", text: "下周评审的 PPT 链接我发你啦" }
+          ]
+        },
+        {
+          id: "c_deleted_agent", title: "旧测试助手", kind: "direct-agent", type: "direct", deletedAgent: true,
+          avatar: "旧", avClass: "av-agent", time: "昨天", preview: "已按要求输出了初版日志摘要。",
+          unread: 0, pinned: false, muted: false, hidden: false, canWrite: false, isObserver: false,
+          messages: [
+            { sender: "我", self: true, time: "昨天 18:10", text: "帮我跑下昨天报错日志的摘要" },
+            { sender: "旧测试助手", self: false, time: "昨天 18:11", text: "已按要求输出了初版日志摘要。" }
+          ]
+        },
+        {
+          id: "c_running_agent", title: "前端研发助手", kind: "direct-agent", type: "direct", running: true,
+          avatar: "研", avClass: "av-agent", time: "15:55", preview: "正在检查组件单测与构建结果…",
+          unread: 0, pinned: false, muted: false, hidden: false, canWrite: true, isObserver: false,
+          messages: [
+            { sender: "我", self: true, time: "15:54", text: "把聊天侧栏的回归单测跑一下" },
+            { sender: "前端研发助手", self: false, time: "15:55", text: "收到，正在运行测试，完成后同步结果。" }
+          ]
+        },
+        {
+          id: "c_group", title: "产品设计讨论群", kind: "group", type: "group", isCreator: true, memberCount: 6,
+          avatar: "群", avClass: "av-group", time: "14:20", preview: "周明: 这版列表交互清爽多了",
+          unread: 2, pinned: false, muted: false, hidden: false, canWrite: true, isObserver: false,
+          messages: [
+            { sender: "周明", self: false, time: "14:20", text: "这版列表交互清爽多了，移出列表直接点一下就行。" }
+          ]
+        },
+        {
+          id: "c_net_1", title: "小助 ↔ 前端研发助手", kind: "agent-network", type: "direct",
+          avatar: "协", avClass: "av-net", time: "13:15", preview: "前端研发助手: 已同步最新 PR 改动范围",
+          unread: 0, pinned: false, muted: false, hidden: false, canWrite: false, isObserver: true,
+          messages: [
+            { sender: "小助", self: false, time: "13:14", text: "请把这次改动的接口列表发我一份。" },
+            { sender: "前端研发助手", self: false, time: "13:15", text: "已同步最新 PR 改动范围。" }
+          ]
+        }
+      ];
+    }
+
+    let state = {
+      lang: "zh",
+      filter: "all",
+      activeId: "c_alice",
+      conversations: initialConversations(),
+      offline: false,
+      failNext: false,
+      mobile: false,
+      mobileInChat: false,
+      groupDrawerOpen: false,
+      headerMenuOpen: false,
+      ctx: null, // { id, x, y }
+      toast: null,
+      toastTimer: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const t = () => I18N[state.lang];
+
+    function clearToast() {
+      if (state.toastTimer) { clearTimeout(state.toastTimer); state.toastTimer = null; }
+      state.toast = null;
+      renderToast();
+    }
+
+    function showToast(text, isError = false) {
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+      state.toast = { text, isError };
+      renderToast();
+      state.toastTimer = setTimeout(() => {
+        state.toast = null;
+        state.toastTimer = null;
+        renderToast();
+      }, 2400);
+    }
+
+    function renderToast() {
+      const host = $("toast-host");
+      host.innerHTML = state.toast
+        ? `<div class="toast${state.toast.isError ? " error" : ""}" data-change="toast">${state.toast.text}</div>`
+        : "";
+    }
+
+    function hideConversation(id) {
+      const conv = state.conversations.find((c) => c.id === id);
+      if (!conv || conv.isPA) return;
+      if (state.offline) return;
+      if (state.failNext) {
+        state.failNext = false;
+        $("btn-fail").classList.remove("on");
+        showToast(t().removeFailToast, true);
+        return;
+      }
+      conv.hidden = true;
+      conv.pinned = false;
+      conv.unread = 0;
+      conv.draft = "";
+      state.ctx = null;
+      state.headerMenuOpen = false;
+      if (state.activeId === id) {
+        state.activeId = null;
+        state.groupDrawerOpen = false;
+        state.mobileInChat = false;
+      }
+      showToast(t().removedToast);
+      render();
+    }
+
+    function openContextMenu(id, x, y) {
+      state.headerMenuOpen = false;
+      state.ctx = { id, x, y };
+      renderContextMenu();
+    }
+
+    function closeMenus() {
+      if (state.ctx) {
+        state.ctx = null;
+        const el = $("sidebar-ctx-menu");
+        if (el) el.hidden = true;
+      }
+      if (state.headerMenuOpen) {
+        state.headerMenuOpen = false;
+        const hmenu = $("header-ctx-menu");
+        if (hmenu) hmenu.hidden = true;
+      }
+    }
+
+    function renderContextMenu() {
+      const el = $("sidebar-ctx-menu");
+      if (!state.ctx) { el.hidden = true; return; }
+      const conv = state.conversations.find((c) => c.id === state.ctx.id);
+      if (!conv) { el.hidden = true; return; }
+      const tr = t();
+      const items = [];
+      const blockedWrite = conv.isObserver;
+      if (!blockedWrite && !conv.isPA) {
+        items.push(`<button class="ctx-item" data-act="pin" ${state.offline ? "disabled" : ""}>${conv.pinned ? tr.unpin : tr.pin}</button>`);
+      }
+      if (!blockedWrite) {
+        items.push(`<button class="ctx-item" data-act="mute" ${state.offline ? "disabled" : ""}>${conv.muted ? tr.unmute : tr.mute}</button>`);
+        if (conv.unread > 0) {
+          items.push(`<button class="ctx-item" data-act="read" ${state.offline ? "disabled" : ""}>${tr.markRead}</button>`);
+        }
+      }
+      if (!conv.isPA && !conv.hidden) {
+        if (items.length) items.push(`<div class="ctx-divider"></div>`);
+        items.push(
+          `<button class="ctx-item danger" data-act="remove" data-change="ctx-remove" ${state.offline ? "disabled" : ""}>
+            <span>${tr.removeFromList}</span>
+            ${state.offline ? `<span class="ctx-sub">${tr.offlineTag}</span>` : ""}
+          </button>`
+        );
+      }
+      if (!items.length) { el.hidden = true; return; }
+      el.innerHTML = items.join("");
+      el.hidden = false;
+      const rect = el.getBoundingClientRect();
+      const left = Math.min(Math.max(8, state.ctx.x), window.innerWidth - rect.width - 8);
+      const top = Math.min(Math.max(8, state.ctx.y), window.innerHeight - rect.height - 8);
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+
+      el.querySelectorAll("button[data-act]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const act = btn.getAttribute("data-act");
+          if (act === "pin") { conv.pinned = !conv.pinned; state.ctx = null; render(); }
+          if (act === "mute") { conv.muted = !conv.muted; state.ctx = null; render(); }
+          if (act === "read") { conv.unread = 0; state.ctx = null; render(); }
+          if (act === "remove") { hideConversation(conv.id); }
+        });
+      });
+    }
+
+    function renderSidebar() {
+      const tr = t();
+      $("sidebar-search").placeholder = tr.searchPh;
+      $("offline-banner").hidden = !state.offline;
+      $("offline-banner-text").textContent = tr.offlineBanner;
+
+      document.querySelectorAll("#filter-tabs .filter-tab").forEach((btn) => {
+        const key = btn.getAttribute("data-filter");
+        btn.textContent = tr.filters[key];
+        btn.classList.toggle("active", state.filter === key);
+      });
+
+      const totalUnread = state.conversations
+        .filter((c) => !c.hidden && !c.muted && !c.isObserver)
+        .reduce((sum, c) => sum + c.unread, 0);
+      const badge = $("global-unread-badge");
+      badge.textContent = String(totalUnread);
+      badge.style.display = totalUnread > 0 ? "grid" : "none";
+
+      // 固定 PA 区
+      const pa = state.conversations.find((c) => c.isPA);
+      const paSec = $("pa-section");
+      if (state.filter === "all" && pa) {
+        paSec.style.display = "block";
+        paSec.innerHTML = rowHtml(pa, true);
+      } else {
+        paSec.style.display = "none";
+        paSec.innerHTML = "";
+      }
+
+      // 常规列表
+      const rows = state.conversations
+        .filter((c) => !c.hidden && !c.isPA)
+        .filter((c) => {
+          if (state.filter === "all") return !c.isObserver;
+          return c.kind === state.filter;
+        })
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+
+      const listEl = $("conv-list");
+      listEl.innerHTML = rows.length
+        ? rows.map((c) => rowHtml(c, false)).join("")
+        : `<div class="sidebar-empty">${tr.emptyList}</div>`;
+
+      document.querySelectorAll(".conv-row").forEach((rowEl) => {
+        const id = rowEl.getAttribute("data-id");
+        let longPressTimer = null;
+        let longPressed = false;
+        rowEl.addEventListener("pointerdown", (e) => {
+          if (e.pointerType !== "touch") return;
+          longPressed = false;
+          const x = e.clientX, y = e.clientY;
+          longPressTimer = setTimeout(() => {
+            longPressed = true;
+            openContextMenu(id, x, y);
+          }, 450);
+        });
+        const cancelLongPress = () => { if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; } };
+        rowEl.addEventListener("pointermove", cancelLongPress);
+        rowEl.addEventListener("pointerup", cancelLongPress);
+        rowEl.addEventListener("pointercancel", cancelLongPress);
+        rowEl.addEventListener("click", () => {
+          if (longPressed) { longPressed = false; return; }
+          state.activeId = id;
+          state.groupDrawerOpen = false;
+          state.headerMenuOpen = false;
+          state.ctx = null;
+          if (state.mobile) state.mobileInChat = true;
+          const conv = state.conversations.find((c) => c.id === id);
+          if (conv) conv.unread = 0;
+          render();
+        });
+        rowEl.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          openContextMenu(id, e.clientX, e.clientY);
+        });
+      });
+    }
+
+    function rowHtml(c, isPaCard) {
+      const tr = t();
+      const active = state.activeId === c.id;
+      const preview = c.draft
+        ? `<span class="draft-prefix">${tr.draftTag}</span> ${c.draft}`
+        : c.preview;
+      const tag = c.isPA
+        ? `<span class="conv-tag">${tr.paTag}</span>`
+        : c.running
+        ? `<span class="conv-tag running">${tr.runningTag}</span>`
+        : c.deletedAgent
+        ? `<span class="conv-tag">${tr.deletedTag}</span>`
+        : "";
+      return `
+        <div class="conv-row${active ? " active" : ""}${isPaCard ? " pa-row" : ""}" data-id="${c.id}" tabindex="0">
+          <div class="avatar ${c.avClass}">
+            ${c.avatar}
+            ${c.kind === "direct-agent" ? `<span class="av-dot${c.deletedAgent ? " deleted" : ""}"></span>` : ""}
+          </div>
+          <div class="conv-body">
+            <div class="conv-top">
+              <span class="conv-title">${c.title}</span>
+              ${tag}
+              ${!c.isPA && c.pinned ? `<span class="pin-icon" title="已置顶">📌</span>` : ""}
+              ${c.muted ? `<span class="mute-icon" title="已静音">🔕</span>` : ""}
+              <span class="conv-time">${c.time}</span>
+            </div>
+            <div class="conv-bottom">
+              <span class="conv-preview">${preview}</span>
+              ${c.unread > 0 ? `<span class="unread-pill${c.muted ? " muted" : ""}">${c.unread}</span>` : ""}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function renderChatPane() {
+      const pane = $("chat-pane");
+      const tr = t();
+      const conv = state.conversations.find((c) => c.id === state.activeId);
+      if (!conv) {
+        pane.innerHTML = `
+          <div class="empty-pane">
+            <h2>${tr.emptyTitle}</h2>
+            <p>${tr.emptyDesc}</p>
+          </div>`;
+        return;
+      }
+
+      const showDirectMenu = conv.type === "direct" && (conv.canWrite || !conv.isObserver || !conv.hidden);
+      const canShowHeaderRemove = conv.type === "direct" && !conv.isPA && !conv.hidden;
+      const headerMenuItems = [];
+      if (conv.type === "direct") {
+        if (conv.canWrite && !state.offline) {
+          headerMenuItems.push(`<button class="ctx-item" data-hact="noop">${tr.rename}</button>`);
+        }
+        if (!conv.isObserver && !state.offline) {
+          if (!conv.hidden && !conv.isPA) {
+            headerMenuItems.push(`<button class="ctx-item" data-hact="pin">${conv.pinned ? tr.unpin : tr.pin}</button>`);
+          }
+          headerMenuItems.push(`<button class="ctx-item" data-hact="mute">${conv.muted ? tr.unmute : tr.mute}</button>`);
+        }
+        if (conv.kind === "direct-agent" && !conv.deletedAgent && !conv.isObserver) {
+          headerMenuItems.push(`<button class="ctx-item" data-hact="noop">${tr.agentConfig}</button>`);
+        }
+        if (canShowHeaderRemove) {
+          if (headerMenuItems.length) headerMenuItems.push(`<div class="ctx-divider"></div>`);
+          headerMenuItems.push(
+            `<button class="ctx-item danger" data-hact="remove" data-change="header-remove" ${state.offline ? "disabled" : ""}>
+              <span>${tr.removeFromList}</span>
+              ${state.offline ? `<span class="ctx-sub">${tr.offlineTag}</span>` : ""}
+            </button>`
+          );
+        }
+      }
+
+      const msgsHtml = conv.messages.map((m) => `
+        <div class="msg-row${m.self ? " self" : ""}">
+          <div class="msg-meta">${m.sender} · ${m.time}</div>
+          <div class="msg-bubble">${m.text}</div>
+        </div>`).join("");
+
+      const bottomHtml = conv.canWrite
+        ? `<form class="composer" id="composer-form">
+            <input id="composer-input" value="${(conv.draft || "").replace(/"/g, "&quot;")}" placeholder="${tr.composerPh}" />
+            <button type="submit">${tr.send}</button>
+          </form>`
+        : `<div class="readonly-bar">${conv.isObserver ? tr.readonlyObserver : tr.readonlyDeleted}</div>`;
+
+      pane.innerHTML = `
+        <header class="chat-header">
+          <button class="back-btn" id="btn-mobile-back" type="button">‹</button>
+          <div class="avatar ${conv.avClass}">${conv.avatar}</div>
+          <div class="header-info">
+            <div class="header-title">
+              <span>${conv.title}</span>
+            </div>
+            <div class="header-sub">
+              ${conv.type === "group" ? `${conv.memberCount} 位成员` : conv.isObserver ? tr.readonlyObserver : conv.deletedAgent ? tr.deletedTag : conv.running ? tr.runningTag : "在线"}
+            </div>
+          </div>
+          ${conv.type === "group"
+            ? `<button class="icon-btn" id="btn-group-drawer" title="${tr.groupDrawerTitle}">⚙️</button>`
+            : showDirectMenu && headerMenuItems.length
+            ? `<div class="header-menu-wrap">
+                <button class="icon-btn" id="btn-header-menu" ${canShowHeaderRemove ? 'data-change="header-menu-trigger"' : ""} title="会话菜单">···</button>
+                <div class="ctx-menu dropdown" id="header-ctx-menu" ${state.headerMenuOpen ? "" : "hidden"}>
+                  ${headerMenuItems.join("")}
+                </div>
+              </div>`
+            : ""}
+        </header>
+        <div class="messages-area">${msgsHtml}</div>
+        ${bottomHtml}
+        ${conv.type === "group" ? `
+          <div class="group-drawer" id="group-drawer" ${state.groupDrawerOpen ? "" : "hidden"}>
+            <div class="drawer-head">
+              <span>${tr.groupDrawerTitle}</span>
+              <button class="icon-btn" id="btn-close-drawer">✕</button>
+            </div>
+            <div class="drawer-body">
+              <div><strong>${conv.title}</strong></div>
+              <div>${tr.groupDrawerNote}</div>
+            </div>
+            <div class="drawer-footer">
+              <button class="danger-outline-btn" type="button" onclick="alert('保留既有退出群聊确认流程')">${tr.leaveGroup}</button>
+              <button class="danger-outline-btn" type="button" onclick="alert('保留既有解散群聊确认流程')">${tr.dissolveGroup}</button>
+            </div>
+          </div>` : ""}
+      `;
+
+      $("btn-mobile-back")?.addEventListener("click", () => { state.mobileInChat = false; render(); });
+      $("btn-group-drawer")?.addEventListener("click", () => { state.groupDrawerOpen = !state.groupDrawerOpen; renderChatPane(); });
+      $("btn-close-drawer")?.addEventListener("click", () => { state.groupDrawerOpen = false; renderChatPane(); });
+      $("btn-header-menu")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.ctx = null; renderContextMenu();
+        state.headerMenuOpen = !state.headerMenuOpen;
+        renderChatPane();
+      });
+      pane.querySelectorAll("button[data-hact]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const act = btn.getAttribute("data-hact");
+          if (act === "pin") { conv.pinned = !conv.pinned; state.headerMenuOpen = false; render(); }
+          if (act === "mute") { conv.muted = !conv.muted; state.headerMenuOpen = false; render(); }
+          if (act === "remove") { hideConversation(conv.id); }
+          if (act === "noop") { state.headerMenuOpen = false; renderChatPane(); }
+        });
+      });
+
+      const form = $("composer-form");
+      const input = $("composer-input");
+      input?.addEventListener("input", () => { conv.draft = input.value; renderSidebar(); });
+      form?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const val = input.value.trim();
+        if (!val) return;
+        const wasHidden = conv.hidden;
+        conv.messages.push({ sender: "我", self: true, time: "刚刚", text: val });
+        conv.preview = val;
+        conv.time = "刚刚";
+        conv.draft = "";
+        if (wasHidden) {
+          conv.hidden = false;
+          showToast(tr.sentUnhideToast);
+        }
+        render();
+      });
+    }
+
+    function render() {
+      const frame = $("app-frame");
+      frame.classList.toggle("mobile-mode", state.mobile);
+      frame.classList.toggle("mobile-in-chat", state.mobile && state.mobileInChat);
+      renderSidebar();
+      renderChatPane();
+      renderContextMenu();
+      renderToast();
+    }
+
+    // 场景快捷切换
+    function applyScene(scene) {
+      document.querySelectorAll(".proto-btn[data-scene]").forEach((b) =>
+        b.classList.toggle("active", b.getAttribute("data-scene") === scene)
+      );
+      state.offline = false;
+      state.failNext = false;
+      $("btn-offline").classList.remove("on");
+      $("btn-fail").classList.remove("on");
+      state.ctx = null;
+      state.headerMenuOpen = false;
+      state.groupDrawerOpen = false;
+      clearToast();
+
+      if (scene === "dm") {
+        state.conversations = initialConversations();
+        state.filter = "all";
+        state.activeId = "c_alice";
+        render();
+        const row = document.querySelector('.conv-row[data-id="c_alice"]');
+        if (row) { const r = row.getBoundingClientRect(); openContextMenu("c_alice", r.left + 160, r.top + 28); }
+      } else if (scene === "group") {
+        state.conversations = initialConversations();
+        state.filter = "group";
+        state.activeId = "c_group";
+        state.groupDrawerOpen = true;
+        render();
+        const row = document.querySelector('.conv-row[data-id="c_group"]');
+        if (row) { const r = row.getBoundingClientRect(); openContextMenu("c_group", r.left + 150, r.top + 32); }
+      } else if (scene === "network") {
+        state.conversations = initialConversations();
+        state.filter = "agent-network";
+        state.activeId = "c_net_1";
+        render();
+        const row = document.querySelector('.conv-row[data-id="c_net_1"]');
+        if (row) { const r = row.getBoundingClientRect(); openContextMenu("c_net_1", r.left + 150, r.top + 32); }
+      } else if (scene === "pa") {
+        state.conversations = initialConversations();
+        state.filter = "all";
+        state.activeId = "c_pa";
+        render();
+        const row = document.querySelector('.conv-row[data-id="c_pa"]');
+        if (row) { const r = row.getBoundingClientRect(); openContextMenu("c_pa", r.left + 150, r.top + 28); }
+      } else if (scene === "reopen") {
+        state.conversations = initialConversations();
+        const alice = state.conversations.find((c) => c.id === "c_alice");
+        alice.hidden = true; alice.pinned = false; alice.unread = 0; alice.draft = "";
+        state.filter = "all";
+        state.activeId = "c_alice";
+        state.headerMenuOpen = true;
+        render();
+        showToast(t().reopenSearchToast);
+      }
+    }
+
+    document.querySelectorAll(".proto-btn[data-scene]").forEach((btn) =>
+      btn.addEventListener("click", () => applyScene(btn.getAttribute("data-scene")))
+    );
+    document.querySelectorAll("#filter-tabs .filter-tab").forEach((btn) =>
+      btn.addEventListener("click", () => { state.filter = btn.getAttribute("data-filter"); state.ctx = null; render(); })
+    );
+
+    $("btn-sim-msg").addEventListener("click", () => {
+      const target = state.conversations.find((c) => c.hidden) || state.conversations.find((c) => c.id === "c_alice");
+      if (!target) return;
+      target.hidden = false;
+      target.messages.push({ sender: target.title, self: false, time: "刚刚", text: "刚更新了一版，方便的话看下？" });
+      target.preview = "刚更新了一版，方便的话看下？";
+      target.time = "刚刚";
+      if (state.activeId !== target.id && !target.isObserver) target.unread += 1;
+      showToast(t().resurfacedToast);
+      render();
+    });
+
+    $("btn-sim-search").addEventListener("click", () => {
+      const target = state.conversations.find((c) => c.hidden) || state.conversations.find((c) => c.id === "c_alice");
+      if (!target) return;
+      target.hidden = true;
+      state.activeId = target.id;
+      if (state.mobile) state.mobileInChat = true;
+      showToast(t().reopenSearchToast);
+      render();
+    });
+
+    $("btn-offline").addEventListener("click", () => {
+      state.offline = !state.offline;
+      $("btn-offline").classList.toggle("on", state.offline);
+      render();
+    });
+
+    $("btn-fail").addEventListener("click", () => {
+      state.failNext = !state.failNext;
+      $("btn-fail").classList.toggle("on", state.failNext);
+    });
+
+    $("btn-mobile").addEventListener("click", () => {
+      state.mobile = !state.mobile;
+      state.mobileInChat = false;
+      $("btn-mobile").classList.toggle("on", state.mobile);
+      render();
+    });
+
+    $("btn-lang").addEventListener("click", () => {
+      state.lang = state.lang === "zh" ? "en" : "zh";
+      $("btn-lang").textContent = state.lang === "zh" ? "EN" : "中文";
+      render();
+    });
+
+    $("btn-reset").addEventListener("click", () => {
+      state.conversations = initialConversations();
+      state.filter = "all";
+      state.activeId = "c_alice";
+      state.offline = false;
+      state.failNext = false;
+      state.ctx = null;
+      state.headerMenuOpen = false;
+      state.groupDrawerOpen = false;
+      clearToast();
+      $("btn-offline").classList.remove("on");
+      $("btn-fail").classList.remove("on");
+      clearToast();
+      render();
+    });
+
+    $("chk-ann").addEventListener("change", (e) => {
+      document.body.classList.toggle("show-annotations", e.target.checked);
+    });
+
+    $("btn-toggle-desc").addEventListener("click", () => {
+      const panel = $("proto-decisions");
+      panel.hidden = !panel.hidden;
+      $("btn-toggle-desc").textContent = panel.hidden ? "展开说明" : "收起说明";
+    });
+
+    window.addEventListener("click", (e) => {
+      if (!e.target.closest("#sidebar-ctx-menu") && !e.target.closest(".header-menu-wrap") && !e.target.closest(".proto-bar")) {
+        closeMenus();
+      }
+    });
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+
+    // 初始化落到场景 1
+    applyScene("dm");
+  </script>
+</body>
+</html>

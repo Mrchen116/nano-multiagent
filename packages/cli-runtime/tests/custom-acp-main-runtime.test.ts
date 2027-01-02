@@ -410,9 +410,9 @@ describe('Custom ACP v1 Main Agent runtime', () => {
     rt.setAcpWorkers([]);
     expect(rt.getSessionState('sess-hot-1')).toBe('idle_warm');
 
-    // 2. Edit config (`mode: plan -> code`) immediately detaches the idle_warm session -> hibernated
+    // 2. Edit config (`mode: plan -> code`) detaches the idle_warm session and marks hibernated after teardown confirms
     rt.setAcpWorkers([launchV2]);
-    expect(rt.getSessionState('sess-hot-1')).toBe('hibernated');
+    await expect.poll(() => rt.getSessionState('sess-hot-1')).toBe('hibernated');
 
     // Turn 2 launches with new config (mode=code) without restarting runtime!
     await rt.request('session.submit', {
@@ -474,7 +474,7 @@ describe('Custom ACP v1 Main Agent runtime', () => {
     // Allow turn 3 to finish -> should complete with mode=code and then detach to hibernated
     await rt.request('approval.answer', { requestId: reqId, decision: 'allowed-once' });
     await waitForStatus(rt, 'sess-hot-1', 'idle');
-    expect(rt.getSessionState('sess-hot-1')).toBe('hibernated');
+    await expect.poll(() => rt.getSessionState('sess-hot-1')).toBe('hibernated');
 
     // Turn 4 picks up launchV3 (mode=plan)
     await rt.request('session.submit', {

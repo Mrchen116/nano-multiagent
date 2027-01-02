@@ -78,6 +78,7 @@ struct PersonalBlockedContact: Identifiable, Decodable, Sendable {
 struct PersonalAgentManagementView: View {
     let client: IMClient
     let agentID: String
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
@@ -233,7 +234,7 @@ struct PersonalAgentManagementView: View {
             // Merged single runtime entry (no duplicate AgentConfigView links) while preserving
             // pa-proactive-planning-row identifier and live proactive-planning status.
             NavigationLink {
-                AgentConfigView(client: client, agentID: agentID, personal: true)
+                AgentConfigView(client: client, agentID: agentID, personal: true, onDeleted: { dismiss() })
             } label: {
                 let engineLabel = (savedRuntime?.config.main_runtime ?? state?.binding?.main_runtime).flatMap { rt in
                     rt == "dsh" ? nil : WorkerRuntimeOrder.displayName(rt)

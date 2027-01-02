@@ -221,6 +221,14 @@ async fn static_handler_serves_from_byte_cache_sets_immutable_for_hashed_assets_
             updated_at_epoch: 2,
         },
     );
+    fs::write(root_v1.join("ui/frontend/assets/models-AbCd1234.js"), "old-models").unwrap();
+    fs::write(root_v1.join("ui/frontend/assets/only-old.js"), "unversioned").unwrap();
+    ui.previous_ui.insert(origin.to_string(), crate::config::DesktopUiOriginPointer {
+        version: "1.0.0".to_string(),
+        sha256: sha_v1.clone(),
+        version_root: root_v1.to_string_lossy().to_string(),
+        updated_at_epoch: 1,
+    });
     crate::updater::write_ui_active_file(&paths, &ui).unwrap();
 
     let v2_hashed = client
@@ -239,6 +247,14 @@ async fn static_handler_serves_from_byte_cache_sets_immutable_for_hashed_assets_
         .entries
         .keys()
         .all(|k| k.bundle.sha256.as_deref() == Some(sha_v2.as_str())));
+
+    // A document opened before activation may still import its first lazy chunk.
+    for (name, expected) in [("models-AbCd1234.js", true), ("only-old.js", false)] {
+        let body = client.get(format!("http://127.0.0.1:{}/assets/{name}", host.port))
+            .header("Cookie", &cap_pair).send().await.unwrap().text().await.unwrap();
+        assert_eq!(body == "old-models", expected);
+        assert_ne!(body, "unversioned");
+    }
 
     let v2_spa = client
         .get(format!("http://127.0.0.1:{}/chat", host.port))

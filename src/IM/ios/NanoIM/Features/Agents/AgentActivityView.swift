@@ -221,7 +221,7 @@ struct AgentActivityView: View {
                             } label: {
                                 Label(L("发消息", "Message"), systemImage: "message.fill")
                             }
-                            .buttonStyle(.crewdenPrimaryFull)
+                            .buttonStyle(.crewdenHeroFull)
                             .disabled(dmBusy)
                         }
                         if page != nil || error != nil {
@@ -242,7 +242,7 @@ struct AgentActivityView: View {
                                 }
                                 if canManage {
                                     NavigationLink {
-                                        AgentConfigView(client: client, agentID: agentID, personal: effectiveContact.role == "personal").onAppear { enterSecondaryView() }
+                                        AgentConfigView(client: client, agentID: agentID, personal: effectiveContact.role == "personal", onDeleted: { dismiss() }).onAppear { enterSecondaryView() }
                                     } label: {
                                         Image(systemName: "gearshape").font(.title3).frame(width: 48, height: 48)
                                             .background(NanoTheme.surface, in: Circle())

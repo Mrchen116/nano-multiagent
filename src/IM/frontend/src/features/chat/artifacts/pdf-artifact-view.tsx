@@ -9,6 +9,13 @@ import {
   type PersistentQuoteTarget,
 } from "./attachment-annotations";
 import { type PinchFocalPoint, usePinchZoom } from "./use-pinch-zoom";
+import {
+  PDF_RENDER_WINDOW_MARGIN,
+  computeRenderedPdfPages,
+  resolveMostVisiblePdfPage,
+} from "./pdf-windowing";
+
+export { resolveMostVisiblePdfPage };
 
 const PDF_BASE_DPI_SCALE = 96 / 72;
 const MAX_CANVAS_PIXELS = 16_777_216;
@@ -74,6 +81,7 @@ export function PdfArtifactView({
   const [previewOrigin, setPreviewOrigin] = useState<string>("50% 0px");
   const [containerWidth, setContainerWidth] = useState<number>(640);
   const [currentPage, setCurrentPage] = useState(1);
+  const [observedPages, setObservedPages] = useState<ReadonlySet<number>>(() => new Set());
   const pendingFocalRef = useRef<{
     contentX: number;
     contentY: number;
@@ -102,6 +110,7 @@ export function PdfArtifactView({
     let cancelled = false;
     setLoadState({ status: "loading" });
     setCurrentPage(1);
+    setObservedPages(new Set());
 
     let nativeWorker: Worker | null = null;
     let pdfWorker: PDFWorker | null = null;
@@ -248,6 +257,99 @@ export function PdfArtifactView({
     sp.scrollTop = Math.max(0, Math.min(maxTop, focal.contentY * ratio - focal.viewY));
   }, [effectiveZoomPct, previewZoomPct]);
 
+  const readyNumPages = loadState.status === "ready" ? loadState.numPages : 0;
+
+  const syncActivePage = useCallback(() => {
+    const sp = scrollportRef.current;
+    if (!sp) return;
+    const next = resolveMostVisiblePdfPage(sp);
+    if (next !== null) {
+      setCurrentPage(prev => (prev === next ? prev : next));
+    }
+  }, []);
+
+  // Track active page from scrollport geometry so zoomed/narrow viewports never get stuck on page 1.
+  useEffect(() => {
+    if (loadState.status !== "ready") return;
+    const sp = scrollportRef.current;
+    if (!sp) return;
+    let rafId: number | null = null;
+    const schedule = () => {
+      if (rafId !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          syncActivePage();
+        });
+      } else {
+        syncActivePage();
+      }
+    };
+    sp.addEventListener("scroll", schedule, { passive: true });
+    schedule();
+    return () => {
+      sp.removeEventListener("scroll", schedule);
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [loadState.status, syncActivePage]);
+
+  useEffect(() => {
+    if (loadState.status !== "ready") return;
+    syncActivePage();
+  }, [loadState.status, effectiveScale, containerWidth, jumpTarget, syncActivePage]);
+
+  // Maintain a single shared viewport window observer to render nearby pages and evict offscreen ones.
+  useEffect(() => {
+    if (loadState.status !== "ready") return;
+    const sp = scrollportRef.current;
+    const container = pagesRef.current;
+    if (!sp || !container || typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      entries => {
+        setObservedPages(prev => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const entry of entries) {
+            const pageAttr = (entry.target as HTMLElement).dataset.pdfPage;
+            const pageNum = pageAttr ? Number(pageAttr) : Number.NaN;
+            if (!Number.isInteger(pageNum) || pageNum < 1) continue;
+            if (entry.isIntersecting) {
+              if (!next.has(pageNum)) {
+                next.add(pageNum);
+                changed = true;
+              }
+            } else if (next.has(pageNum)) {
+              next.delete(pageNum);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { root: sp, rootMargin: PDF_RENDER_WINDOW_MARGIN },
+    );
+
+    const cards = container.querySelectorAll<HTMLElement>("[data-pdf-page]");
+    for (const card of cards) {
+      observer.observe(card);
+    }
+    return () => observer.disconnect();
+  }, [loadState.status, readyNumPages]);
+
+  const renderedPages = useMemo(
+    () =>
+      computeRenderedPdfPages(
+        readyNumPages,
+        observedPages,
+        currentPage,
+        jumpTarget?.anchor.page ?? null,
+      ),
+    [readyNumPages, observedPages, currentPage, jumpTarget],
+  );
+
   if (loadState.status === "loading") {
     return (
       <div className="chat-file-preview-state" role="status">
@@ -378,25 +480,27 @@ export function PdfArtifactView({
               : undefined
           }
         >
-          {Array.from({ length: loadState.numPages }, (_, index) => (
-            <PdfPageCard
-              key={index + 1}
-              doc={loadState.doc}
-              pageNumber={index + 1}
-              scale={effectiveScale}
-              fallbackWidth={loadState.basePageWidth}
-              fallbackHeight={loadState.basePageHeight}
-              scrollRootRef={scrollportRef}
-              zh={zh}
-              stats={pageStats?.get(index + 1)}
-              quoteTargets={quoteTargetsByPage?.get(index + 1)}
-              jumpNonce={jumpTarget && jumpTarget.anchor.page === index + 1 ? jumpTarget.nonce : null}
-              jumpAnchor={jumpTarget && jumpTarget.anchor.page === index + 1 ? jumpTarget.anchor : undefined}
-              onBecomeVisible={setCurrentPage}
-              onInspectPage={onInspectPage}
-              onInspectQuote={onInspectQuote}
-            />
-          ))}
+          {Array.from({ length: loadState.numPages }, (_, index) => {
+            const pageNum = index + 1;
+            return (
+              <PdfPageCard
+                key={pageNum}
+                doc={loadState.doc}
+                pageNumber={pageNum}
+                scale={effectiveScale}
+                shouldRender={renderedPages.has(pageNum)}
+                fallbackWidth={loadState.basePageWidth}
+                fallbackHeight={loadState.basePageHeight}
+                zh={zh}
+                stats={pageStats?.get(pageNum)}
+                quoteTargets={quoteTargetsByPage?.get(pageNum)}
+                jumpNonce={jumpTarget && jumpTarget.anchor.page === pageNum ? jumpTarget.nonce : null}
+                jumpAnchor={jumpTarget && jumpTarget.anchor.page === pageNum ? jumpTarget.anchor : undefined}
+                onInspectPage={onInspectPage}
+                onInspectQuote={onInspectQuote}
+              />
+            );
+          })}
         </div>
       </div>
     </div>
@@ -407,15 +511,14 @@ interface PdfPageCardProps {
   doc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
+  shouldRender: boolean;
   fallbackWidth: number;
   fallbackHeight: number;
-  scrollRootRef: React.RefObject<HTMLDivElement | null>;
   zh: boolean;
   stats?: PdfPageAnnotationStats;
   quoteTargets?: readonly PersistentQuoteTarget[];
   jumpNonce?: number | null;
   jumpAnchor?: Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }>;
-  onBecomeVisible(pageNumber: number): void;
   onInspectPage?(page: number, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
   onInspectQuote?(anchor: AttachmentAnnotationAnchor, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
 }
@@ -424,15 +527,14 @@ function PdfPageCard({
   doc,
   pageNumber,
   scale,
+  shouldRender,
   fallbackWidth,
   fallbackHeight,
-  scrollRootRef,
   zh,
   stats,
   quoteTargets,
   jumpNonce = null,
   jumpAnchor,
-  onBecomeVisible,
   onInspectPage,
   onInspectQuote,
 }: PdfPageCardProps) {
@@ -440,52 +542,29 @@ function PdfPageCard({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const handledJumpNonceRef = useRef<number | null>(null);
-  const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
   const [textLayerSeq, setTextLayerSeq] = useState(0);
   const [pageSize, setPageSize] = useState<{ w: number; h: number }>({
     w: fallbackWidth,
     h: fallbackHeight,
   });
 
-  // Lazy-activate rendering when approaching the scrollport and track the most visible page.
+  // Render canvas + official PDF.js selectable TextLayer while in the render window,
+  // and reclaim canvas backing store / TextLayer DOM cleanly once scrolled offscreen.
   useEffect(() => {
-    const el = cardRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") {
-      setShouldRender(true);
+    if (!shouldRender) {
+      const canvas = canvasRef.current;
+      if (canvas && (canvas.width !== 0 || canvas.height !== 0 || canvas.style.width || canvas.style.height)) {
+        canvas.width = 0;
+        canvas.height = 0;
+        canvas.style.width = "";
+        canvas.style.height = "";
+      }
+      if (textLayerRef.current && textLayerRef.current.childNodes.length > 0) {
+        textLayerRef.current.replaceChildren();
+      }
+      setTextLayerSeq(prev => (prev === 0 ? prev : 0));
       return;
     }
-    const root = scrollRootRef.current;
-    const renderObserver = new IntersectionObserver(
-      entries => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setShouldRender(true);
-          }
-        }
-      },
-      { root, rootMargin: "450px 0px" },
-    );
-    const activeObserver = new IntersectionObserver(
-      entries => {
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.45) {
-            onBecomeVisible(pageNumber);
-          }
-        }
-      },
-      { root, threshold: [0.45] },
-    );
-    renderObserver.observe(el);
-    activeObserver.observe(el);
-    return () => {
-      renderObserver.disconnect();
-      activeObserver.disconnect();
-    };
-  }, [pageNumber, scrollRootRef, onBecomeVisible]);
-
-  // Render canvas + official PDF.js selectable TextLayer whenever page or zoom scale changes.
-  useEffect(() => {
-    if (!shouldRender) return;
     let cancelled = false;
     let activePage: PDFPageProxy | null = null;
     let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
@@ -576,7 +655,7 @@ function PdfPageCard({
       }
       if (activePage) {
         try {
-          activePage.cleanup();
+          activePage.cleanup?.();
         } catch {
           // Ignore cleanup errors during teardown.
         }
@@ -585,7 +664,9 @@ function PdfPageCard({
   }, [doc, pageNumber, scale, shouldRender]);
 
   useLayoutEffect(() => {
-    if (!quoteTargets || quoteTargets.length === 0 || !textLayerRef.current) return;
+    if (!shouldRender || textLayerSeq === 0 || !quoteTargets || quoteTargets.length === 0 || !textLayerRef.current) {
+      return;
+    }
     return applyPersistentTextHighlights(textLayerRef.current, quoteTargets, (anchor, r) => {
       onInspectQuote?.(anchor, {
         left: r.left,
@@ -596,13 +677,12 @@ function PdfPageCard({
         height: r.height,
       });
     });
-  }, [quoteTargets, textLayerSeq, onInspectQuote]);
+  }, [shouldRender, quoteTargets, textLayerSeq, onInspectQuote]);
 
   // Support jumping to a quote on a lazily-rendered PDF page: scroll the page into view first,
   // then focus and flash the exact matching `<mark>` segments once its TextLayer finishes rendering.
   useEffect(() => {
     if (jumpNonce === null || handledJumpNonceRef.current === jumpNonce) return;
-    setShouldRender(true);
     const quote = jumpAnchor?.quote?.trim();
     if (!quote) {
       handledJumpNonceRef.current = jumpNonce;

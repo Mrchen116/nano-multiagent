@@ -15,7 +15,7 @@ Index: TrajectoryTable.tsx
    CodeBlock,
    FileTypeIcon,
 @@ -31,20 +32,20 @@
-   AssistantRequestConfig, ConversationPromptSnapshot, MessageImageLoader,
+   AssistantRequestConfig, ConversationPromptSnapshot, EffectiveSystemSection, MessageImageLoader, SystemMessageSections,
  } from '@deepseek-ai/dsh-client-ui-conversation/client'
  import type {
    AssistantMetricDetail, TrajectoryCellKind, TrajectoryCellProps, TrajectorySourceBlock,
@@ -31,7 +31,7 @@ Index: TrajectoryTable.tsx
 -import { trajectoryPreviewText } from './trajectory-preview.ts'
 -import type { TrajectoryKey, TrajectoryTranslate } from './locales.ts'
 -import { COMPACTION_INTERRUPTED_ERROR } from './copy-codes.ts'
--import { codeProgram, PTC_TOOL_NAME, type CodeProgram } from './code-program.ts'
+-import { codeProgram, isProgramTool, type CodeProgram } from './code-program.ts'
 -import css from './TrajectoryTable.module.css'
 +} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-virtual-rows.ts'
 +import type { TrajectoryVirtualRow } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-virtual-rows.ts'
@@ -39,13 +39,13 @@ Index: TrajectoryTable.tsx
 +import { trajectoryPreviewText } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-preview.ts'
 +import type { TrajectoryKey, TrajectoryTranslate } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/locales.ts'
 +import { COMPACTION_INTERRUPTED_ERROR } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/copy-codes.ts'
-+import { codeProgram, PTC_TOOL_NAME, type CodeProgram } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/code-program.ts'
++import { codeProgram, isProgramTool, type CodeProgram } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/code-program.ts'
 +import css from '@deepseek-ai/dsh-client-ui-trajectory/src/client/TrajectoryTable.module.css'
  
  const BOTTOM_FOLLOW_THRESHOLD_PX = 2
  const OLDER_LOAD_THRESHOLD_PX = 48
  const HISTORY_LOAD_ROW_HEIGHT_PX = 30
-@@ -397,8 +398,10 @@
+@@ -392,8 +393,10 @@
  /** Props for the trajectory ledger. */
  export interface TrajectoryTableProps {
    /** Observe the selected result while the Result tab is open. */
@@ -56,7 +56,7 @@ Index: TrajectoryTable.tsx
    stringWrapping?: JsonTreeProps['stringWrapping']
    /** Trajectory locale seat. */
    t: TrajectoryTranslate
-@@ -2097,8 +2100,9 @@
+@@ -2326,8 +2329,9 @@
    t,
    stringWrapping,
    renderSlot,
@@ -66,7 +66,7 @@ Index: TrajectoryTable.tsx
    turns,
    streamingCells = [],
    timelineFocusIndexes = null,
-@@ -2783,9 +2787,9 @@
+@@ -3047,9 +3051,9 @@
                          : isRequestOnly
                            ? t('request.rowAriaCompaction', { request: request ?? '' })
                            : t('request.rowAria', {
@@ -77,7 +77,7 @@ Index: TrajectoryTable.tsx
                            })}
                        aria-selected={!isCollapsedSummary && !isRequestOnly && selectedIndex === record.cell.index}
                        data-kind={record.cell.kind}
-@@ -2922,17 +2926,17 @@
+@@ -3186,17 +3190,17 @@
                                  }`}
                                  data-role-kind={record.cell.kind}
                                >
@@ -97,17 +97,17 @@ Index: TrajectoryTable.tsx
                                </span>
                              </span>
                            )}
-@@ -2975,8 +2979,9 @@
+@@ -3239,8 +3243,9 @@
                                    </span>
                                  )}
                                </span>
                              )}
-+                        {renderRecordActions?.(record.cell)}
++                        {!isCollapsedSummary && renderRecordActions?.(record.cell)}
                        </td>
                      </tr>
                    )
                  }}
-@@ -3117,9 +3122,9 @@
+@@ -3381,9 +3386,9 @@
                                    ? css.subtoolAmber
                                    : css[selected.cell.kind]
                        }`}

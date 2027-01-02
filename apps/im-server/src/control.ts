@@ -5,7 +5,8 @@ import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {canonicalAgentConfiguration, normalizeAgentWorkerPolicy, normalizeSkillDenylist, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
+import {canonicalAgentConfiguration, isAbsoluteWorkspacePath, normalizeAgentWorkerPolicy, normalizeSkillDenylist, normalizeWorkspacePathForMatch, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
+import { clearNonBlockingFailedDeletion, hasBlockingAgentDeletion } from './agent-deletion-guard.js';
 import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, normalizeLegacyScheduleTools, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
@@ -154,6 +155,8 @@ export function normalizeMainRuntimeTransition(
   candidate: ConfigurationCandidate,
   options: {
     previousRuntime: MainAgentRuntime;
+    /** Derived from the persisted PA binding, before the request is assembled for the node. */
+    personal?:boolean;
     previousExecutionMode?: 'native' | 'super';
     explicitFallbacks?: boolean;
     explicitApprovalMode?: boolean;
@@ -194,34 +197,15 @@ export function normalizeMainRuntimeTransition(
     fail(422, { code: 'unsupported_for_main_runtime', message: `plugin_management is not supported for main_runtime "${target}".` });
   }
 
-  // Preserve dormant settings in Native. For active CLI policies, strip 'dsh' and collapse empty allowed_runtimes to null.
-  let nextWorkerPolicy = candidate.worker_policy ?? null;
-  if (nextWorkerPolicy && candidate.execution_mode !== 'native') {
-    if (options.previousExecutionMode === 'native' && nextWorkerPolicy.allowed_runtimes.includes('dsh')) {
-      fail(422, { code: 'invalid_worker_policy', message: 'Choose an available background engine before switching to Super. A CLI main engine cannot use DSH Workers.' });
-    }
-    const allowed = nextWorkerPolicy.allowed_runtimes.filter(rt => rt !== 'dsh');
-    if (allowed.length === 0) {
-      nextWorkerPolicy = null;
-    } else {
-      const nextDefault =
-        nextWorkerPolicy.default_runtime === 'dsh'
-          ? (allowed.includes(target) ? target : allowed[0]!)
-          : nextWorkerPolicy.default_runtime;
-      const runtimeModels = nextWorkerPolicy.runtime_models
-        ? Object.fromEntries(Object.entries(nextWorkerPolicy.runtime_models).filter(([k]) => k !== 'dsh'))
-        : undefined;
-      nextWorkerPolicy = {
-        allowed_runtimes: allowed,
-        default_runtime: nextDefault,
-        ...(runtimeModels && Object.keys(runtimeModels).length ? { runtime_models: runtimeModels } : {}),
-      };
-    }
+  // Only the user may replace a restricted policy with dynamic inheritance.
+  const nextWorkerPolicy = candidate.worker_policy ?? null;
+  if (candidate.execution_mode !== 'native' && nextWorkerPolicy?.allowed_runtimes.includes('dsh')) {
+    fail(422, { code: 'invalid_worker_policy', message: 'Choose an available background engine before switching. A CLI main engine cannot use DSH Workers.' });
   }
   const nextFeatures = { ...(candidate.features ?? {}) };
   delete nextFeatures.plugin_management;
   const nextTools = Array.isArray(candidate.tool_allowlist)
-    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, candidate.personal_agent ? 'personal' : 'root')
+    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, options.personal || candidate.personal_agent ? 'personal' : 'root')
     : [];
   return {
     ...candidate,
@@ -366,7 +350,7 @@ export function convergeAgentProfileFromNode(
     ) {
       return true;
     }
-    if (db.prepare('SELECT 1 FROM agent_deletions WHERE agent_id=? LIMIT 1').get(target.agent_id)) {
+    if (hasBlockingAgentDeletion(db, target.agent_id)) {
       return true;
     }
     return false;
@@ -498,9 +482,15 @@ export function diffPendingConfigKeys(previousJson: string | null | undefined, c
   if (!next || typeof next !== 'object') return [];
   if (!prev || typeof prev !== 'object') return [];
   const keys: string[] = [];
+  const prevRuntime = prev.main_runtime ?? 'dsh';
+  const nextRuntime = next.main_runtime ?? 'dsh';
+  const runtimeChanged = prevRuntime !== nextRuntime;
+  const switchedToExternalRuntime = prevRuntime === 'dsh' && nextRuntime !== 'dsh';
+  if (runtimeChanged) keys.push('main_runtime');
   const prevFeatures = (prev.features && typeof prev.features === 'object' ? prev.features : {}) as Record<string, unknown>;
   const nextFeatures = (next.features && typeof next.features === 'object' ? next.features : {}) as Record<string, unknown>;
   for (const key of new Set([...Object.keys(prevFeatures), ...Object.keys(nextFeatures)])) {
+    if (switchedToExternalRuntime && key === 'plugin_management') continue;
     if (Boolean(prevFeatures[key]) !== Boolean(nextFeatures[key])) {
       keys.push(`feature:${key}`);
     }
@@ -575,6 +565,7 @@ function pending(op?: ConfigOperationRecord, reason?: 'applying' | 'waiting_idle
 }
 const safeRejections = new Set([
   'runtime_verification_failed', 'runtime_verification_expired', 'agent_busy', 'agent_disabled', 'recovery_failed',
+  'agent_deletion_requested', 'agent_deletion_cleanup_incomplete',
   'upstream_server_error', 'access_denied', 'endpoint_not_found', 'invalid_request',
   'connection_failed', 'network_unreachable', 'auth_failed', 'quota_or_rate_limited', 'model_not_found', 'empty_response', 'verification_timeout',
   'role_conflict', 'role_unavailable', 'role_too_long',
@@ -590,6 +581,7 @@ const safeRejections = new Set([
   "workspace_initialization_failed",
   "workspace_parent_missing",
   "workspace_parent_unusable",
+  "workspace_path_invalid",
   "workspace_target_not_directory",
 ]);
 /** Recover durable Gateway apply receipts before exposing a committed profile. */
@@ -616,13 +608,18 @@ export class ConfigOperations {
     candidate: ConfigurationCandidate,
     owner: string,
     node: string,
-    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number}
+    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number; id?: string}
       | {kind: 'compensation'; applied: ConfigOperationRecord},
   ): ConfigOperationRecord {
     let previous = write.kind === 'apply' ? write.previous : null;
     const applied = write.kind === 'compensation' ? write.applied : null;
     this.authorize(owner, node, candidate.agent_id);
-    if (this.dependencies.db.prepare('SELECT 1 FROM agent_deletions WHERE agent_id=?').get(candidate.agent_id)) fail(409,'agent_deletion_requested');
+    const explicitWorkspace = optionalText(candidate.workspace_root);
+    if (write.kind === 'create' && explicitWorkspace && !isAbsoluteWorkspacePath(explicitWorkspace, 'any')) {
+      fail(422, { code: 'workspace_path_invalid', message: 'Workspace path must be an absolute path on the target node.' });
+    }
+    if (hasBlockingAgentDeletion(this.dependencies.db, candidate.agent_id)) fail(409, 'agent_deletion_requested');
+    clearNonBlockingFailedDeletion(this.dependencies.db, candidate.agent_id);
     const binding=configurationPersonalBinding(this.dependencies.db,candidate.agent_id,owner,node);
     if((binding || isPersonalAgent(this.dependencies.db,candidate.agent_id)) && (candidate.collaboration_scope ?? 'team')==='project') {
       fail(422, {code:'invalid_collaboration_scope', message:'Personal Assistant supports only team or owner_only collaboration scopes.'});
@@ -644,7 +641,7 @@ export class ConfigOperations {
       const kind = effectiveFeatures(previous.features, prevFeatures, previous).task_graph && !effectiveFeatures(candidate.features, roleFeatures, candidate).task_graph ? 'feature' : 'tool';
       fail(409, {code:'capability_in_use', message:'Pause or finish active tasks before withdrawing Task capability', blocks:[{code:'active_tasks',target:{kind,name:'task_graph'}}]});
     }
-    const id = (write.kind === 'create' ? write.id : undefined) ?? randomUUID().replaceAll("-", ""),
+    const id = (write.kind === 'compensation' ? undefined : write.id) ?? randomUUID().replaceAll("-", ""),
       hash = candidateFingerprint(candidate);
     const existingPending = this.dependencies.db
       .prepare("SELECT * FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1")
@@ -683,7 +680,10 @@ export class ConfigOperations {
       {
         operation_id: op.operation_id,
         ...(candidate.runtime_verification && {runtime_verification:candidate.runtime_verification}),
-        ...(candidate.authorization_deadline && {authorization_deadline:candidate.authorization_deadline}),
+        ...(candidate.authorization_deadline && {
+          authorization_deadline:candidate.authorization_deadline,
+          authorization_timeout_ms:Math.max(0, candidate.authorization_deadline - Date.now()),
+        }),
         ...(op.operation_kind === 'create' && candidate.initial_role !== undefined ? {initial_role:candidate.initial_role} : {}),
         candidate_fingerprint: op.candidate_fingerprint,
         expected_previous_fingerprint: op.expected_previous_fingerprint,
@@ -810,6 +810,15 @@ export class ConfigOperations {
   private async confirm(op: ConfigOperationRecord, initial?: ConfigurationResult | null): Promise<AgentProfileView> {
     return this.commit(op, await this.resolve(op, initial));
   }
+  /** A status lookup may reconcile an accepted result, but must never submit an intent. */
+  async creationReceipt(agent:string,owner:string,id:string){
+    const op=activeConfigOperation(this.dependencies.db,agent,owner);
+    if(!op||op.operation_id!==id||op.operation_kind!=='create')return null;
+    this.authorize(owner,op.node_id,agent);
+    const receipt=await requestConfiguration(this.dependencies.request,op.node_id,'agent.config.operation.status',{operation_id:id});
+    if(!receipt||receipt.status==='pending')return null;
+    return this.confirm(op,receipt);
+  }
   async recover(agent: string, owner: string, initial?: ConfigurationResult | null) {
     const op = activeConfigOperation(this.dependencies.db, agent, owner);
     if (!op) return null;
@@ -857,11 +866,11 @@ export class ConfigOperations {
       fail(409, "agent_id already exists");
     return this.submit(() => this.insert(this.lockApproval(candidate), owner, node, {kind: "create", id: operationId}));
   }
-  async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string) {
+  async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string, operationId?: string) {
     if (!profile.node_id) fail(404, "agent_id not found");
     const node = profile.node_id;
     return this.submit(() => this.insert(this.lockApproval(candidate,profile), owner, node, {
-      kind: "apply", previous: fromProfile(profile), version: profile.profile_version,
+      kind: "apply", id: operationId, previous: fromProfile(profile), version: profile.profile_version,
     }));
   }
   private async commit(op: ConfigOperationRecord, result: ConfigurationResult): Promise<AgentProfileView> {
@@ -917,22 +926,49 @@ export class ConfigOperations {
       });
     }
     if (op.operation_kind === "create" && existing) {
-      const matches =
+      const identityMatches =
         existing.owner_id === op.owner_id &&
         existing.node_id === op.node_id &&
-        existing.workspace_root === c.workspace_root &&
         existing.display_name === c.display_name;
+      const pathsMatch =
+        normalizeWorkspacePathForMatch(existing.workspace_root) ===
+        normalizeWorkspacePathForMatch(c.workspace_root);
+      let migratedLiveMatch = false;
+      if (identityMatches && !pathsMatch && op.status === "gateway_applied" && this.dependencies.readLiveConfig) {
+        try {
+          const live = await this.dependencies.readLiveConfig(op.node_id, op.agent_id);
+          const liveRoot = live && typeof live === "object" ? optionalText((live as Record<string, unknown>).workspace_root) : null;
+          if (
+            liveRoot &&
+            normalizeWorkspacePathForMatch(liveRoot) === normalizeWorkspacePathForMatch(existing.workspace_root)
+          ) {
+            migratedLiveMatch = true;
+          }
+        } catch {
+          migratedLiveMatch = false;
+        }
+      }
+      const matches = identityMatches && (pathsMatch || migratedLiveMatch);
       const seed =
         existing.registration_seed && existing.pending_create_operation_id === op.operation_id;
-      if (
-        !matches ||
-        (existing.registration_seed && !seed) ||
-        (seed && existing.workspace_is_default !== Number(c.workspace_is_default))
-      )
+      const defaultProvenanceCompatible =
+        existing.workspace_is_default == null ||
+        c.workspace_is_default == null ||
+        existing.workspace_is_default === Number(c.workspace_is_default);
+      if (!matches || (existing.registration_seed && !seed) || (seed && !defaultProvenanceCompatible)) {
         pending();
-      if (!seed) {
-        markCommitted();
-        return profileResponse(existing);
+      }
+      if (!seed || migratedLiveMatch) {
+        // Never overwrite a migrated existing profile with stale fields from the historical create receipt.
+        transaction(db, () => {
+          markCommitted();
+          if (existing.registration_seed || existing.pending_create_operation_id != null) {
+            db.prepare(
+              "UPDATE agent_profiles SET registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=?",
+            ).run(now(), op.agent_id);
+          }
+        });
+        return profileResponse(readAgentProfile(db, op.agent_id) ?? existing);
       }
     }
     const publishContacts = this.dependencies.captureContacts?.(op.agent_id);

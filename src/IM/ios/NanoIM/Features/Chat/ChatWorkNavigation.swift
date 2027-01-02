@@ -67,7 +67,7 @@ struct ChatWorkDestinations: ViewModifier {
             .navigationDestination(item: $navigation.failureDestination) { target in
                 switch target {
                 case .settings(let id):
-                    AgentConfigView(client: store.client, agentID: id, personal: store.directory.agentContacts[id]?.role == "personal")
+                    AgentConfigView(client: store.client, agentID: id, personal: store.directory.agentContacts[id]?.role == "personal", onDeleted: { navigation.failureDestination = nil })
                 case .work(let id):
                     AgentWorkView(client: store.client, agentID: id, canManage: true, onOpenChat: openChat,
                                   displayName: store.directory.agentContacts[id]?.display_name)

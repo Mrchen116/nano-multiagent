@@ -95,10 +95,14 @@ pub struct TauriUiCoordinator {
     pending_route: Mutex<Option<String>>,
     pub explicit_quit: AtomicBool,
     tray_unread: Mutex<u64>,
+    latest_unread_route: Mutex<Option<String>>,
     locale: Mutex<String>,
     display_zoom_percent: Mutex<u16>,
     #[cfg(target_os = "macos")]
     display_zoom_menu: Mutex<Option<crate::display_zoom::DisplayZoomMenuHandles>>,
+    taskbar_attention: Arc<Mutex<crate::taskbar_badge::WindowsTaskbarAttentionTracker>>,
+    #[cfg(target_os = "windows")]
+    tray_dot_shown: Arc<Mutex<bool>>,
     updater_phase: Mutex<String>,
     updater_target_version: Mutex<Option<String>>,
     tray_icon: Mutex<Option<TrayIcon>>,
@@ -182,10 +186,16 @@ impl Default for TauriUiCoordinator {
             pending_route: Mutex::new(None),
             explicit_quit: AtomicBool::new(false),
             tray_unread: Mutex::new(0),
+            latest_unread_route: Mutex::new(None),
             locale: Mutex::new("zh".to_string()),
             display_zoom_percent: Mutex::new(crate::display_zoom::DEFAULT_DISPLAY_ZOOM_PERCENT),
             #[cfg(target_os = "macos")]
             display_zoom_menu: Mutex::new(None),
+            taskbar_attention: Arc::new(Mutex::new(
+                crate::taskbar_badge::WindowsTaskbarAttentionTracker::default(),
+            )),
+            #[cfg(target_os = "windows")]
+            tray_dot_shown: Arc::new(Mutex::new(false)),
             updater_phase: Mutex::new("idle".to_string()),
             updater_target_version: Mutex::new(None),
             tray_icon: Mutex::new(None),
@@ -285,12 +295,37 @@ fn format_status_label(zh: bool, total_unread: u64) -> String {
 
 fn format_tray_tooltip(zh: bool, total_unread: u64) -> String {
     if total_unread == 0 {
-        return "Crewden Desktop".to_string();
+        return "Crewden".to_string();
     }
     if zh {
-        format!("Crewden Desktop（{} 条未读）", total_unread)
+        format!("Crewden（{} 条未读）", total_unread)
     } else {
-        format!("Crewden Desktop ({} unread)", total_unread)
+        format!("Crewden ({} unread)", total_unread)
+    }
+}
+
+/// Translate missing Windows WebView2 Runtime errors (`0x80070002` / `ERROR_FILE_NOT_FOUND` /
+/// missing `WebView2` runtime) into actionable installation guidance.
+pub(crate) fn format_main_webview_init_error(raw_error: &str) -> String {
+    let lower = raw_error.to_ascii_lowercase();
+    let missing_webview2 = lower.contains("0x80070002")
+        || lower.contains("-2147024894")
+        || lower.contains("error_file_not_found")
+        || (lower.contains("webview2")
+            && (lower.contains("not found")
+                || lower.contains("missing")
+                || lower.contains("cannot find")
+                || lower.contains("not installed")
+                || lower.contains("找不到")
+                || lower.contains("未安装")
+                || lower.contains("runtime")));
+    if missing_webview2 {
+        format!(
+            "未检测到 Microsoft Edge WebView2 Runtime，无法加载 Crewden 主界面。\n请前往 https://developer.microsoft.com/microsoft-edge/webview2/ 下载并安装「Evergreen Bootstrapper（常青引导程序）」后重新启动 Crewden。\n\n原始错误：{}",
+            raw_error
+        )
+    } else {
+        format!("无法创建主界面视图（WebView 初始化失败）：{}", raw_error)
     }
 }
 
@@ -353,6 +388,13 @@ impl TauriUiCoordinator {
         Some(u)
     }
 
+    pub(crate) fn consume_delivered_pending_route(&self, delivered_route: &str) {
+        let mut pending = self.pending_route.lock().unwrap();
+        if pending.as_deref() == Some(delivered_route) {
+            pending.take();
+        }
+    }
+
     pub fn ensure_main_window(
         &self,
         app: &AppHandle,
@@ -379,6 +421,23 @@ impl TauriUiCoordinator {
                 let _ = win.unminimize();
             }
             let _ = win.set_focus();
+            let (action, show_dot) = {
+                let mut tracker = self.taskbar_attention.lock().unwrap();
+                let action = tracker.on_window_focused();
+                (action, tracker.show_tray_unread_dot())
+            };
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (action, show_dot);
+                let current_unread = *self.tray_unread.lock().unwrap();
+                crate::taskbar_badge::apply_macos_dock_badge(&win, current_unread);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                crate::taskbar_badge::apply_windows_taskbar_attention(&win, action);
+                let tray_icon = self.tray_icon.lock().unwrap().clone();
+                sync_windows_tray_icon_dot(tray_icon.as_ref(), &self.tray_dot_shown, show_dot);
+            }
             if let Some(ref route) = effective_route {
                 self.set_current_route(route.clone());
                 if let Ok(encoded) = serde_json::to_string(route) {
@@ -388,6 +447,7 @@ impl TauriUiCoordinator {
                     );
                     if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
                         let _ = wv.eval(&js);
+                        self.consume_delivered_pending_route(route);
                     }
                 }
             }
@@ -494,10 +554,17 @@ impl TauriUiCoordinator {
             .unwrap_or_else(|| LogicalSize::new(1280.0, 840.0));
         win.add_child(main_wv_builder, LogicalPosition::new(0.0, 0.0), initial_size)
             .map_err(|e| {
-                let msg = format!("无法创建主界面视图（WebView 初始化失败）：{}", e);
+                // Close the empty host window immediately so no blank `"main"` window leaks
+                // and blocks subsequent tray activation attempts (DEC-W03).
+                let _ = win.close();
+                let msg = format_main_webview_init_error(&e.to_string());
                 append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
                 msg
             })?;
+
+        if let Some(ref route) = effective_route {
+            self.consume_delivered_pending_route(route);
+        }
 
         let initial_zoom = *self.display_zoom_percent.lock().unwrap();
         if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
@@ -507,32 +574,60 @@ impl TauriUiCoordinator {
         let minimum = MainWindowMinimum::default();
         let _ = minimum.update(&win);
 
-        // Apply any unread count accumulated while running silently in `--background` mode.
-        let current_unread = *self.tray_unread.lock().unwrap();
-        let _ = win.set_badge_count(if current_unread > 0 {
-            Some(current_unread as i64)
-        } else {
-            None
-        });
+        let show_dot = {
+            let mut tracker = self.taskbar_attention.lock().unwrap();
+            let _ = tracker.on_window_focused();
+            tracker.show_tray_unread_dot()
+        };
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = show_dot;
+            // Apply any unread count accumulated while running silently in `--background` mode.
+            let current_unread = *self.tray_unread.lock().unwrap();
+            crate::taskbar_badge::apply_macos_dock_badge(&win, current_unread);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let tray_icon = self.tray_icon.lock().unwrap().clone();
+            sync_windows_tray_icon_dot(tray_icon.as_ref(), &self.tray_dot_shown, show_dot);
+        }
 
         let state_for_hide = app.try_state::<Arc<HostSharedState>>().map(|s| s.inner().clone());
         let coord_clone = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
         let app_for_window = app.clone();
         win.on_window_event(move |event| match event {
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                 if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
                     let _ = minimum.update(&window);
                 }
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
+                    let _ = minimum.update(&window);
+                }
+                #[cfg(target_os = "windows")]
+                if let Some(ref st) = state_for_hide {
+                    st.sidebar_browser
+                        .resync_visible_bounds_for_scale_factor(*scale_factor);
+                }
+                #[cfg(not(target_os = "windows"))]
+                let _ = scale_factor;
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 if !coord_clone.explicit_quit.load(Ordering::SeqCst) {
                     api.prevent_close();
-                    if let Some(ref handle) = *coord_clone.app_handle.lock().unwrap() {
+                    let handle_opt = coord_clone.app_handle.lock().unwrap().clone();
+                    if let Some(handle) = handle_opt {
                         if let Some(w) = handle.get_window(MAIN_WINDOW_LABEL) {
                             let _ = w.hide();
                         }
                     }
                     coord_clone.set_window_hidden();
+                    coord_clone
+                        .taskbar_attention
+                        .lock()
+                        .unwrap()
+                        .on_window_hidden();
                     if let Some(ref st) = state_for_hide {
                         crate::updater::maybe_auto_apply_when_hidden(st);
                     }
@@ -540,6 +635,27 @@ impl TauriUiCoordinator {
             }
             WindowEvent::Focused(focused) => {
                 coord_clone.set_window_focused(*focused);
+                if *focused {
+                    let (action, show_dot) = {
+                        let mut tracker = coord_clone.taskbar_attention.lock().unwrap();
+                        let action = tracker.on_window_focused();
+                        (action, tracker.show_tray_unread_dot())
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = (action, show_dot);
+                    #[cfg(target_os = "windows")]
+                    {
+                        if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
+                            crate::taskbar_badge::apply_windows_taskbar_attention(&window, action);
+                        }
+                        let tray_icon = coord_clone.tray_icon.lock().unwrap().clone();
+                        sync_windows_tray_icon_dot(
+                            tray_icon.as_ref(),
+                            &coord_clone.tray_dot_shown,
+                            show_dot,
+                        );
+                    }
+                }
             }
             _ => {}
         });
@@ -557,6 +673,130 @@ impl TauriUiCoordinator {
             let log_path = append_host_log(paths.as_ref(), "ERROR", &err);
             show_fatal_startup_dialog_async(err, log_path);
         }
+    }
+    /// Select and consume the best unread target route when the user left-clicks the tray icon.
+    ///
+    /// Prioritizes an unconsumed zero-unread background alert route (muted `@mention`, pending
+    /// approval, or join request) and falls back to the latest still-unread conversation route.
+    /// Returns `None` when idle so clicking the tray preserves the user's current page.
+    pub(crate) fn take_tray_click_target_route(&self) -> Option<String> {
+        if let Some(alert) = self.taskbar_attention.lock().unwrap().take_pending_alert_route() {
+            return Some(alert);
+        }
+        self.latest_unread_route.lock().unwrap().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_tray_unread_dot(&self) -> bool {
+        self.taskbar_attention.lock().unwrap().show_tray_unread_dot()
+    }
+
+    fn apply_taskbar_attention_on_main_thread(
+        app: &AppHandle,
+        taskbar_attention: &Mutex<crate::taskbar_badge::WindowsTaskbarAttentionTracker>,
+        #[cfg(target_os = "windows")] tray_icon: Option<&TrayIcon>,
+        #[cfg(target_os = "windows")] tray_dot_shown: &Mutex<bool>,
+        update: impl FnOnce(
+            &mut crate::taskbar_badge::WindowsTaskbarAttentionTracker,
+            bool,
+            bool,
+        ) -> crate::taskbar_badge::WindowsTaskbarAttentionAction,
+    ) {
+        let win_opt = app.get_window(MAIN_WINDOW_LABEL);
+        let (has_taskbar_button, is_focused) = win_opt
+            .as_ref()
+            .map(taskbar_window_state)
+            .unwrap_or((false, false));
+        let (action, show_dot) = {
+            let mut tracker = taskbar_attention.lock().unwrap();
+            let action = update(&mut tracker, has_taskbar_button, is_focused);
+            (action, tracker.show_tray_unread_dot())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let _ = (action, show_dot);
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(win) = win_opt {
+                crate::taskbar_badge::apply_windows_taskbar_attention(&win, action);
+            }
+            sync_windows_tray_icon_dot(tray_icon, tray_dot_shown, show_dot);
+        }
+    }
+
+    fn dispatch_taskbar_attention_update(
+        &self,
+        update: impl FnOnce(
+            &mut crate::taskbar_badge::WindowsTaskbarAttentionTracker,
+            bool,
+            bool,
+        ) -> crate::taskbar_badge::WindowsTaskbarAttentionAction
+            + Send
+            + 'static,
+    ) {
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            let _ = update(&mut self.taskbar_attention.lock().unwrap(), false, false);
+            return;
+        };
+        let app_clone = app.clone();
+        let taskbar_attention = self.taskbar_attention.clone();
+        #[cfg(target_os = "windows")]
+        let tray_icon = self.tray_icon.lock().unwrap().clone();
+        #[cfg(target_os = "windows")]
+        let tray_dot_shown = self.tray_dot_shown.clone();
+        let _ = app.run_on_main_thread(move || {
+            Self::apply_taskbar_attention_on_main_thread(
+                &app_clone,
+                &taskbar_attention,
+                #[cfg(target_os = "windows")]
+                tray_icon.as_ref(),
+                #[cfg(target_os = "windows")]
+                &tray_dot_shown,
+                update,
+            );
+        });
+    }
+}
+
+fn sanitize_tray_target_route(route: &str) -> Option<String> {
+    let trimmed = route.trim();
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Read live main window taskbar visibility (`is_visible` remains true while minimized, false
+/// when hidden to the system tray) and foreground focus state.
+fn taskbar_window_state(win: &tauri::Window) -> (bool, bool) {
+    let has_taskbar_button = win.is_visible().unwrap_or(false);
+    let is_focused = has_taskbar_button
+        && win.is_focused().unwrap_or(false)
+        && !win.is_minimized().unwrap_or(false);
+    (has_taskbar_button, is_focused)
+}
+
+/// Update the Windows system tray icon only when the unread red-dot state actually transitions.
+#[cfg(target_os = "windows")]
+fn sync_windows_tray_icon_dot(
+    tray_icon: Option<&TrayIcon>,
+    dot_shown: &Mutex<bool>,
+    show_dot: bool,
+) {
+    let Some(tray) = tray_icon else {
+        return;
+    };
+    {
+        let mut shown = dot_shown.lock().unwrap();
+        if *shown == show_dot {
+            return;
+        }
+        *shown = show_dot;
+    }
+    if let Ok((rgba, width, height)) =
+        crate::taskbar_badge::render_windows_tray_icon_rgba(TRAY_COLOR_PNG, show_dot)
+    {
+        let _ = tray.set_icon(Some(Image::new_owned(rgba, width, height)));
     }
 }
 
@@ -614,6 +854,10 @@ impl DesktopUiBridge for TauriUiCoordinator {
         if !route.starts_with('/') {
             return None;
         }
+        let visited = route.to_string();
+        self.dispatch_taskbar_attention_update(move |tracker, has_taskbar_button, _| {
+            tracker.on_route_visited(&visited, has_taskbar_button)
+        });
         if let Some(target) = self.pending_route.lock().unwrap().take() {
             if target != route {
                 self.set_current_route(target.clone());
@@ -624,30 +868,110 @@ impl DesktopUiBridge for TauriUiCoordinator {
         None
     }
 
+    fn update_unread_target(&self, latest_route: Option<&str>) {
+        *self.latest_unread_route.lock().unwrap() =
+            latest_route.and_then(sanitize_tray_target_route);
+    }
+
     fn update_unread_badge(&self, total_unread: u64) {
         *self.tray_unread.lock().unwrap() = total_unread;
         let zh = self.locale.lock().unwrap().starts_with("zh");
         let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            let _ = self
+                .taskbar_attention
+                .lock()
+                .unwrap()
+                .on_unread_updated(total_unread, false, false);
             return;
         };
         let app_clone = app.clone();
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
+        let taskbar_attention = self.taskbar_attention.clone();
+        #[cfg(target_os = "windows")]
+        let tray_dot_shown = self.tray_dot_shown.clone();
         let _ = app.run_on_main_thread(move || {
+            #[cfg(not(target_os = "windows"))]
             if let Some(win) = app_clone.get_window(MAIN_WINDOW_LABEL) {
-                let badge = if total_unread > 0 {
-                    Some(total_unread as i64)
-                } else {
-                    None
-                };
-                let _ = win.set_badge_count(badge);
+                crate::taskbar_badge::apply_macos_dock_badge(&win, total_unread);
             }
+            Self::apply_taskbar_attention_on_main_thread(
+                &app_clone,
+                &taskbar_attention,
+                #[cfg(target_os = "windows")]
+                tray_icon.as_ref(),
+                #[cfg(target_os = "windows")]
+                &tray_dot_shown,
+                |tracker, has_taskbar_button, is_focused| {
+                    tracker.on_unread_updated(total_unread, has_taskbar_button, is_focused)
+                },
+            );
             if let Some(item) = status_item {
                 let _ = item.set_text(format_status_label(zh, total_unread));
             }
             if let Some(tray) = tray_icon {
                 let _ = tray.set_tooltip(Some(format_tray_tooltip(zh, total_unread)));
             }
+        });
+    }
+
+    fn clear_unread_badge(&self) {
+        *self.tray_unread.lock().unwrap() = 0;
+        *self.latest_unread_route.lock().unwrap() = None;
+        let zh = self.locale.lock().unwrap().starts_with("zh");
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            let _ = self.taskbar_attention.lock().unwrap().on_session_cleared(false);
+            return;
+        };
+        let app_clone = app.clone();
+        let status_item = self.status_item.lock().unwrap().clone();
+        let tray_icon = self.tray_icon.lock().unwrap().clone();
+        let taskbar_attention = self.taskbar_attention.clone();
+        #[cfg(target_os = "windows")]
+        let tray_dot_shown = self.tray_dot_shown.clone();
+        let _ = app.run_on_main_thread(move || {
+            #[cfg(not(target_os = "windows"))]
+            if let Some(win) = app_clone.get_window(MAIN_WINDOW_LABEL) {
+                crate::taskbar_badge::apply_macos_dock_badge(&win, 0);
+            }
+            Self::apply_taskbar_attention_on_main_thread(
+                &app_clone,
+                &taskbar_attention,
+                #[cfg(target_os = "windows")]
+                tray_icon.as_ref(),
+                #[cfg(target_os = "windows")]
+                &tray_dot_shown,
+                |tracker, has_taskbar_button, _| tracker.on_session_cleared(has_taskbar_button),
+            );
+            if let Some(item) = status_item {
+                let _ = item.set_text(format_status_label(zh, 0));
+            }
+            if let Some(tray) = tray_icon {
+                let _ = tray.set_tooltip(Some(format_tray_tooltip(zh, 0)));
+            }
+        });
+    }
+
+    fn request_taskbar_attention(
+        &self,
+        target_route: Option<&str>,
+        is_zero_unread_alert: bool,
+        meta: Option<&crate::notifications::DeliveredNotificationMeta>,
+    ) {
+        let alert_meta = crate::taskbar_badge::build_zero_unread_alert_meta(
+            target_route,
+            is_zero_unread_alert,
+            meta,
+        );
+        self.dispatch_taskbar_attention_update(move |tracker, has_taskbar_button, is_focused| {
+            tracker.on_eligible_notification(has_taskbar_button, is_focused, alert_meta)
+        });
+    }
+
+    fn dismiss_taskbar_attention(&self, filter: &crate::notifications::DismissFilter) {
+        let filter = filter.clone();
+        self.dispatch_taskbar_attention_update(move |tracker, has_taskbar_button, _| {
+            tracker.on_notifications_dismissed(&filter, has_taskbar_button)
         });
     }
 
@@ -736,6 +1060,10 @@ impl DesktopUiBridge for TauriUiCoordinator {
     fn clear_session_navigation(&self) {
         self.pending_route.lock().unwrap().take();
         self.attention.write().unwrap().current_route.clear();
+        *self.latest_unread_route.lock().unwrap() = None;
+        self.dispatch_taskbar_attention_update(|tracker, has_taskbar_button, _| {
+            tracker.on_session_cleared(has_taskbar_button)
+        });
     }
 
     fn focus_window(&self) {
@@ -771,19 +1099,18 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let zoom_menu = self.display_zoom_menu.lock().unwrap().clone();
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
+            let latest = app_clone.try_state::<Arc<TauriUiCoordinator>>()
+                .map(|c| *c.inner().display_zoom_percent.lock().unwrap()).unwrap_or(clamped);
             if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
-                let applied = crate::display_zoom::apply_zoom_to_webview(&wv, clamped);
+                let applied = crate::display_zoom::apply_zoom_to_webview(&wv, latest);
                 let _ = wv.eval(&format!(
                     "window.{}={};window.dispatchEvent(new CustomEvent('{}',{{detail:{{zoom_percent:{}}}}}));",
-                    crate::display_zoom::DISPLAY_ZOOM_GLOBAL,
-                    applied,
-                    desktop_http::WINDOW_ZOOM,
-                    applied,
+                    crate::display_zoom::DISPLAY_ZOOM_GLOBAL, applied, desktop_http::WINDOW_ZOOM, applied,
                 ));
             }
             #[cfg(target_os = "macos")]
             if let Some(handles) = zoom_menu {
-                crate::display_zoom::update_menu_enabled(&handles, clamped);
+                crate::display_zoom::update_menu_enabled(&handles, latest);
             }
         });
     }
@@ -868,6 +1195,21 @@ impl DesktopUiBridge for TauriUiCoordinator {
             crate::image_viewer_window::close_image_viewer_window(&app_clone);
         });
     }
+
+    fn pick_directory(
+        &self,
+        initial_dir: Option<std::path::PathBuf>,
+        title: Option<String>,
+        guard: crate::directory_picker::PickerGuard,
+    ) -> tokio::sync::oneshot::Receiver<Result<Option<std::path::PathBuf>, String>> {
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            drop(guard);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(Err("Desktop app handle is not ready".to_string()));
+            return rx;
+        };
+        crate::directory_picker::open_native_directory_picker(&app, initial_dir, title, guard)
+    }
 }
 
 pub fn install_system_tray(
@@ -950,6 +1292,15 @@ pub fn install_system_tray(
     .map_err(|e| e.to_string())?;
 
     let (icon_bytes, use_template) = tray_icon_bytes_and_template(std::env::consts::OS);
+    #[cfg(target_os = "windows")]
+    let icon = {
+        let initial_dot = coord.taskbar_attention.lock().unwrap().show_tray_unread_dot();
+        *coord.tray_dot_shown.lock().unwrap() = initial_dot;
+        let (rgba, width, height) =
+            crate::taskbar_badge::render_windows_tray_icon_rgba(icon_bytes, initial_dot)?;
+        Image::new_owned(rgba, width, height)
+    };
+    #[cfg(not(target_os = "windows"))]
     let icon = Image::from_bytes(icon_bytes).map_err(|e| e.to_string())?;
     let coord_for_menu = coord.clone();
     let coord_for_click = coord.clone();
@@ -958,7 +1309,7 @@ pub fn install_system_tray(
     let built_tray = TrayIconBuilder::with_id("crewden-tray")
         .icon(icon)
         .icon_as_template(use_template)
-        .tooltip("Crewden Desktop")
+        .tooltip("Crewden")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(move |tray, event| {
@@ -968,7 +1319,9 @@ pub fn install_system_tray(
                 ..
             } = event
             {
-                coord_for_click.ensure_main_window_or_report(tray.app_handle(), None);
+                let target_route = coord_for_click.take_tray_click_target_route();
+                coord_for_click
+                    .ensure_main_window_or_report(tray.app_handle(), target_route.as_deref());
             }
         })
         .on_menu_event(move |app_handle, event| {
@@ -984,26 +1337,33 @@ pub fn install_system_tray(
                     let coord_u = coord_for_menu.clone();
                     let app_u = app_handle.clone();
                     let phase = coord_for_menu.updater_phase.lock().unwrap().clone();
+                    let open_general_settings = move |app: &AppHandle, coord: &Arc<TauriUiCoordinator>| {
+                        let app_c = app.clone();
+                        let coord_c = coord.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            coord_c.ensure_main_window_or_report(&app_c, Some("/settings/general"));
+                        });
+                    };
                     tauri::async_runtime::spawn(async move {
                         match phase.as_str() {
                             "ready_to_switch" => {
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
                             "manual_install" => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
+                                open_general_settings(&app_u, &coord_u);
                             }
                             "installer_ready" => {
                                 let result = crate::updater::open_downloaded_installer(st).await;
                                 if result.is_err() || result.is_ok_and(|s| s.error_code.is_some()) {
-                                    let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
+                                    open_general_settings(&app_u, &coord_u);
                                 }
                             }
                             "available" => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
+                                open_general_settings(&app_u, &coord_u);
                                 let _ = crate::updater::apply_desktop_update(st, None).await;
                             }
                             _ => {
-                                let _ = coord_u.ensure_main_window(&app_u, Some("/settings/general"));
+                                open_general_settings(&app_u, &coord_u);
                                 let _ = crate::updater::check_for_updates(st, true).await;
                             }
                         }
@@ -1166,6 +1526,38 @@ fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
     });
 }
 
+#[cfg(test)]
+mod pending_route_tests {
+    use super::*;
+    use crate::notifications::DesktopUiBridge;
+
+    #[test]
+    fn consumed_pending_route_is_not_replayed_by_attention_after_hash_strip() {
+        let coord = TauriUiCoordinator::with_window_visible(false);
+        let oauth_route = "/auth/oauth/complete#code=one-time-code";
+        *coord.pending_route.lock().unwrap() = Some(oauth_route.to_string());
+
+        // Simulates both existing-window (`wv.eval`) and cold-created (`win.add_child`) delivery consumption.
+        coord.consume_delivered_pending_route(oauth_route);
+        assert!(coord.pending_route.lock().unwrap().is_none());
+
+        // Subsequent attention report without hash must NOT trigger replay navigation.
+        assert_eq!(coord.update_current_route("/auth/oauth/complete"), None);
+    }
+
+    #[test]
+    fn consume_delivered_pending_route_preserves_newer_queued_route() {
+        let coord = TauriUiCoordinator::with_window_visible(false);
+        *coord.pending_route.lock().unwrap() = Some("/settings/account?oauth_linked=github".to_string());
+
+        coord.consume_delivered_pending_route("/auth/oauth/complete#code=old");
+        assert_eq!(
+            coord.pending_route.lock().unwrap().as_deref(),
+            Some("/settings/account?oauth_linked=github")
+        );
+    }
+}
+
 pub(crate) fn tray_icon_bytes_and_template(target_os: &str) -> (&'static [u8], bool) {
     if target_os == "macos" {
         (TRAY_TEMPLATE_PNG, true)
@@ -1175,197 +1567,5 @@ pub(crate) fn tray_icon_bytes_and_template(target_os: &str) -> (&'static [u8], b
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn main_window_minimum_fits_the_usable_display_at_its_scale() {
-        let inner = PhysicalSize::new(1200, 800);
-        let outer = PhysicalSize::new(1216, 839);
-        assert_eq!(
-            minimum_content_size(PhysicalSize::new(1920, 1040), 1.0, outer, inner),
-            PhysicalSize::new(900, 600)
-        );
-        assert_eq!(
-            minimum_content_size(PhysicalSize::new(1920, 1040), 1.5, outer, inner),
-            PhysicalSize::new(1350, 900)
-        );
-        assert_eq!(
-            minimum_content_size(PhysicalSize::new(1280, 720), 1.5, outer, inner),
-            PhysicalSize::new(1264, 681)
-        );
-    }
-
-    #[test]
-    fn windows_tray_icon_uses_colorful_brand_rgba_while_macos_keeps_template() {
-        let (mac_bytes, mac_template) = tray_icon_bytes_and_template("macos");
-        assert!(mac_template);
-        let mac_img = Image::from_bytes(mac_bytes).unwrap();
-        assert!(mac_img.width() > 0 && mac_img.height() > 0);
-
-        let (win_bytes, win_template) = tray_icon_bytes_and_template("windows");
-        assert!(!win_template);
-        let win_img = Image::from_bytes(win_bytes).unwrap();
-        let colorful_pixels = win_img
-            .rgba()
-            .chunks_exact(4)
-            .filter(|px| px[3] > 32 && (px[0] != px[1] || px[1] != px[2]))
-            .count();
-        assert!(
-            colorful_pixels > 100,
-            "Windows tray icon must use colorful brand RGBA pixels instead of pure black monochrome silhouette, got {colorful_pixels} colorful pixels"
-        );
-    }
-
-    #[test]
-    fn bootstrap_url_supports_cache_bust_nonce_while_preserving_target_route() {
-        let coord = TauriUiCoordinator::default();
-        *coord.bootstrap_base.lock().unwrap() = Some((19876, "boot-nonce-1".to_string()));
-        let normal = coord.build_bootstrap_url("/settings/nodes").unwrap();
-        assert_eq!(
-            normal.as_str(),
-            "http://127.0.0.1:19876/desktop/bootstrap?nonce=boot-nonce-1&next=%2Fsettings%2Fnodes"
-        );
-        let busted = coord
-            .build_bootstrap_url_with_cache_bust("/settings/nodes", Some("reload123"))
-            .unwrap();
-        assert!(busted.as_str().contains("_cb=reload123"), "{busted}");
-        assert!(busted.as_str().contains("next=%2Fsettings%2Fnodes"), "{busted}");
-    }
-
-    #[derive(Default)]
-    struct RecordingTrayBridge {
-        autostart_updates: Mutex<Vec<bool>>,
-        context_updates: Mutex<u64>,
-    }
-
-    impl DesktopUiBridge for RecordingTrayBridge {
-        fn login_autostart_changed(&self, enabled: bool) {
-            self.autostart_updates.lock().unwrap().push(enabled);
-        }
-
-        fn notify_host_context_updated(&self) {
-            *self.context_updates.lock().unwrap() += 1;
-        }
-
-        fn window_attention(&self) -> WindowAttentionState {
-            WindowAttentionState::default()
-        }
-
-        fn update_current_route(&self, _route: &str) -> Option<String> {
-            None
-        }
-
-        fn update_unread_badge(&self, _total_unread: u64) {}
-
-        fn activate_route(&self, _target_route: &str) {}
-
-        fn reload_webview(&self, _target_route: Option<&str>) {}
-    }
-
-    #[tokio::test]
-    async fn tray_lifecycle_and_login_toggle_surface_errors_revert_checkmark_and_notify_context() {
-        use crate::config::{
-            write_private_json, DesktopCliOptions, DesktopPaths, StoredSessionEntry,
-        };
-        use crate::host_server::start_host_server_full;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = DesktopPaths::resolve(&DesktopCliOptions {
-            isolated_root: Some(tmp.path().join("iso")),
-            ..Default::default()
-        })
-        .unwrap();
-        let fake_repo = tmp.path().join("fake-repo");
-        std::fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
-        let mode_file = tmp.path().join("cli-mode.txt");
-        let cli_script = format!(
-            r#"const fs = require('node:fs');
-const mode = fs.existsSync({mode:?}) ? fs.readFileSync({mode:?}, 'utf8').trim() : 'ok';
-const sub = process.argv[3];
-let raw = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', c => raw += c);
-process.stdin.on('end', () => {{
-  if (mode === 'supervise_fail' && sub === 'inspect') {{
-    process.stdout.write(JSON.stringify({{ ok: false, status: 409, error_code: 'node_locked', message: '本机节点正在切换中' }}) + '\n');
-    process.exit(2);
-  }}
-  if (mode === 'lifecycle_fail' && sub === 'lifecycle') {{
-    process.stdout.write(JSON.stringify({{ ok: false, status: 409, error_code: 'not_managed', message: '请先连接本机节点' }}) + '\n');
-    process.exit(2);
-  }}
-  if (sub === 'lifecycle') {{
-    process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ok: true, autostart: true, running: true, active_tasks: 0 }} }}) + '\n');
-    return;
-  }}
-  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ownership: 'managed_online', node_id: 'n1', autostart: false, running: true, active_tasks: 0 }} }}) + '\n');
-}});
-"#,
-            mode = mode_file.to_string_lossy()
-        );
-        std::fs::write(fake_repo.join("apps/node/lib/cli.js"), cli_script).unwrap();
-
-        let origin = "https://team.example.com";
-        let bridge = Arc::new(RecordingTrayBridge::default());
-        let host = start_host_server_full(
-            paths.clone(),
-            Some(origin),
-            None,
-            Some(fake_repo),
-            None,
-            bridge.clone(),
-        )
-        .await
-        .unwrap();
-
-        // 1. Signed-out tray lifecycle returns explicit prompt instead of silent no-op.
-        let signed_out_err = execute_tray_lifecycle_action(&host.state, "start").unwrap_err();
-        assert_eq!(signed_out_err, "请先登录本机节点所属账号");
-
-        // 2. Managed active pointer exists while signed out -> login toggle reverts CheckMenuItem checkmark.
-        let active_path = paths.desktop_active_path(origin).unwrap();
-        std::fs::create_dir_all(active_path.parent().unwrap()).unwrap();
-        write_private_json(&active_path, &json!({ "managed_by": "crewden-desktop" })).unwrap();
-        let toggle_signed_out = execute_tray_login_toggle(&host.state).unwrap_err();
-        assert_eq!(toggle_signed_out, "请先登录本机节点所属账号");
-        assert_eq!(*bridge.autostart_updates.lock().unwrap(), vec![false]);
-
-        // 3. Sign in owner: failed Supervise precheck reverts CheckMenuItem checkmark and surfaces message.
-        host.state.sessions.write().unwrap().by_origin.insert(
-            origin.to_string(),
-            StoredSessionEntry {
-                user_id: "u-owner".to_string(),
-                owner_id: "u-owner".to_string(),
-                username: "owner".to_string(),
-                refresh_token: "rt".to_string(),
-                cached_user: None,
-                updated_at: 1,
-            },
-        );
-        bridge.autostart_updates.lock().unwrap().clear();
-        std::fs::write(&mode_file, "supervise_fail").unwrap();
-        let supervise_err = execute_tray_login_toggle(&host.state).unwrap_err();
-        assert_eq!(supervise_err, "本机节点正在切换中");
-        assert!(
-            bridge
-                .autostart_updates
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|&v| !v)
-                && !bridge.autostart_updates.lock().unwrap().is_empty(),
-            "failed Supervise precheck must revert tray CheckMenuItem to actual autostart state"
-        );
-
-        // 4. Lifecycle failure surfaces detail & notifies context; success notifies context.
-        std::fs::write(&mode_file, "lifecycle_fail").unwrap();
-        let life_err = execute_tray_lifecycle_action(&host.state, "restart").unwrap_err();
-        assert_eq!(life_err, "请先连接本机节点");
-        assert_eq!(*bridge.context_updates.lock().unwrap(), 1);
-
-        std::fs::write(&mode_file, "ok").unwrap();
-        execute_tray_lifecycle_action(&host.state, "start").unwrap();
-        assert_eq!(*bridge.context_updates.lock().unwrap(), 2);
-    }
-}
+#[path = "tray_tests.rs"]
+mod tests;

@@ -4,7 +4,7 @@ import * as React from 'react';
 import * as DomClient from 'react-dom/client';
 import * as Cordis from '@deepseek-ai/cordis';
 import * as Virtual from '@tanstack/react-virtual';
-import { staticModules } from '../src/static-modules.js';
+import { createViewerModules, staticModules } from '../src/static-modules.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -15,24 +15,25 @@ it('probes native trajectory public plugin extension points', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   HTMLElement.prototype.scrollTo = function() {};
   HTMLElement.prototype.scrollIntoView = function() {};
-  const modules: Record<string, any> = { ...staticModules, '@tanstack/react-virtual': Virtual };
-  const registrations: Record<string, any> = {};
-  (window as any).__ModuleLoader__ = { load: (value: any) => { registrations[value.id] = value; } };
   const dist = resolve('packages/dsh-trajectory-viewer/dist');
   const manifest = JSON.parse(readFileSync(resolve(dist, 'manifest.json'), 'utf8'));
-  for (const { id } of manifest.modules) new Function(readFileSync(resolve(dist, 'plugins', id, 'client.js'), 'utf8'))();
-  const load = (id: string): any => {
-    if (modules[id]) return modules[id];
-    const key = id.replace(/\/client$/, '');
-    if (!registrations[key]) throw new Error(`Missing module ${id}`);
-    return modules[id] = registrations[key].factory(load);
-  };
-  const renderer = load('@deepseek-ai/dsh-client-ui-renderer/client');
-  const conversation = load('@deepseek-ai/dsh-client-ui-conversation/client');
   const fork = process.env.NANO_TRAJECTORY_FORK === '1';
-  if (fork) new Function(readFileSync(resolve('packages/trajectory-ui/lib/client.js'), 'utf8'))();
-  else new Function(readFileSync(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-client-ui-trajectory/client'), 'utf8'))();
-  const trajectory = load(fork ? '@nano/trajectory-ui/client' : '@deepseek-ai/dsh-client-ui-trajectory/client');
+  const id = fork ? '@nano/trajectory-ui' : '@deepseek-ai/dsh-client-ui-trajectory';
+  if (!fork) {
+    const entry = manifest.modules.find((entry: any) => entry.id === '@nano/trajectory-ui');
+    entry.id = id;
+    entry.url = entry.url.replace('@nano/trajectory-ui', id);
+  }
+  const modules = await createViewerModules(manifest, { ...staticModules, '@tanstack/react-virtual': Virtual }, async (url: string) => {
+    const pathname = new URL(url).pathname;
+    const file = !fork && pathname === '/plugins/' + id + '/client.js'
+      ? createRequire(import.meta.url).resolve(id + '/client')
+      : resolve(dist, pathname.slice(1));
+    new Function(readFileSync(file, 'utf8'))();
+  });
+  const renderer = await modules.import('@deepseek-ai/dsh-client-ui-renderer/client');
+  const conversation = await modules.import('@deepseek-ai/dsh-client-ui-conversation/client');
+  const trajectory = await modules.import(id + '/client');
   const ctx: any = new Cordis.Context();
   const slots = new renderer.SlotRegistry(ctx);
   slots.register({ name: 'root', children: { 'conversation.view': { kind: 'list', scope: 'session' } } }, () => null);
@@ -78,12 +79,12 @@ it('probes native trajectory public plugin extension points', async () => {
     const rows = () => [...container.querySelectorAll('[data-trajectory-row-key]')].map(row => row.getAttribute('data-trajectory-row-key'));
     const initialRows = rows();
     expect(initialRows.length).toBeGreaterThan(0);
-    await render({ range: { start: 1500, end: 2500 }, timelineRange: { start: 1500, end: 2500 }, viewRequest: { view: 'trajectory', focus: 'range:1500:2500' } });
+    await render({ range: { start: 1500, end: 2500 }, timelineRange: { start: 1500, end: 2500 }, viewRequest: { view: 'trajectory', focus: { kind: 'range', start: 1500, end: 2500 } } });
     expect(rows()).toEqual(initialRows);
     expect(completeViewRequest).not.toHaveBeenCalled();
     expect(container.querySelector('[data-timeline-focus]')).toBeNull();
     expect(container.querySelector('[style*="--trajectory-selection-left"]')).toBeNull();
-    await render({ viewRequest: { view: 'trajectory', focus: 'probe-call' } });
+    await render({ viewRequest: { view: 'trajectory', focus: { kind: 'tool-call', callId: 'probe-call' } } });
     expect(completeViewRequest).toHaveBeenCalled();
     const focusSelected = container.querySelector('[data-selected]')?.getAttribute('data-trajectory-row-key');
     const plot = container.querySelector('[aria-label="Timeline overview; drag horizontally to focus events"]') as HTMLElement;
@@ -100,6 +101,21 @@ it('probes native trajectory public plugin extension points', async () => {
       vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
       vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1000);
       const oldRun = {runId:'old-memory',sessionId:'child',parentSessionId:'parent',provider:'fork',kind:'memory',delegation:'background',state:'completed',startSeq:11,endSeq:20,launchSeq:10,startedAt:1000};
+      const tool = snapshot.eventNodes[1]!;
+      const nested = { ...snapshot, eventNodes: [{ ...tool, subCalls: [{
+        ...tool, callId: 'nested', parentCallId: 'probe-call', name: 'read', seq: 3, call: { name: 'read', argsRaw: '{}' },
+      }] }] };
+      const launchRun = { ...oldRun, callId: 'probe-call', launchSeq: 2 };
+      const navigate = vi.fn();
+      await render({ key: 'nested', sessionId: 'parent', useTrajectory: (select: any) => select(nested),
+        navigation: { isActive: () => true, readRuns: async () => [launchRun], navigate } });
+      expect(container.querySelector('[data-kind="subtool"]')).not.toBeNull();
+      await React.act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Collapse subcalls"]')!.click());
+      expect(container.querySelector('[data-kind="subtool"]')).toBeNull();
+      const actions = [...container.querySelectorAll('button')].filter(button => button.textContent?.includes('查看本次执行'));
+      expect(actions).toHaveLength(1);
+      actions[0]!.click();
+      expect(navigate).toHaveBeenCalledWith(launchRun);
       const fullSnapshot = {...snapshot,eventNodes:Array.from({length:100},(_,index)=>({kind:'user',seq:index+1,time:(index+1)*1000,content:[{type:'text',text:`Input ${index+1}`}],source:null}))};
       await render({key:'history-window',sessionId:'parent',useTrajectory:(select:any)=>select(fullSnapshot),navigation:{isActive:()=>true,readRuns:async()=>[oldRun],firstSeq:()=>1,hasMore:()=>false,lastSeq:()=>100,loadThrough:async()=>{},navigate:()=>{}}});
       const launch = () => container.querySelector('[data-trajectory-row-key="run%3Aold-memory"]');
@@ -121,6 +137,6 @@ it('probes native trajectory public plugin extension points', async () => {
 
     }
   } finally {
-    await React.act(async () => root.unmount()); container.remove(); await ctx.fiber.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+    await React.act(async () => root.unmount()); container.remove(); await ctx.fiber.dispose(); await modules.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   }
 });

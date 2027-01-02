@@ -106,7 +106,8 @@ export function renderDesktopLocal(): string {
   ].join('\n'));
   const replyType = enumType('LocalBridgeReply',replies.map(([k])=>k),dispatch('valid(self, v: &Value) -> bool',replies.map(([k,s])=>[k,bind('reply_'+snake(k),s)])));
   const replyFrames = replies.flatMap(([name, schema]) => 'type' in schema.shape ? [[schema.shape.type.value, pascal(name)]] : []);
-  const classifyReply = `pub(crate) fn valid_local_bridge_reply(v: &Value) -> bool {
+  const classifyReply = `// Streaming trajectory/work frame classifier only; request-response RPC callers validate their exact LocalBridgeReply variant directly.
+pub(crate) fn valid_local_bridge_reply(v: &Value) -> bool {
     let kind = match v.get("type").and_then(Value::as_str) {
 ${replyFrames.map(([kind,variant]) => `        Some(${quote(kind)}) => LocalBridgeReply::${variant},`).join('\n')}
         Some(_) => return false,

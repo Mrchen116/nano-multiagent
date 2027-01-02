@@ -15,9 +15,10 @@ use uuid::Uuid;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DownloadOperation,
     ICoreWebView2Environment15, ICoreWebView2NavigationCompletedEventArgs,
-    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
-    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_28, ICoreWebView2_4, ICoreWebView2_8,
-    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    ICoreWebView2NavigationStartingEventArgs, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2ProcessFailedEventArgs,
+    ICoreWebView2SourceChangedEventArgs, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_28,
+    ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
@@ -25,6 +26,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
 };
 use webview2_com::{
@@ -34,7 +37,8 @@ use webview2_com::{
     FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
     FindStartCompletedHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+    NavigationStartingEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
@@ -43,6 +47,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_ADD, VK_CONTROL, VK_F5, VK_LEFT, VK_MENU, VK_NUMPAD0, VK_OEM_MINUS,
     VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_TAB,
 };
+
+/// Return true only for fatal browser or main-frame renderer exits; recoverable GPU, utility,
+/// sandbox helper, plugin, and subframe exits are self-healed by WebView2 without closing the tab.
+pub(crate) fn is_fatal_webview2_process_failure(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> bool {
+    kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+}
 
 fn active_downloads() -> &'static Mutex<HashMap<String, SendDownload>> {
     static MAP: OnceLock<Mutex<HashMap<String, SendDownload>>> = OnceLock::new();
@@ -67,7 +78,77 @@ pub fn attach_platform_hooks(
             return;
         };
 
-        // 1. Navigation completed: title/URL/back/forward/HTTP status & unreachable error page.
+        // 1a. Navigation starting: clear stale HTTP status and signal loading (matching macOS parity).
+        {
+            let mgr = manager.clone();
+            let tid = tab_id.clone();
+            let mut token = 0i64;
+            let handler = NavigationStartingEventHandler::create(Box::new(
+                move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationStartingEventArgs>| {
+                    let (Some(wv), Some(ev)) = (sender, args) else {
+                        return Ok(());
+                    };
+                    let mut cancelled = windows::core::BOOL::default();
+                    if ev.Cancel(&mut cancelled).is_ok() && cancelled.as_bool() {
+                        return Ok(());
+                    }
+                    mgr.reset_http_status(&tid);
+                    let mut can_back = windows::core::BOOL::default();
+                    let mut can_fwd = windows::core::BOOL::default();
+                    let _ = wv.CanGoBack(&mut can_back);
+                    let _ = wv.CanGoForward(&mut can_fwd);
+                    mgr.record_nav_update(
+                        &tid,
+                        None,
+                        None,
+                        None,
+                        Some(true),
+                        Some(can_back.as_bool()),
+                        Some(can_fwd.as_bool()),
+                        None,
+                    );
+                    Ok(())
+                },
+            ));
+            let _ = core.add_NavigationStarting(&handler, &mut token);
+        }
+
+        // 1b. Source changed: sync address bar URL on SPA pushState/replaceState/hash navigations.
+        {
+            let mgr = manager.clone();
+            let tid = tab_id.clone();
+            let mut token = 0i64;
+            let handler = SourceChangedEventHandler::create(Box::new(
+                move |sender: Option<ICoreWebView2>, _args: Option<ICoreWebView2SourceChangedEventArgs>| {
+                    let Some(wv) = sender else {
+                        return Ok(());
+                    };
+                    let mut source_ptr = PWSTR::null();
+                    let _ = wv.Source(&mut source_ptr);
+                    let url = take_pwstr(source_ptr);
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        let mut can_back = windows::core::BOOL::default();
+                        let mut can_fwd = windows::core::BOOL::default();
+                        let _ = wv.CanGoBack(&mut can_back);
+                        let _ = wv.CanGoForward(&mut can_fwd);
+                        mgr.record_nav_update(
+                            &tid,
+                            Some(url),
+                            None,
+                            None,
+                            None,
+                            Some(can_back.as_bool()),
+                            Some(can_fwd.as_bool()),
+                            None,
+                        );
+                    }
+                    Ok(())
+                },
+            ));
+            let _ = core.add_SourceChanged(&handler, &mut token);
+        }
+
+        // 1c. Navigation completed: title/URL/back/forward/HTTP status & unreachable error page.
         {
             let mgr = manager.clone();
             let tid = tab_id.clone();
@@ -463,15 +544,28 @@ pub fn attach_platform_hooks(
             let _ = controller.add_AcceleratorKeyPressed(&handler, &mut token);
         }
 
-        // 10. Renderer crash isolation (`ProcessFailed`).
+        // 10. Renderer crash isolation (`ProcessFailed`): tear down only on fatal browser/main-frame render exits.
         {
             let mgr = manager.clone();
             let label = format!("{}{}", super::SIDEBAR_WEBVIEW_PREFIX, tab_id);
             let mut token = 0i64;
-            let handler = ProcessFailedEventHandler::create(Box::new(move |_, _| {
-                mgr.on_web_content_process_terminated(&label);
-                Ok(())
-            }));
+            let handler = ProcessFailedEventHandler::create(Box::new(
+                move |_, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
+                    let is_fatal = match args {
+                        Some(ev) => {
+                            let mut kind = Default::default();
+                            ev.ProcessFailedKind(&mut kind)
+                                .map(|_| is_fatal_webview2_process_failure(kind))
+                                .unwrap_or(true)
+                        }
+                        None => true,
+                    };
+                    if is_fatal {
+                        mgr.on_web_content_process_terminated(&label);
+                    }
+                    Ok(())
+                },
+            ));
             let _ = core.add_ProcessFailed(&handler, &mut token);
         }
     });

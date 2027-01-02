@@ -117,27 +117,49 @@ export function formatByteSize(bytes: number): string {
   return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, "")} MB`;
 }
 
-/** Trim any incomplete trailing UTF-8 sequence when slicing a byte buffer. */
+function parseHeaderNonNegativeInt(headers: Headers | undefined, name: string): number | null {
+  const raw = headers?.get(name);
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/** Trim only a genuine truncated trailing multi-byte UTF-8 sequence when slicing a byte buffer.
+ *
+ * Invalid lone continuation bytes, overlong starters, surrogates, and non-UTF-8 bytes (e.g. 0xFF)
+ * are preserved unchanged so strict UTF-8 decoding still rejects corrupt or binary payloads.
+ */
 function trimIncompleteUtf8Tail(bytes: Uint8Array): Uint8Array {
   if (bytes.length === 0) return bytes;
   let idx = bytes.length - 1;
-  // Walk back over continuation bytes (10xxxxxx), at most 3 bytes.
+  // Walk back over trailing continuation bytes (10xxxxxx), at most 3 bytes.
   let continuations = 0;
   while (idx >= 0 && (bytes[idx]! & 0xc0) === 0x80 && continuations < 3) {
     idx -= 1;
     continuations += 1;
   }
-  if (idx < 0) return bytes.subarray(0, 0);
+  if (idx < 0) return bytes;
+
   const lead = bytes[idx]!;
-  let expectedLen = 1;
-  if ((lead & 0x80) === 0x00) expectedLen = 1;
-  else if ((lead & 0xe0) === 0xc0) expectedLen = 2;
-  else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
-  else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
-  else return bytes.subarray(0, idx);
+  let expectedLen = 0;
+  if (lead >= 0xc2 && lead <= 0xdf) expectedLen = 2;
+  else if (lead >= 0xe0 && lead <= 0xef) expectedLen = 3;
+  else if (lead >= 0xf0 && lead <= 0xf4) expectedLen = 4;
+  else return bytes;
 
   const actualLen = bytes.length - idx;
-  return actualLen < expectedLen ? bytes.subarray(0, idx) : bytes;
+  if (actualLen >= expectedLen) return bytes;
+
+  // Validate RFC 3629 second-byte constraints when present so corrupt tails are not masked.
+  if (actualLen >= 2) {
+    const second = bytes[idx + 1]!;
+    if (lead === 0xe0 && second < 0xa0) return bytes;
+    if (lead === 0xed && second >= 0xa0) return bytes;
+    if (lead === 0xf0 && second < 0x90) return bytes;
+    if (lead === 0xf4 && second > 0x8f) return bytes;
+  }
+
+  return bytes.subarray(0, idx);
 }
 
 export type TextPreviewReadResult =
@@ -155,21 +177,68 @@ export type TextPreviewReadResult =
       totalBytes: number | null;
     };
 
+export interface DecodeBoundedUtf8Options {
+  truncated: boolean;
+  totalBytes?: number | null;
+  trimToNewline?: boolean;
+}
+
+/** Decode a bounded UTF-8 byte slice strictly, trimming an incomplete trailing code point on truncation. */
+export function decodeBoundedUtf8Bytes(
+  collected: Uint8Array,
+  opts: DecodeBoundedUtf8Options,
+): TextPreviewReadResult {
+  const { truncated, totalBytes = null, trimToNewline = false } = opts;
+  let view = truncated ? trimIncompleteUtf8Tail(collected) : collected;
+  if (truncated && trimToNewline) {
+    // Cut back to the last newline within the trailing 4 KiB so lines/CSV rows stay intact.
+    const floor = Math.max(0, view.length - 4096);
+    for (let i = view.length - 1; i >= floor; i -= 1) {
+      if (view[i] === 0x0a) {
+        view = view.subarray(0, i);
+        break;
+      }
+    }
+  }
+
+  for (let i = 0; i < view.length; i += 1) {
+    if (view[i] === 0) {
+      return { status: "binary", byteLength: view.byteLength, totalBytes };
+    }
+  }
+
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(view);
+    return {
+      status: "ok",
+      text,
+      truncated,
+      byteLength: collected.byteLength,
+      totalBytes: totalBytes ?? (truncated ? null : collected.byteLength),
+      bytes: collected,
+    };
+  } catch {
+    return { status: "binary", byteLength: view.byteLength, totalBytes };
+  }
+}
+
 /** Read up to `maxBytes` from a fetch Response and decode strictly as UTF-8 text.
  *
- * Cancels the underlying stream once the preview cap is reached and rejects NUL-containing
- * or invalid UTF-8 payloads as binary.
+ * Cancels the underlying stream once the preview cap is reached, honors server-side
+ * `x-crewden-truncated` headers, and rejects NUL-containing or invalid UTF-8 payloads as binary.
  */
 export async function readBoundedTextPreview(
   response: Response,
   maxBytes = TEXT_PREVIEW_MAX_BYTES,
 ): Promise<TextPreviewReadResult> {
-  const contentLengthHeader = response.headers?.get("content-length");
-  const parsedLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : Number.NaN;
-  const totalBytes = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
+  const serverTruncated = response.headers?.get("x-crewden-truncated")?.toLowerCase() === "true";
+  const totalBytes =
+    parseHeaderNonNegativeInt(response.headers, "x-crewden-total-bytes") ??
+    parseHeaderNonNegativeInt(response.headers, "x-crewden-file-size") ??
+    parseHeaderNonNegativeInt(response.headers, "content-length");
 
   let collected: Uint8Array;
-  let truncated = false;
+  let truncated = serverTruncated;
 
   if (response.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
@@ -212,37 +281,11 @@ export async function readBoundedTextPreview(
     }
   }
 
-  let view = truncated ? trimIncompleteUtf8Tail(collected) : collected;
-  if (truncated) {
-    // Cut back to the last newline within the trailing 4 KiB so lines/CSV rows stay intact.
-    const floor = Math.max(0, view.length - 4096);
-    for (let i = view.length - 1; i >= floor; i -= 1) {
-      if (view[i] === 0x0a) {
-        view = view.subarray(0, i);
-        break;
-      }
-    }
-  }
-
-  for (let i = 0; i < view.length; i += 1) {
-    if (view[i] === 0) {
-      return { status: "binary", byteLength: view.byteLength, totalBytes };
-    }
-  }
-
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(view);
-    return {
-      status: "ok",
-      text,
-      truncated,
-      byteLength: collected.byteLength,
-      totalBytes: totalBytes ?? (truncated ? null : collected.byteLength),
-      bytes: collected,
-    };
-  } catch {
-    return { status: "binary", byteLength: view.byteLength, totalBytes };
-  }
+  return decodeBoundedUtf8Bytes(collected, {
+    truncated,
+    totalBytes,
+    trimToNewline: true,
+  });
 }
 
 export interface ParsedDelimitedTable {

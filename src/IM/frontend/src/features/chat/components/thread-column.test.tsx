@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest";
 import { Avatar } from "./avatar";
 import { composerStoreFor, threadDraftKey, writeComposerSnapshot } from "./composer-draft-store";
+import { readComposerSnapshot, setComposerText } from "./composer-test-helpers";
 import { ThreadColumn } from "./thread-column";
 import type { Conversation, Message } from "../chat-types";
 import { createMessage } from "../chat-api";
@@ -77,10 +78,10 @@ it("locates the searched reply, quotes it in the same thread and retries failed 
   expect(document.getElementById(`thread-message-${root.id}`)).toHaveTextContent(root.content);
   fireEvent.click(target.querySelector("button")!);
   const input = screen.getByRole("textbox");
-  fireEvent.change(input, {target: {value: "answer"}});
+  setComposerText(input, "answer");
   fireEvent.submit(input.closest("form")!);
   // 0ms optimistic send immediately clears the composer while keeping the bubble retryable via the clickable red `!`.
-  expect(input).toHaveValue("");
+  expect(readComposerSnapshot(input).draft).toBe("");
   const retryBtn = await screen.findByRole("button", { name: /Retry|重试/i });
   fireEvent.click(retryBtn);
   await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(2));
@@ -106,18 +107,18 @@ it.each([
       renderBody={item => item.content} renderQuote={item => item.content} />,
   ));
   const input = await screen.findByRole("textbox");
-  fireEvent.change(input, {target: {value: "hello"}});
+  setComposerText(input, "hello");
   await act(async () => {
     expect(fireEvent.keyDown(input, {key: "Enter", ...ime})).toBe(true);
     expect(createMessage).not.toHaveBeenCalled();
     fireEvent.keyDown(input, {key: "Enter", keyCode: 13, repeat: true});
   });
   expect(createMessage).not.toHaveBeenCalled();
-  expect(input).toHaveValue("hello");
+  expect(readComposerSnapshot(input).draft).toBe("hello");
 
   fireEvent.keyUp(input, {key: "Enter"});
   fireEvent.keyDown(input, {key: "Enter"});
-  await waitFor(() => expect(input).toHaveValue(""));
+  await waitFor(() => expect(readComposerSnapshot(input).draft).toBe(""));
   expect(createMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     content: "hello", threadRootMessageId: root.id,
   }));
@@ -134,14 +135,15 @@ it("keeps a newer topic draft when an earlier reply is confirmed", async () => {
     renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/>,
   ));
   const input = await screen.findByRole("textbox");
-  fireEvent.change(input, {target: {value: "original"}});
+  setComposerText(input, "original");
   fireEvent.submit(input.closest("form")!);
   const store = composerStoreFor("me"), key = threadDraftKey(group.id, root.id);
   const newer = {...store.get(key)!, draft: "next reply", revision: "newer"};
   act(() => writeComposerSnapshot(store, key, newer, group.id));
   await act(async () => { confirm(message("confirmed")); });
-  expect(input).toBeEnabled();
-  expect(input).toHaveValue("next reply");
+  expect(input).toHaveAttribute("contenteditable", "true");
+  expect(input).not.toHaveAttribute("aria-disabled", "true");
+  expect(readComposerSnapshot(input).draft).toBe("next reply");
 });
 
 it("holds the reading position above the bottom and follows new replies at the bottom", async () => {
@@ -187,14 +189,14 @@ it("restores the draft and quote only in their original topic", async () => {
   const input = await screen.findByRole("textbox");
   expect(input).toHaveFocus();
   fireEvent.click(await screen.findByRole("button", {name: /Reply|回复/}));
-  fireEvent.change(input, {target: {value: "Half a thought"}});
+  setComposerText(input, "Half a thought");
   original.unmount();
 
   const other = open("second-topic");
-  expect(await screen.findByRole("textbox")).toHaveValue("");
+  expect(readComposerSnapshot(await screen.findByRole("textbox")).draft).toBe("");
   other.unmount();
   open(root.id);
-  expect(await screen.findByRole("textbox")).toHaveValue("Half a thought");
+  expect(readComposerSnapshot(await screen.findByRole("textbox")).draft).toBe("Half a thought");
   expect(screen.getByRole("button", {name: /Cancel|取消/})).toBeInTheDocument();
 });
 

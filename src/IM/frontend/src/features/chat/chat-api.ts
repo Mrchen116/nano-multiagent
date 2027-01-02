@@ -468,6 +468,17 @@ export async function deleteConversation(conversationId: string): Promise<void> 
   if (res.status !== 204) throw new Error('deleteConversation expected HTTP 204');
 }
 
+/** Remove a conversation from the current human user's list without affecting history or other participants. */
+export async function hideConversation(conversationId: string): Promise<void> {
+  const request = chatRequest('hideConversation', { params: { conversation_id: conversationId }, body: {} });
+  const res = await authFetch(request.path, request.init);
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw Object.assign(new Error(`hideConversation failed: ${res.status} ${body}`), { status: res.status });
+  }
+  if (res.status !== 204) throw new Error('hideConversation expected HTTP 204');
+}
+
 /** Agent list row shared by the Chat workspace's authoritative agent snapshot. */
 export interface AgentRow {
   agent_id: string;

@@ -9,6 +9,8 @@ import plistlib
 import re
 import shutil
 import signal
+import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -160,7 +162,8 @@ def pressure_reason(active=False, slot_fd=None):
     if reason:
         return reason
     free = shutil.disk_usage(HOME).free / 2**30
-    if free <= (25 if active else 32):
+    # The controller checks the higher floor before admitting a second job.
+    if free < (15 if active else 20):
         return "disk"
     pressure = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=3
@@ -205,7 +208,7 @@ def idle_enough():
         if len(reports) < 4:
             return False
         idle = int(reports[-1].split()[2])
-        return 25 <= idle <= 100
+        return 10 <= idle <= 100
     except (OSError, subprocess.SubprocessError, IndexError, ValueError):
         return False
 
@@ -331,9 +334,13 @@ def _observe(proc, job, sample_pressure):
             publish("guard", "sample " + type(exc).__name__)
             return stopped("sample")
         busy_since = (busy_since or time.monotonic()) if busy else None
-        limit = 40 if job is None else 90
-        too_busy = busy_since is not None and time.monotonic() - busy_since >= limit
-        if too_busy and proc.poll() is None:
+        # Only the one-time simulator warmup has a CPU timeout.
+        if (
+            job is None
+            and busy_since is not None
+            and time.monotonic() - busy_since >= 40
+            and proc.poll() is None
+        ):
             publish("guard", "cpu")
             return stopped("cpu")
         if job and not busy and (BASE / "work/session.env.sync").exists():
@@ -412,6 +419,33 @@ def cleanup(work):
     subprocess.run(["/bin/rm", "-rf", str(work)], check=True, timeout=60)
 
 
+def send_candidate(work, job):
+    """Export only the finished archive, never follow PR-controlled links."""
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(45)
+        client.connect(str(ROOT / "candidate.sock"))
+        client.sendall(job["nonce"].encode())
+        fd = os.open(work, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            archive = os.open(
+                "candidate.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd
+            )
+        finally:
+            os.close(fd)
+        with os.fdopen(archive, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or not 0 < info.st_size <= 2**31
+            ):
+                raise ValueError("invalid candidate")
+            client.sendall(info.st_size.to_bytes(8, "big"))
+            client.sendfile(stream)
+            if client.recv(1) != b"1":
+                raise OSError("incomplete candidate")
+
+
 def execute(job):
     work = BASE / "work"
     pressure = pressure_reason()
@@ -440,6 +474,7 @@ def execute(job):
         path = TOOLS / "out/second.log" if SECOND else OUT / "last.log"
         path.unlink(missing_ok=True)
         with path.open("xb") as log:
+            publish("log-owner", job["nonce"])
             subprocess.run(
                 ["chmod", "-h", "+a", "czj allow read,readattr", str(path)], check=True
             )
@@ -453,6 +488,9 @@ def execute(job):
                 home = work / "home"
                 home.mkdir()
                 env["HOME"] = str(home)
+                if job.get("candidate"):
+                    env["NANO_TASK"] = "candidate"
+                    (work / "commit").write_text(job["candidate"])
             if TASK == "ios":
                 env["NANO_TEMPLATE"] = (STATE / "template-26.4").read_text().strip()
             if (ROOT / ("stop-" + job["nonce"])).exists():
@@ -482,7 +520,7 @@ def execute(job):
                     str(TOOLS / "worker.sb"),
                     "/bin/bash",
                     "-c",
-                    'read -r go && exec /bin/bash "$@"',
+                    'read -r go && exec /usr/bin/nice -n 3 /bin/bash "$@"',
                     "worker",
                     str(TOOLS / "run.sh"),
                     job["sha"],
@@ -506,6 +544,8 @@ def execute(job):
             if group_gone(proc.pid):
                 clean_devices()
                 marker.unlink()
+            if TASK == "desktop" and job.get("candidate") and result == "pass":
+                send_candidate(work, job)
             return result
     finally:
         try:
@@ -520,7 +560,10 @@ def trim_cache():
     cache = BASE / "DerivedData"
     if cache.is_dir():
         size = subprocess.check_output(["du", "-sk", str(cache)]).split()[0]
-        if int(size) > 5 * 1024**2 or shutil.disk_usage(HOME).free <= 32 * 2**30:
+        # Clearing external DerivedData cannot free system disk space.
+        if int(size) > 5 * 1024**2 or (
+            BASE != external_slot(TASK) and shutil.disk_usage(HOME).free < 20 * 2**30
+        ):
             shutil.rmtree(cache)
 
 
@@ -549,6 +592,19 @@ def prepare_desktop_slot():
             old = parent / name
             if old.is_dir() and not old.is_symlink() and not (BASE / name).exists():
                 old.rename(BASE / name)
+
+
+def interrupted_by_guard(job):
+    """Recognize an explicit infrastructure stop only after the process group is gone."""
+    nonce = job["nonce"]
+    reason = OUT / (nonce + ".reason")
+    return (
+        (ROOT / ("stop-" + nonce)).exists()
+        and reason.is_file()
+        and reason.read_text() == "policy"
+        and not (STATE / "group").exists()
+        and not (OUT / nonce).exists()
+    )
 
 
 def main():
@@ -608,6 +664,13 @@ def main():
             job = request()
             if marker.exists():
                 sys.exit("Unconfirmed process group cleanup")
+            # Archive admission has a higher disk floor than an external release.
+            # Only advertise idle after the previous process group is gone.
+            if TASK == "archive":
+                if job or not idle:
+                    (OUT / "idle").unlink(missing_ok=True)
+                else:
+                    publish("idle", str(int(time.time())))
             if job:
                 ready.unlink(missing_ok=True)
                 nonce = job["nonce"]
@@ -620,6 +683,9 @@ def main():
                         result = "fail"
                     if request() == job:
                         publish(nonce, result)
+                elif interrupted_by_guard(job):
+                    # launchd restarted the worker between the guard stop and result write.
+                    publish(nonce, "cloud")
             elif idle and healthy():
                 if TASK != "ios" or (STATE / "template-26.4").is_file():
                     publish("ready", str(int(time.time())))

@@ -1,9 +1,14 @@
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { testAuthUser } from "../../test/auth-user";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  AGENTS_RAIL_WIDTH_STORAGE_KEY,
+  PEOPLE_SIDEBAR_WIDTH_STORAGE_KEY,
+} from "../../hooks/use-resizable-pane-width";
 
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
@@ -56,6 +61,7 @@ describe("PeopleDirectoryPage", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    window.localStorage.clear();
     useAuthStore.getState().clear();
   });
 
@@ -285,5 +291,49 @@ describe("PeopleDirectoryPage", () => {
     expect(screen.queryByTestId("person-row-u-solo")).toBeNull();
     expect(screen.queryByText(/Public PA/i)).toBeNull();
     expect(screen.queryByText(/No matching teammates/i)).toBeNull();
+  });
+
+  it("defaults desktop sidebar to 280px, supports drag/reset independently, and hides splitter on mobile", async () => {
+    window.localStorage.setItem(AGENTS_RAIL_WIDTH_STORAGE_KEY, "360");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          items: [{ person: { user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" }, agents: [] }],
+          next_cursor: null,
+        }),
+      ),
+    );
+
+    const desktop = renderPeoplePage();
+    expect(await screen.findByText("1 members")).toBeVisible();
+    const sidebar = screen.getByTestId("people-sidebar");
+    const splitter = screen.getByTestId("people-sidebar-splitter");
+    expect(sidebar).toHaveStyle({ width: "280px", flexBasis: "280px" });
+
+    fireEvent.pointerDown(splitter, { button: 0, clientX: 280 });
+    fireEvent.pointerMove(window, { clientX: 332 });
+    fireEvent.pointerUp(window);
+    expect(sidebar).toHaveStyle({ width: "332px", flexBasis: "332px" });
+    expect(window.localStorage.getItem(PEOPLE_SIDEBAR_WIDTH_STORAGE_KEY)).toBe("332");
+    expect(window.localStorage.getItem(AGENTS_RAIL_WIDTH_STORAGE_KEY)).toBe("360");
+
+    fireEvent.doubleClick(splitter);
+    expect(sidebar).toHaveStyle({ width: "280px", flexBasis: "280px" });
+    expect(window.localStorage.getItem(PEOPLE_SIDEBAR_WIDTH_STORAGE_KEY)).toBe("280");
+    desktop.unmount();
+
+    // Mobile viewport (< 768px) omits the desktop splitter and inline width.
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    try {
+      renderPeoplePage();
+      expect(await screen.findByText("1 members")).toBeVisible();
+      const mobileSidebar = screen.getByTestId("people-sidebar");
+      expect(screen.queryByTestId("people-sidebar-splitter")).toBeNull();
+      expect(mobileSidebar.style.width).toBe("");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+    }
   });
 });

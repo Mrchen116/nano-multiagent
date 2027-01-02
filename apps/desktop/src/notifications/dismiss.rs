@@ -126,7 +126,7 @@ pub(crate) fn parse_notification_route_target(route: &str) -> NotificationRouteT
 
 /// Lightweight metadata extracted from a delivered OS notification (never stores message body).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DeliveredNotificationMeta {
+pub struct DeliveredNotificationMeta {
     pub scope: String,
     pub route: String,
     pub kind: Option<String>,
@@ -137,7 +137,7 @@ pub(crate) struct DeliveredNotificationMeta {
 impl DeliveredNotificationMeta {
     /// Return true when this banner represents a pending tool permission approval rather than
     /// a regular unread message/mention/reply notification.
-    pub(crate) fn is_permission(&self) -> bool {
+    pub fn is_permission(&self) -> bool {
         self.kind.as_deref() == Some("chat_permission")
             || self.request_id.is_some()
             || self
@@ -149,14 +149,14 @@ impl DeliveredNotificationMeta {
 
 /// Authoritative per-conversation unread breakdown from `/im/v1/sync` or `/im/v1/conversations`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ConversationUnreadSnapshot {
+pub struct ConversationUnreadSnapshot {
     pub has_main_unread: bool,
     pub has_thread_unread: bool,
 }
 
 /// Declarative OS Notification Center dismissal predicate scoped to one `(storage_key, user_id)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DismissFilter {
+pub enum DismissFilter {
     ConversationAll {
         scope: String,
         conversation_id: String,
@@ -185,7 +185,8 @@ pub(crate) enum DismissFilter {
 }
 
 impl DismissFilter {
-    pub(crate) fn scope(&self) -> &str {
+    /// Return the principal notification scope targeted by this dismissal filter.
+    pub fn scope(&self) -> &str {
         match self {
             Self::ConversationAll { scope, .. }
             | Self::ConversationMain { scope, .. }
@@ -196,7 +197,8 @@ impl DismissFilter {
         }
     }
 
-    pub(crate) fn matches(&self, meta: &DeliveredNotificationMeta) -> bool {
+    /// Return whether `meta` should be dismissed by this filter.
+    pub fn matches(&self, meta: &DeliveredNotificationMeta) -> bool {
         if meta.scope != self.scope() {
             return false;
         }

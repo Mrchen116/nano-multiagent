@@ -80,7 +80,11 @@ process.exit(1);
     )
     .unwrap();
     fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
-    fs::write(fake_repo.join("apps/node/lib/cli.js"), "// stub").unwrap();
+    fs::write(
+        fake_repo.join("apps/node/lib/cli.js"),
+        r#"process.stdin.resume(); process.stdin.on('end', () => { process.stdout.write(JSON.stringify({ ok: true, status: 200, data: { ok: true, autostart: true, running: false, active_tasks: 0 } }) + '\n'); });"#,
+    )
+    .unwrap();
     fs::create_dir_all(fake_repo.join("apps/im-server/lib")).unwrap();
     let mock_im_main = format!(
         r#"const http = require('node:http');
@@ -153,7 +157,7 @@ const srv = http.createServer((req, res) => {{
     res.end(JSON.stringify({{ detail: 'not found' }}));
   }});
 }});
-srv.listen(port, '127.0.0.1');
+srv.listen(port, host, () => console.log('IM listening on ' + port));
 process.stdin.resume();
 process.stdin.on('end', () => {{ srv.close(() => process.exit(0)); }});
 process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});

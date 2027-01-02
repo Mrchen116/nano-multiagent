@@ -61,6 +61,23 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP startup retry and
     return raw.trim().split('\n').map(line => JSON.parse(line));
   }
 
+  it.each([
+    ['chosen', 'chosen', 0],
+    ['other', 'chosen', 1],
+  ] as const)('respects ACP currentModelId %s for requested model %s', async (current, model, changes) => {
+    await spawnFakeAgy(`
+      const result = m.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+        : m.method === 'session/new' ? {
+          sessionId: 's', modes: { availableModes: [{ id: 'auto' }] },
+          models: { currentModelId: '${current}' },
+        } : {};
+      emit({ jsonrpc: '2.0', id: m.id, result });
+    `, { model });
+    const requests = (await readFrames()).filter(x => x.frame.method === 'session/set_config_option');
+    expect(requests).toHaveLength(changes);
+    if (changes) expect(requests[0]?.frame.params).toEqual({ sessionId: 's', configId: 'model', value: model });
+  });
+
   it('retries Antigravity startup with a fresh subprocess when degraded session/new omits auto mode', async () => {
     const cli = await spawnFakeAgy(`
       const answer = (id, result) => emit({ jsonrpc: '2.0', id, result });

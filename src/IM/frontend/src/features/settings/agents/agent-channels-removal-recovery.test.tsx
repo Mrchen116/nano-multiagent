@@ -79,14 +79,14 @@ describe("AgentChannelsPanel removal recovery", () => {
       new Error("temporary gateway failure"),
     );
     const queryClient = createTestQueryClient({ mutations: { retry: false } });
-    const view = render(withQueryClient(queryClient, <AgentChannelsPanel agentId="agent-1" nodeStatus="offline" />));
+    const view = render(withQueryClient(queryClient, <AgentChannelsPanel nodeId="node-1" agentId="agent-1" nodeStatus="offline" />));
 
     await screen.findByText("删除未完成");
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
     expect(screen.getByRole("button", { name: "重新尝试应用" })).toBeDisabled();
     expect(apiMocks.retryAgentChannelRemoval).not.toHaveBeenCalled();
 
-    view.rerender(withQueryClient(queryClient, <AgentChannelsPanel agentId="agent-1" nodeStatus="online" />));
+    view.rerender(withQueryClient(queryClient, <AgentChannelsPanel nodeId="node-1" agentId="agent-1" nodeStatus="online" />));
     await waitFor(() => expect(screen.getByRole("button", { name: "重新尝试应用" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
 

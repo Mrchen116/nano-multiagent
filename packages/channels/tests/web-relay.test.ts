@@ -299,3 +299,64 @@ test('supports per-request timeoutMs override without affecting default ackTimeo
   // Subsequent request without timeoutMs still enforces the default 80ms deadline
   await expect(relay.request('pa.node.management', { agent_id: 'pa', action: 'list' })).rejects.toMatchObject({ delivery: 'unknown' });
 });
+
+test('preserves RPC reply request_id under heavy positive clock skew and emits clock_skew_ms diagnostic', async () => {
+  const diagnostics: Array<Record<string, unknown>> = [];
+  let finished!: (value: ProtocolFrame) => void, failed!: (reason: unknown) => void;
+  const response = new Promise<ProtocolFrame>((resolve, reject) => { finished = resolve; failed = reject; });
+  const s = await server((socket, frame) => {
+    if (frame.type === 'node.register') {
+      socket.send(JSON.stringify({
+        type: 'ack',
+        payload: {
+          message_type: 'node.register',
+          request_id: frame.payload.request_id,
+          node_id: 'node',
+          gateway_access_token: 'tok',
+          node_epoch: 1,
+          relay_request_ids: 1,
+          work_sync_http: 1,
+          agent_lifecycle_v1: 1,
+          work_edge_relay: 1,
+          agent_lifecycles: [],
+          server_time_ms: Date.now() - 120_000,
+        },
+      }));
+      // Send a modern frame with timeout_ms, a legacy frame without timeout_ms, and a legacy inspection frame adjusted via observedClockSkewMs.
+      socket.send(JSON.stringify({
+        type: 'node.setup.request',
+        payload: { request_id: 'skew-setup-1', action: 'status', deadline_at: Date.now() - 60_000, timeout_ms: 60_000 },
+      }));
+      socket.send(JSON.stringify({
+        type: 'node.setup.request',
+        payload: { request_id: 'skew-setup-legacy', action: 'status', deadline_at: Date.now() - 120_000 },
+      }));
+      socket.send(JSON.stringify({
+        type: 'node.capabilities.resolve',
+        payload: { request_id: 'skew-inspect-legacy', deadline_at: Date.now() - 60_000 },
+      }));
+      return;
+    }
+    ack(socket, frame, { request_id: frame.payload.request_id });
+  });
+  let completed = 0;
+  const relay = connection(s.url, {
+    onDiagnostic: (event) => diagnostics.push(event as unknown as Record<string, unknown>),
+    onFrame: async frame => {
+      if (frame.type !== 'node.setup.request' && frame.type !== 'node.capabilities.resolve') return;
+      // Yield past timer ticks so an expired serverRequests entry would have been evicted.
+      await pause(30);
+      const reply = frame.type === 'node.setup.request'
+        ? await relay.request('node.setup', { request_id: String(frame.payload.request_id), revision: 'r1' })
+        : await relay.request('node.capabilities', { request_id: String(frame.payload.request_id), capabilities: { tools: [] } });
+      if (++completed === 3) finished(reply);
+    },
+  });
+  await relay.start();
+  await response.catch(failed);
+  expect(relay.clockSkewMs).toBeGreaterThanOrEqual(115_000);
+  expect(diagnostics.some(event => event.event === 'ready' && typeof event.clock_skew_ms === 'number' && event.clock_skew_ms >= 115_000)).toBe(true);
+  const replyIds = s.frames.filter(frame => frame.type === 'node.setup').map(frame => frame.payload.request_id);
+  expect(replyIds).toEqual(expect.arrayContaining(['skew-setup-1', 'skew-setup-legacy']));
+  expect(s.frames.find(frame => frame.type === 'node.capabilities')?.payload.request_id).toBe('skew-inspect-legacy');
+});

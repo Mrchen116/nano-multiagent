@@ -78,7 +78,8 @@ it.each([
   ['owner-id', 'user:owner', undefined, 'owner'],
   ['owner-web', 'conversation:c_owner', {type:'direct',channel:'web',members:[{type:'user',user_id:'owner'},{type:'agent',user_id:'agent-account'}]}, 'owner'],
   ['other-web', 'c_other', {type:'direct',channel:'web',members:[{type:'user',user_id:'other'},{type:'agent',user_id:'agent-account'}]}, 'user'],
-  ['owner-group', 'c_group', {type:'group',channel:'web',members:[{type:'user',user_id:'owner'},{type:'agent',user_id:'agent-account'}]}, 'group'],
+  ['owner-group', 'c_group', {type:'group',channel:'web',name:'产品发布群',members:[{type:'user',user_id:'owner'},{type:'agent',user_id:'agent-account'}]}, 'group'],
+  ['external-group', 'c_ext_group', {type:'group',channel:'web',name:'外部协作群',members:[{type:'user',user_id:'other'},{type:'agent',user_id:'agent-account'}]}, 'group'],
   ['owner-feishu', 'external:owner', {type:'direct',channel:'feishu',owner_recipient:true}, 'owner'],
   ['other-feishu-shadow', 'c_shadow', {type:'direct',channel:'feishu',owner_recipient:false,members:[{type:'user',user_id:'owner'},{type:'agent',user_id:'agent-account'}]}, 'user'],
   ['unmapped-feishu', 'external:unknown', {type:'direct',channel:'feishu'}, 'user'],
@@ -94,7 +95,14 @@ it.each([
     }},onError:()=>{}});
   const call:ProductCall={method:'send_message.context',args:{target,owner_recipient:true},operationId:'review',callId:'send',sessionId:'main',rootSessionId:'main',agentId:'a',ownerId:'owner'};
   try{
-    expect(await product.call(call)).toMatchObject({target,sender:{type:'agent',agent_id:'a'},recipient:{kind:expected}});
+    const resolved = await product.call(call) as { recipient: { kind: string; name?: string; includes_owner?: boolean } };
+    expect(resolved).toMatchObject({target,sender:{type:'agent',agent_id:'a'},recipient:{kind:expected}});
+    if (_label === 'owner-group') {
+      expect(resolved.recipient).toEqual({ kind: 'group', name: '产品发布群', includes_owner: true });
+    } else if (_label === 'external-group') {
+      expect(resolved.recipient).toEqual({ kind: 'group', name: '外部协作群' });
+      expect(resolved.recipient.includes_owner).toBeUndefined();
+    }
     expect(sends).toBe(0);
     await expect(product.call({...call,ownerId:'other'})).rejects.toThrow('identity');
   }finally{await product.stop();inbox.close();store.close();}
@@ -931,6 +939,9 @@ it.each(['mirrored','delayed','unavailable'])('links a confirmed PA owner reply 
     expect(JSON.stringify(sent)).not.toContain('Private reply');
     expect(request).toHaveBeenCalledTimes(1);
     expect(publication).toHaveBeenCalledTimes(evidence==='mirrored'?0:1);
+    const origin=JSON.parse(inbox.publication(call.operationId)!.source!);
+    expect(origin).toMatchObject({text:'Private reply',destination:'c_owner'});
+    expect(origin.turn).toBe(evidence==='unavailable'?undefined:9);
   } finally {await product.stop();inbox.close();store.close();}
 });
 

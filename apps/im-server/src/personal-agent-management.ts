@@ -15,7 +15,7 @@ import {
 } from '@nano/product-contracts';
 import { sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import type { NodeCapabilities, NodeInput } from '@nano/product-contracts/node-rpc';
-import { all, fail, one, type ImContext, type Row } from './context.js';
+import { all, fail, now, one, type ImContext, type Row } from './context.js';
 import { AgentLifecycles, lifecycle } from './agent-lifecycle.js';
 import { allowlistOptions, featureOptions, modelOptions, readNodeCapabilitiesRaw, requireMainRuntime } from './agent-creation.js';
 import {
@@ -417,11 +417,42 @@ function managedAgentPresence(
   };
 }
 
+export const sensitiveTools = new Set(['computer_use', 'bash', 'run_code', 'external_credential', 'dynamic_mcp', 'plugin_manager', 'workflow', 'write', 'edit', 'apply_patch']);
+
+/** Compare effective ownership and sensitive capabilities before accepting a delegated patch. */
+export function managementNeedsApproval(profile: AgentProfileRecord, changes: ParsedAgentChanges): boolean {
+  const previous = fromProfile(profile);
+  const rank = { owner_only: 0, project: 1, team: 2 };
+  return Boolean(
+    changes.collaboration_scope && rank[changes.collaboration_scope] > rank[previous.collaboration_scope]
+    || changes.tool_allowlist?.some(tool => (sensitiveTools.has(tool) || tool.startsWith('mcp__')) && !previous.tool_allowlist.includes(tool))
+    || ['computer_use', 'plugin_management'].some(name => changes.features?.[name] && !previous.features?.[name])
+  );
+}
+
+function requireOperation(operation: string): never {
+  fail(409, { code: 'owner_approval_required', message: `Use crewden request for ${operation}. Only the owner can approve the card.` });
+}
+
+/** Verify that the exception is for this target and follows a still-applicable uncertain result. */
+export function reconnectAttempt(pa: PersonalAgents, binding: Row, profile: AgentProfileRecord, source: string) {
+  const prior = one(pa.db, 'SELECT * FROM pa_reconnect_attempts WHERE binding_id=? AND agent_id=?', binding.binding_id, profile.agent_id);
+  const message = one(pa.db, 'SELECT created_at FROM messages WHERE id=?', source);
+  if (!prior || prior.node_id !== profile.node_id || prior.profile_version !== profile.profile_version
+    || source === prior.source_id || !message || message.created_at < prior.created_at) {
+    fail(409, 'new_owner_message_after_uncertain_verification_required');
+  }
+  pa.ownerMessage(binding, prior.source_id);
+  return prior;
+}
+
 /** Manage owner's other persistent Agents from the bound main PA through IM authority. */
 export class PersonalAgentManagement {
   constructor(
     private readonly pa: PersonalAgents,
     private readonly admitWrite: () => void,
+    // Only the IM operation executor can supply this argument, never a product tool payload.
+    private readonly delegation?: { self?: string; approved: boolean; operationId?: string },
   ) {}
 
   private requireManagedProfile(targetAgentId: string, ownerId: string): AgentProfileRecord {
@@ -437,13 +468,13 @@ export class PersonalAgentManagement {
       ownerId,
     );
     if (!ownedNode) fail(404, 'agent_id not found');
-    if (isPersonalAgent(this.pa.ctx.db, profile.agent_id)) {
+    if (isPersonalAgent(this.pa.ctx.db, profile.agent_id) && this.delegation?.self !== profile.agent_id) {
       fail(403, {
         code: 'personal_agent_self_managed_in_settings',
         message: 'Personal Assistant cannot be viewed or modified through agent_management; use the PA settings page instead.',
       });
     }
-    if (one(this.pa.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', profile.agent_id)) {
+    if (one(this.pa.ctx.db, "SELECT 1 FROM agent_deletions WHERE agent_id=? AND (state!='failed' OR purged=1)", profile.agent_id)) {
       fail(409, {
         code: 'agent_deleting',
         message: 'This Agent is being deleted and cannot be managed.',
@@ -565,10 +596,12 @@ export class PersonalAgentManagement {
     }
   }
 
-  private async executeRoleRpc(
+  /** Read or write duties only through the currently bound, connected target node. */
+  async executeRoleRpc(
     profile: AgentProfileRecord,
     update?: { content: string; version: string | null },
-  ): Promise<{ content: string; version: string | null }> {
+    recovery?: NodeInput<'node.agent.role.request'>['recovery'],
+  ): Promise<{ content: string; version: string | null; recoverable?: boolean }> {
     const ctx = this.pa.ctx;
     const node = profile.node_id;
     const connection = settingsConnection(ctx, profile);
@@ -580,7 +613,7 @@ export class PersonalAgentManagement {
     }
     const command: NodeInput<'node.agent.role.request'> = {
       agent_id: profile.agent_id,
-      ...(update ? { update } : {}),
+      ...(update ? { update } : {}), ...(recovery ? { recovery } : {}),
     };
     const result = await gatewayRequest(ctx, node, 'node.agent.role.request', command);
     const after = readAgentProfile(ctx.db, profile.agent_id, profile.owner_id);
@@ -596,7 +629,7 @@ export class PersonalAgentManagement {
       }
       fail(503, { code: 'role_unavailable', message: 'The current role agreement could not be confirmed.' });
     }
-    return { content: result.role.content, version: result.role.version };
+    return { content: result.role.content, version: result.role.version, recoverable: result.recoverable };
   }
 
   /** Dispatch PA management operations for the owner's other persistent Agents.
@@ -612,7 +645,7 @@ export class PersonalAgentManagement {
     const ownerId = String(binding.owner_id);
     const ownerUserId = String(binding.owner_user_id);
     const paProfile = readAgentProfile(ctx.db, String(binding.agent_id), ownerId);
-    if (paProfile) {
+    if (paProfile && !this.delegation?.self) {
       const paTools: unknown = JSON.parse(paProfile.tool_allowlist_json);
       if (Array.isArray(paTools) && !paTools.includes('agent_management')) {
         fail(403, {
@@ -636,7 +669,7 @@ export class PersonalAgentManagement {
            AND p.node_id IS NOT NULL
            AND p.owner_id=?
            AND NOT EXISTS (SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id)
-           AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=p.agent_id)
+           AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=p.agent_id AND (d.state!='failed' OR d.purged=1))
          ORDER BY p.created_at, p.rowid`,
         ownerId,
       ).filter(row => canAccessSpace(owner, row.space_id));
@@ -760,6 +793,7 @@ export class PersonalAgentManagement {
         // Re-verify PA binding, lifecycle, and direct owner message inside the write queue.
         this.admitWrite();
         const profile = this.requireManagedProfile(targetAgentId, ownerId);
+        if (!this.delegation?.approved && managementNeedsApproval(profile, changes)) requireOperation('agent.update');
         if (profile.work_mode === 'single_thread' && changes.execution_mode) fail(422,'invalid execution_mode');
         if (profile.work_mode === 'single_thread' && changes.worker_policy != null) {
           fail(422, { code: 'invalid_worker_policy', message: 'worker_policy is only supported for global Agents' });
@@ -820,6 +854,7 @@ export class PersonalAgentManagement {
               : {}),
           };
           return normalizeMainRuntimeTransition(candidate, {
+            personal:isPersonalAgent(ctx.db,p.agent_id),
             previousRuntime: prevRuntime, previousExecutionMode: previous.execution_mode,
             explicitFallbacks: changes.model_fallbacks !== undefined && changes.model_fallbacks.length > 0,
             explicitApprovalMode: Object.hasOwn(changes, 'approval_mode') && changes.approval_mode != null,
@@ -847,6 +882,7 @@ export class PersonalAgentManagement {
           });
         }
         requireSettingsNodeOnline(ctx, current);
+        if (!this.delegation?.approved && managementNeedsApproval(current, changes)) requireOperation('agent.update');
         const candidate = candidateFor(current);
         if (candidate.main_runtime !== (current.main_runtime ?? 'dsh')) {
           const catalog = await readNodeCapabilitiesRaw(ctx, current.node_id!, ownerId);
@@ -858,13 +894,23 @@ export class PersonalAgentManagement {
             candidate.default_model = engine.default_model;
           }
         }
-        const updated = await ops.update(current, candidate, ownerId);
+        const updated = await ops.update(current, candidate, ownerId, this.delegation?.operationId);
         const refreshed = readAgentProfile(ctx.db, targetAgentId, ownerId) ?? current;
         return {
           status: 'updated',
           agent: projectManagedAgent(updated),
           urls: buildUrls(ctx, ownerUserId, ownerId, refreshed),
         };
+      });
+    }
+
+    if (args.action === 'restore_role' && this.delegation) {
+      return configurationOperations(ctx).serialized(targetAgentId, async () => {
+        this.admitWrite();
+        const profile = this.requireManagedProfile(targetAgentId, ownerId);
+        const restored = await this.executeRoleRpc(profile, undefined,
+          { action: 'restore', binding_id: binding.binding_id, version: args.expected_role_version });
+        return { status: 'updated', agent_id: targetAgentId, version: restored.version };
       });
     }
 
@@ -884,15 +930,27 @@ export class PersonalAgentManagement {
       return ops.serialized(targetAgentId, async () => {
         this.admitWrite();
         const profile = this.requireManagedProfile(targetAgentId, ownerId);
-        const saved = await this.executeRoleRpc(profile, {
-          content: args.content as string,
-          version: args.expected_role_version as string | null,
-        });
+        const before = await this.executeRoleRpc(profile, undefined, { action: 'check' });
+        this.admitWrite();
+        const content: string = args.content;
+        const version = args.expected_role_version;
+        const canSave = before.recoverable && before.content && before.content.length <= ROLE_MAX_LENGTH
+          && content.trim() && (content !== before.content || before.version !== version);
+        if (before.version !== version && (!canSave || before.content !== content)) {
+          fail(409, { code: 'role_conflict', message: 'The role agreement changed. Reload it before saving.' });
+        }
+        if (!this.delegation?.approved && (!content.trim() || (before.content && !canSave && !content.startsWith(before.content)))) {
+          requireOperation(this.delegation?.self ? 'pa.update_role' : 'agent.update_role');
+        }
+        const saved = before.version === version && before.content === content ? { content, version, recoverable: false } : await this.executeRoleRpc(profile, { content, version }, canSave
+          ? { action: 'save', binding_id: binding.binding_id, request_key: args.source_message_id }
+          : undefined);
         return {
           status: 'updated',
           agent_id: profile.agent_id,
           content: saved.content,
           version: saved.version,
+          ...(saved.recoverable ? { recoverable: true } : {}),
           urls: { settings: buildUrls(ctx, ownerUserId, ownerId, profile).settings },
         };
       });
@@ -1039,7 +1097,11 @@ export class PersonalAgentManagement {
         if (!verify) {
           fail(409, { code: 'agent_node_offline', message: 'The Agent computer is offline. Reconnect it before making changes.' });
         }
+        this.admitWrite();
+        const clearAttempt = () => ctx.db.prepare('DELETE FROM pa_reconnect_attempts WHERE binding_id=? AND agent_id=?')
+          .run(binding.binding_id, targetAgentId);
         if (verify.status === 'failed') {
+          clearAttempt();
           const code = verify.code ?? 'connection_failed';
           return {
             status: 'verification_failed',
@@ -1056,6 +1118,9 @@ export class PersonalAgentManagement {
           const verificationCode: 'timeout' | 'unsupported' =
             verify.status === 'unsupported' ? 'unsupported' : 'timeout';
           if (!forceUnverified) {
+            ctx.db.prepare(`INSERT OR REPLACE INTO pa_reconnect_attempts
+              (binding_id,agent_id,source_id,profile_version,node_id,verification_code,created_at) VALUES (?,?,?,?,?,?,?)`)
+              .run(binding.binding_id, targetAgentId, args.source_message_id, current.profile_version, current.node_id, verificationCode, now());
             return {
               status: 'verification_uncertain',
               agent_id: current.agent_id,
@@ -1063,12 +1128,14 @@ export class PersonalAgentManagement {
               verification_code: verificationCode,
               message:
                 verificationCode === 'timeout'
-                  ? "Runtime verification timed out; the engine was not reconnected. If the owner explicitly approves retrying without verification, retry reconnect with force_unverified=true using the owner's new confirmation source_message_id."
-                  : "This runtime does not support automatic verification; the engine was not reconnected. If the owner explicitly approves retrying without verification, retry reconnect with force_unverified=true using the owner's new confirmation source_message_id.",
+                  ? "Runtime verification timed out; the engine was not reconnected. If the owner explicitly approves retrying without verification, request agent.reconnect via crewden using the owner's new confirmation source_message_id for a private approval card."
+                  : "This runtime does not support automatic verification; the engine was not reconnected. If the owner explicitly approves retrying without verification, request agent.reconnect via crewden using the owner's new confirmation source_message_id for a private approval card.",
               can_force: true,
               urls,
             };
           }
+          if (!this.delegation?.approved) requireOperation('agent.reconnect');
+          reconnectAttempt(this.pa, binding, current, args.source_message_id);
           forced = true;
         } else if (verify.status !== 'verified') {
           return {
@@ -1091,6 +1158,7 @@ export class PersonalAgentManagement {
           };
         }
 
+        clearAttempt();
         // Re-verify PA binding, lifecycle, and node readiness before executing the live reconnect.
         this.admitWrite();
         const latestProfile = this.requireManagedProfile(targetAgentId, ownerId);

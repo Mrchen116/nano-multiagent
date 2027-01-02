@@ -77,16 +77,20 @@ export function resolveChannelShareOrigin(
   return { origin: null, activeChannel: null };
 }
 
-/** Build the canonical registration URL from a reachable origin, invite code, and optional target agent. */
+/** Build the canonical registration URL from a reachable origin, invite code, optional target agent, and optional display team name. */
 export function buildSoloInviteUrl(
   origin: string | null,
   inviteCode: string | null | undefined,
   agentId?: string | null,
+  teamName?: string | null,
 ): string | null {
   if (!origin || !inviteCode) return null;
   const trimmedOrigin = origin.replace(/\/+$/, "");
-  const base = `${trimmedOrigin}/register?invite=${encodeURIComponent(inviteCode)}`;
-  return agentId ? `${base}&agent=${encodeURIComponent(agentId)}` : base;
+  let url = `${trimmedOrigin}/register?invite=${encodeURIComponent(inviteCode)}`;
+  if (agentId) url += `&agent=${encodeURIComponent(agentId)}`;
+  const trimmedTeam = teamName?.trim();
+  if (trimmedTeam) url += `&team=${encodeURIComponent(trimmedTeam)}`;
+  return url;
 }
 
 /** Build the WYSIWYG invitation message shown in the modal and copied to the clipboard. */
@@ -340,6 +344,7 @@ export function useSoloTeamInvite(open: boolean, zh: boolean) {
         resolved.origin,
         latestHosting.invite_code,
         params.contextAgentId,
+        targetName,
       );
       if (!inviteUrl) {
         throw new Error(zh ? "生成邀请链接失败，请重试。" : "Failed to generate invite link. Please retry.");

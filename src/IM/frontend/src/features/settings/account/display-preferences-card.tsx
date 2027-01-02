@@ -19,7 +19,7 @@ import {
 } from "../../../i18n";
 
 /** Settings card hosting interface language (Web & Desktop) and machine-local display zoom (Desktop only). */
-export function DisplayPreferencesCard() {
+export function DisplayPreferencesCard({ hideHeader = false }: { hideHeader?: boolean } = {}) {
   const { t } = useTranslation();
   const desktop = isDesktopClient();
   const [preference, setPreference] = useState<LanguagePreference>(() => getLanguagePreference());
@@ -48,19 +48,21 @@ export function DisplayPreferencesCard() {
 
   return (
     <section
-      className="settings-card settings-section max-sm:!gap-3 max-sm:!p-4"
+      className={`settings-card settings-section max-sm:!gap-3 max-sm:!p-4${hideHeader ? " settings-section-compact" : ""}`}
       data-testid="display-preferences-card"
     >
-      <header>
-        <h2>{t("settings.account.display.heading")}</h2>
-        <p>
-          {t(
-            desktop
-              ? "settings.account.display.subtitleDesktop"
-              : "settings.account.display.subtitleWeb",
-          )}
-        </p>
-      </header>
+      {!hideHeader && (
+        <header>
+          <h2>{t("settings.account.display.heading")}</h2>
+          <p>
+            {t(
+              desktop
+                ? "settings.account.display.subtitleDesktop"
+                : "settings.account.display.subtitleWeb",
+            )}
+          </p>
+        </header>
+      )}
       <div className="settings-section-content">
         <div className="settings-row">
           <div>

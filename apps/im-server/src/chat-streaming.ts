@@ -19,6 +19,8 @@ interface Ports<C extends ChatConnection> {
   groupReply(messageId:string, options?:{deferDelivery?:boolean}):Array<{relay_task_id:string;target_node_id:string;payload_json:string;conversation_id:string}>|void;
   /** Broadcast a frame whose durable event already committed. */
   publishCommitted(frame:MessageEventFrame):void;
+  /** Broadcast post-commit `conversation.unhidden` notices to awakened users. */
+  publishUnhidden?(conversationId:string, userIds:string[]):void;
   /** Wake active PA bindings after a committed non-delta event. */
   wakePersonalEvent?(eventId:number):void;
   /** Notify thread title distiller after a committed completed thread reply. */
@@ -94,18 +96,19 @@ export class ChatStreaming<C extends ChatConnection> {
     let event:ChatEvent;
     switch(p.kind) {
       case 'message_completed': {
-        const { frame, relays } = transaction(this.db, () => {
-          records.complete(m, p);
+        const { frame, relays, unhiddenUserIds } = transaction(this.db, () => {
+          const unhidden = records.complete(m, p);
           const completed = records.message(m.id);
           const completionEvent: ChatEvent = { type: 'message.completed', data: { ...completed, content: p.final_content ?? m.content } };
           const committedFrame = records.chatEvent(m.conversation_id, m.id, completionEvent, p.delivery_status ?? 'completed', false);
           const enqueued = completed.delivery_status === 'completed'
             ? (ports.groupReply(m.id, { deferDelivery: true }) ?? [])
             : [];
-          return { frame: committedFrame, relays: enqueued };
+          return { frame: committedFrame, relays: enqueued, unhiddenUserIds: unhidden };
         });
         ports.observeEnd?.(m.sender.id,m.id,p.execution_outcome,p.execution_error,p.elapsed_ms);
         ports.publishCommitted(frame);
+        if (unhiddenUserIds.length) ports.publishUnhidden?.(m.conversation_id, unhiddenUserIds);
         ports.wakePersonalEvent?.(frame.event_id);
         if (m.thread_root_message_id && (p.delivery_status ?? 'completed') === 'completed') {
           ports.onThreadReply?.(m.id);

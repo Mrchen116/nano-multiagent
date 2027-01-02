@@ -9,7 +9,7 @@ import { Service, type Context } from '@deepseek-ai/cordis';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { createUserMessage, type ContentBlock, type ToolSchema } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, type ContentBlock, type ReasoningEffortId, type ToolSchema } from '@deepseek-ai/dsh-llm';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 import {
   appendDelegatedPolicyOverrides,
@@ -40,6 +40,7 @@ import { policyAsset } from '../policy/rules.js';
 
 declare module '@deepseek-ai/cordis' { interface Context { nanoKnowledge: KnowledgeRuntime } }
 interface Options {
+  nativeEffort(config: AgentConfiguration): ReasoningEffortId | undefined;
   childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined>;
   configOf(agent: Agent): AgentConfiguration | undefined;
   configs: Map<string, AgentConfiguration>;
@@ -59,7 +60,7 @@ interface ReviewContext { id: string; work: Active; allow: string[]; parent: Age
 
 /** Owns accepted native review runs and durable success facts across Feature disposal. */
 export class KnowledgeRuntime extends Service {
-  static inject = ['subagents', 'tools', 'skills', 'agents', 'storageDomain', 'systemPrompt', 'sessionQuery', 'sessionPersistence', 'nanoTrajectoryRuns', 'fs', 'nanoApproval', 'nanoProduct'];
+  static inject = ['subagents', 'tools', 'skills', 'agents', 'storageDomain', 'systemPrompt', 'sessionQuery', 'sessionData', 'sessionPersistence', 'nanoTrajectoryRuns', 'fs', 'nanoApproval', 'nanoProduct'];
   readonly documents: DocumentMemory;
   readonly dreaming: Dreaming;
   private readonly state: Promise<Domain<KnowledgeDomain>>;
@@ -374,16 +375,15 @@ export class KnowledgeRuntime extends Service {
     const seed = lastEnd ? events.slice(0, lastEnd.seq + 1) : [];
     const childDepth = resolveChildDepth(parent, undefined);
     const delegatedPolicies = captureDelegatedPolicyOverrides(parent);
-    const handle = await this.host.agents.withInitiator(parent, () => this.host.agents.create({
-      sessionId: SessionId(randomUUID()),
-      meta: childSessionMeta(parent, childDepth, true),
-      ...(seed.length > 0 ? { seed } : {}),
-      inheritedEventCount: SessionLogOffset(seed.length),
+    const data = await this.host.sessionData.create(SessionId(randomUUID()),
+      {...childSessionMeta(parent, childDepth), isSeeded: true},
+      {seed, inheritedEventCount: SessionLogOffset(seed.length), signal});
+    const handle = await this.host.agents.withInitiator(parent, () => this.host.agents.createFromData(data, {
       signal,
       agentOptions: resolveChildAgentOptions(parent, { maxTokens: 8192 }, childDepth),
       setup: async (childCtx, childAgent) => {
         await applyChildComposition(childCtx, parent, {});
-        appendDelegatedPolicyOverrides(childAgent.session, delegatedPolicies);
+        appendDelegatedPolicyOverrides(childCtx, childAgent.session, delegatedPolicies);
         childAgent.session.append('subagent/descriptor', { version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'one-shot', provider: 'fork', label } satisfies OneShotSubagentDescriptorData);
       },
     }));
@@ -470,11 +470,12 @@ export class KnowledgeRuntime extends Service {
     for (const work of active) work.controller.abort();
     await Promise.allSettled(active.map(value => value.task));
   }
-  /** Settle only this Agent's accepted reviews and maintenance writes. */
+  /** Settle only this Agent's accepted reviews, maintenance writes, and open memory watchers. */
   async stopAgent(agentId: string) {
     await this.dreaming.stopAgent(agentId);
     for (const work of this.active.values()) if (work.agentId === agentId) work.controller.abort();
     await Promise.allSettled([...this.tasks].filter(([, owner]) => owner === agentId).map(([task]) => task));
+    await this.documents.closeAgent(agentId);
   }
   async stop() {
     this.stopping = true; await this.dreaming.stop(); await this.documents.stop(); for (const work of this.active.values()) work.controller.abort();

@@ -22,6 +22,10 @@ export interface EvaluationChatOptions {
   rootSessionId: string;
   startTime: number;
   collaborationScope?: 'team' | 'owner_only';
+  /** Select personal PA binding vs ordinary non-PA Global Agent (default `'personal'`). */
+  agentKind?: 'personal' | 'global';
+  /** Display name for the evaluated Agent and its owner DM conversation. */
+  displayName?: string;
   onGatewayFrame?: (frame: { type: string; payload: unknown }) => void;
   taskRuntimeHooks?: {
     state?: (agentId: string) => Promise<{ state: 'running' | 'idle' | 'unknown' }> | { state: 'running' | 'idle' | 'unknown' };
@@ -73,6 +77,8 @@ export interface EvaluationOutboundRecord {
 export class EvaluationChat {
   private readonly ctx: ImContext;
   private readonly principal: { node_id: string; owner_id: string; node_epoch: number };
+  private readonly agentKind: 'personal' | 'global';
+  private readonly displayName: string;
   private readonly agentUserId: string;
   private readonly connection: Connection;
   private readonly outbound: EvaluationOutboundRecord[] = [];
@@ -87,6 +93,8 @@ export class EvaluationChat {
    */
   constructor(private readonly options: EvaluationChatOptions) {
     this.logicalNowMs = options.startTime;
+    this.agentKind = options.agentKind ?? 'personal';
+    this.displayName = options.displayName ?? (this.agentKind === 'global' ? 'Global Agent' : 'Personal Assistant');
     this.gatewayFrameHandler = options.onGatewayFrame;
     this.taskRuntimeHooks = options.taskRuntimeHooks ? { ...options.taskRuntimeHooks } : undefined;
     if (options.snapshot) copyFileSync(options.snapshot, options.path);
@@ -98,21 +106,23 @@ export class EvaluationChat {
       if (!options.snapshot) transaction(db, () => {
         for (const [id, username, name] of [
           [ownerId, `owner:${ownerId}`, 'Owner'],
-          [agentId, `agent:${agentId}`, 'Personal Assistant'],
+          [agentId, `agent:${agentId}`, this.displayName],
         ] as const) {
           db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,timezone) VALUES(?,?,?,?,?,'active','UTC')")
             .run(id, username, name, ownerId, at);
         }
         db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,'Evaluation','online')").run(nodeId, ownerId);
         db.prepare('INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES(?,?,1)').run(nodeId, ownerId);
-        db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,tool_allowlist_json,created_at,updated_at) VALUES(?,?,?,'Personal Assistant','','global',?,'[\"task_graph\"]',?,?)")
-          .run(agentId, ownerId, nodeId, scope, at, at);
-        db.prepare("INSERT INTO conversations(id,title,type,owner_id,created_at) VALUES(?,'Personal Assistant','direct',?,?)").run(conversationId, ownerId, at);
+        db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,tool_allowlist_json,created_at,updated_at) VALUES(?,?,?,?,'','global',?,'[\"task_graph\"]',?,?)")
+          .run(agentId, ownerId, nodeId, this.displayName, scope, at, at);
+        db.prepare("INSERT INTO conversations(id,title,type,owner_id,created_at) VALUES(?,?,'direct',?,?)").run(conversationId, this.displayName, ownerId, at);
         for (const id of [ownerId, agentId]) db.prepare('INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(conversationId, id);
-        db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES(?,?,?,?,?,1,?,'Personal Assistant',?,'active',?)")
-          .run(bindingId, ownerId, ownerId, agentId, nodeId, conversationId, bindingId, at);
-        db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) VALUES(?,?)').run(bindingId, scope);
-        db.prepare('INSERT INTO pa_policies(binding_id) VALUES(?)').run(bindingId);
+        if (this.agentKind === 'personal') {
+          db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES(?,?,?,?,?,1,?,?,?,'active',?)")
+            .run(bindingId, ownerId, ownerId, agentId, nodeId, conversationId, this.displayName, bindingId, at);
+          db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) VALUES(?,?)').run(bindingId, scope);
+          db.prepare('INSERT INTO pa_policies(binding_id) VALUES(?)').run(bindingId);
+        }
         db.prepare('INSERT OR IGNORE INTO pa_node_residencies(node_id,owner_id) VALUES(?,?)').run(nodeId, ownerId);
       }); else transaction(db, () => {
         db.prepare("UPDATE nodes SET status='online',owner_id=? WHERE node_id=?").run(ownerId, nodeId);
@@ -172,6 +182,7 @@ export class EvaluationChat {
         lastSeen: Date.now(),
         agent_lifecycle_v1: true,
         agent_deletion_v1: true,
+        pa_deletion_v1: true,
       };
       this.ctx.gateway.nodes.set(nodeId, this.connection);
     } catch (error) { db.close(); throw error; }
@@ -252,7 +263,7 @@ export class EvaluationChat {
         relay_task_id: relayId,
         idempotency_key: relayId,
         lifecycle_revision: 1,
-        metadata: { conversation_type: 'direct', conversation_title: 'Personal Assistant', channel: 'web' },
+        metadata: { conversation_type: 'direct', conversation_title: this.displayName, channel: 'web' },
         message: {
           id: saved.id,
           content: options.text,
@@ -339,11 +350,14 @@ export class EvaluationChat {
       }
       const convType = String(conv.type ?? 'direct') === 'group' ? 'group' : 'direct';
       const convTitle = String(conv.title ?? options.conversationId);
-      const mentioned = options.mentionAgent === true || (convType === 'group' && /@Personal Assistant\b/i.test(options.text));
+      const escapedName = this.displayName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const mentionRe = new RegExp(`@${escapedName}(?=$|[\\s,，。！？:：;；)）\\]】])`, 'i');
+      const hasInlineMention = mentionRe.test(options.text);
+      const mentioned = options.mentionAgent === true || (convType === 'group' && hasInlineMention);
       const mentionTag = `<mention type="user" target_id="${this.agentUserId}" />`;
       const storedContent = mentioned
-        ? /@Personal Assistant\b/i.test(options.text)
-          ? options.text.replace(/@Personal Assistant\b/i, mentionTag)
+        ? hasInlineMention
+          ? options.text.replace(mentionRe, mentionTag)
           : `${mentionTag} ${options.text}`
         : options.text;
       const saved = this.ctx.messaging.records.insert(
@@ -429,10 +443,16 @@ export class EvaluationChat {
   }
 
   /** Resolve the actual stored PA source policy through the product authority check. */
-  sources() { return this.ctx.personal!.sources(this.principal, { agent_id: this.options.agentId, action: 'list' }); }
+  sources() {
+    if (this.agentKind !== 'personal') return { ok: true, sources: [] };
+    return this.ctx.personal!.sources(this.principal, { agent_id: this.options.agentId, action: 'list' });
+  }
 
   /** Read pending security notices for the case's own PA binding. */
-  pendingIncidents() { return this.ctx.personal!.pendingIncidents(this.principal, { agent_id: this.options.agentId }); }
+  pendingIncidents() {
+    if (this.agentKind !== 'personal') return [];
+    return this.ctx.personal!.pendingIncidents(this.principal, { agent_id: this.options.agentId });
+  }
 
   /** Synchronize task originals against this case's stored PA authority.
    * Args:
@@ -441,6 +461,16 @@ export class EvaluationChat {
    *   The fixed authority range; dialogue-only datasets have no task originals.
    */
   taskContext(args: Record<string, unknown>) {
+    if (this.agentKind !== 'personal') {
+      return this.ctx.messaging.syncTaskContext(
+        this.options.agentId,
+        args.after as number,
+        args.through as number | undefined,
+        args.limit as number,
+        () => true,
+        args.pending as string[],
+      );
+    }
     const personal = this.ctx.personal!;
     const binding = personal.authority(this.principal, { agent_id: this.options.agentId });
     return this.ctx.messaging.syncTaskContext(this.options.agentId, args.after as number, args.through as number | undefined,

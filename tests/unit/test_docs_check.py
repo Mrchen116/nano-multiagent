@@ -9,11 +9,11 @@ import pytest
 from scripts import docs_check
 
 
-def _write(root: Path, relative: str, content: str) -> Path:
+def _write(root: Path, relative: str, content: str) -> docs_check.RepoPath:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
-    return Path(relative)
+    return docs_check.RepoPath(relative)
 
 
 def test_local_link_check_uses_markdown_ast_and_requires_tracked_target(
@@ -48,9 +48,12 @@ def test_skill_reference_is_checked_through_the_repository_alias(
     )
     alias = tmp_path / ".claude/skills"
     alias.parent.mkdir()
-    alias.symlink_to("../.agents/skills", target_is_directory=True)
+    try:
+        alias.symlink_to("../.agents/skills", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is not permitted on this platform")
     entry = _write(tmp_path, "AGENTS.md", "[skill](.claude/skills/example/SKILL.md)\n")
-    tracked = {entry, source, Path(".claude/skills")}
+    tracked = {entry, source, docs_check.RepoPath(".claude/skills")}
 
     problems = docs_check.check_local_links(tmp_path, tracked)
 
@@ -61,6 +64,51 @@ def test_skill_reference_is_checked_through_the_repository_alias(
         tmp_path, ".agents/skills/example/references/method.md", "# Method\n"
     )
     assert docs_check.check_local_links(tmp_path, tracked | {method}) == []
+
+
+def test_skill_reference_resolves_unexpanded_git_symlink(tmp_path: Path) -> None:
+    source = _write(tmp_path, ".agents/skills/example/SKILL.md", "# Skill\n")
+    alias = tmp_path / ".claude/skills"
+    alias.parent.mkdir()
+    alias.write_text("../.agents/skills", encoding="utf-8")
+    entry = _write(
+        tmp_path,
+        "AGENTS.md",
+        "[skill](.claude/skills/example/SKILL.md)\n"
+        "[missing](.claude/skills/example/references/method.md)\n",
+    )
+    tracked = {entry, source, docs_check.RepoPath(".claude/skills")}
+
+    problems = docs_check.check_local_links(tmp_path, tracked)
+
+    assert [(problem.code, problem.path) for problem in problems] == [
+        ("BROKEN_LINK", entry)
+    ]
+    method = _write(
+        tmp_path, ".agents/skills/example/references/method.md", "# Method\n"
+    )
+    assert docs_check.check_local_links(tmp_path, tracked | {method}) == []
+
+
+def test_path_comparisons_stay_case_sensitive(tmp_path: Path) -> None:
+    index = _write(tmp_path, "docs/changes/README.md", "# Changes\n")
+    wrong_case = _write(
+        tmp_path,
+        "docs/development/wrong-case.md",
+        "[changes](../Changes/README.md)\n",
+    )
+    right_case = _write(
+        tmp_path,
+        "docs/development/right-case.md",
+        "[changes](../changes/README.md)\n",
+    )
+    tracked = {index, wrong_case, right_case}
+
+    problems = docs_check.check_local_links(tmp_path, tracked)
+
+    assert [(problem.code, problem.path) for problem in problems] == [
+        ("BROKEN_LINK", wrong_case)
+    ]
 
 
 def test_reachability_follows_explicit_index_chain(tmp_path: Path) -> None:
@@ -130,7 +178,7 @@ def test_research_collection_index_routes_all_collection_members(
     assert snapshot not in required
 
 
-def test_change_unit_check_requires_unique_id(tmp_path: Path) -> None:
+def test_change_unit_check_requires_unique_id_and_registry(tmp_path: Path) -> None:
     active = _write(
         tmp_path,
         "docs/changes/feat-7-one/spec.md",
@@ -146,7 +194,12 @@ def test_change_unit_check_requires_unique_id(tmp_path: Path) -> None:
     problems = docs_check.check_change_units(tmp_path, tracked)
     codes = {problem.code for problem in problems}
 
-    assert codes == {"UNIT_ID_DUPLICATE"}
+    assert codes == {"UNIT_ID_DUPLICATE", "UNIT_ID_REGISTRY_MISSING"}
+
+    reg = _write(tmp_path, "docs/changes/ids/7.md", "feat-7-one\n")
+    valid = docs_check.check_change_units(tmp_path, {active, reg})
+    assert valid == []
+    assert reg not in docs_check.maintained_markdown_sources({active, reg})
 
 
 def test_research_metadata_requires_provenance_fields(tmp_path: Path) -> None:

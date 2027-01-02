@@ -2,7 +2,7 @@
 
 ## 环境和安装
 
-前后端统一推荐 Node.js 24.22.1 LTS（最低安全版本范围见 package.json）和 pnpm 11.7.0；Python 3.11+ 用于文档、迁移辅助与黑盒测试。使用已有 `.venv`，无需为 worktree 复制环境。后端、前端与安装包 CI 均使用 24.22.1。
+前后端统一推荐 Node.js 24.22.3 LTS（最低安全版本范围见 package.json）和 pnpm 11.7.0；Python 3.11+ 用于文档、迁移辅助与黑盒测试。使用已有 `.venv`，无需为 worktree 复制环境。后端、前端与安装包 CI 均使用 24.22.3。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -13,7 +13,7 @@ npm --prefix src/IM/frontend ci
 npm --prefix src/IM/frontend run build
 ```
 
-Air/Mini 已安装的固定 Node 可通过 `PATH="$HOME/.local/share/nano-runtime/node-v24.22.1-darwin-arm64/bin:$PATH"` 使用；Python 辅助命令将当前开发主仓 `.venv/bin` 放到 PATH 前部。先用下面的 check 核对实际版本，不以全局默认 Node/Python 代替。
+若 Air 或 Mini 的开发环境已在固定目录安装该版本，可用 `export PATH="$HOME/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/bin:$PATH"`。将当前开发主仓的 `.venv/bin` 放在 PATH 前部，运行下面的 check 核对实际版本和路径。Mini CI 的独立只读工具链按[安装顺序](testing.md#安装顺序)另行同步。
 
 ## 本机开发配置
 

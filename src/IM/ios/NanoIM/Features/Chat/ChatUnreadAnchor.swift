@@ -24,6 +24,7 @@ struct ChatUnreadAnchorState: Equatable, Sendable {
     private(set) var scopeKey: String = ""
     private(set) var phase: ChatUnreadAnchorPhase = .idle
     private(set) var entryFirstUnreadID: String?
+    private(set) var entryUnreadConsumed: Bool = false
     private(set) var awaitingServerMetadata: Bool = false
     private(set) var settling: Bool = false
     private(set) var pagesRequested: Int = 0
@@ -46,6 +47,7 @@ struct ChatUnreadAnchorState: Equatable, Sendable {
     mutating func reset(scopeKey: String, expectingUnread: Bool, hasExplicitTarget: Bool) {
         self.scopeKey = scopeKey
         self.entryFirstUnreadID = nil
+        self.entryUnreadConsumed = false
         self.pagesRequested = 0
         self.lastRequestedOldestID = nil
         self.settling = false
@@ -83,6 +85,21 @@ struct ChatUnreadAnchorState: Equatable, Sendable {
         settling = false
     }
 
+    /// Place a single reading-bookmark divider above the first newly arrived peer message
+    /// when the user is browsing history or the app is inactive. Never hijacks scroll.
+    mutating func recordLiveUnreadBookmark(_ messageID: String) {
+        guard !messageID.isEmpty, entryFirstUnreadID == nil else { return }
+        entryUnreadConsumed = true
+        entryFirstUnreadID = messageID
+    }
+
+    /// Clear the active reading-bookmark divider (e.g. after the user sends a new message)
+    /// without allowing the initial entry unread ID to resurrect on future evaluations.
+    mutating func clearBookmark() {
+        entryUnreadConsumed = true
+        entryFirstUnreadID = nil
+    }
+
     /// Evaluate the next one-shot action given server unread metadata and currently loaded message IDs.
     mutating func evaluate(
         firstUnreadMessageID: String?,
@@ -95,8 +112,9 @@ struct ChatUnreadAnchorState: Equatable, Sendable {
         if serverHydrated {
             awaitingServerMetadata = false
         }
-        // Passively latch divider once per visit even if user scrolled early during cached first paint.
-        if let firstUnreadMessageID, entryFirstUnreadID == nil {
+        // Passively latch entry divider at most once per visit even if user scrolled early during cached first paint.
+        if !entryUnreadConsumed, let firstUnreadMessageID, entryFirstUnreadID == nil {
+            entryUnreadConsumed = true
             entryFirstUnreadID = firstUnreadMessageID
         }
         // Terminal states are strictly irreversible for the remainder of this visit.
@@ -104,6 +122,7 @@ struct ChatUnreadAnchorState: Equatable, Sendable {
             return .none
         }
         if serverHydrated && firstUnreadMessageID == nil {
+            entryUnreadConsumed = true
             phase = .skipped
             settling = false
             return .none
@@ -130,6 +149,7 @@ struct ChatUnreadAnchorState: Equatable, Sendable {
         }
         if !isLoadingOlder, let fallbackID = loadedMessageIDs.first {
             // Bounded paging exhausted: anchor honestly to earliest loaded message.
+            entryUnreadConsumed = true
             entryFirstUnreadID = fallbackID
             phase = .anchored
             settling = true

@@ -570,6 +570,7 @@ struct AgentWorkTurnView: View {
     }
     private func workItem(_ item: AgentWorkItem, previewSource: WorkDelivery?) -> some View {
         AgentWorkItemView(client: client, agentID: agentID, item: item, sessions: sessions, online: online, canManage: canManage, onOpenChat: onOpenChat,
+            turnActive: active,
             excerpt: previewSource != nil && WorkDelivery(item) == previewSource ? preview : nil)
             .task(id: item.execution_links_pending == true ? headUpdate : 0) {
                 // A dispatch can precede its worker’s first readable record.
@@ -729,6 +730,7 @@ private struct WorkInlineDisclosure: DisclosureGroupStyle {
 struct AgentWorkItemView: View {
     let client: IMClient; let agentID: String; let item: AgentWorkItem; let sessions: [AgentWorkSession]
     let online: Bool; let canManage: Bool; let onOpenChat: @MainActor (String) -> Void
+    var turnActive: Bool = false
     private var p: [String: JSONValue] { item.payload }
     private func text(_ key: String) -> String { p[key]?.agentString ?? "" }
     var excerpt: String?
@@ -863,7 +865,13 @@ struct AgentWorkItemView: View {
     private var otherActivity: some View {
         VStack(alignment: .leading, spacing: 8) {
             if item.kind == "permission" {
-                AgentWorkPermissionView(payload: p)
+                AgentWorkPermissionView(
+                    payload: p,
+                    isActivePending: turnActive && online,
+                    canManage: canManage,
+                    client: client,
+                    onOpenChat: onOpenChat
+                )
             } else if ["message", "message_delta", "text_delta", "assistant_message", "thinking", "thinking_delta", "reasoning"].contains(item.kind) {
                 let isThinkingOnly = ["thinking", "thinking_delta", "reasoning"].contains(item.kind)
                 if !text("reasoning_content").isEmpty {
@@ -1074,14 +1082,104 @@ func agentWorkStatus(_ status: String) -> String {
 
 struct AgentWorkPermissionView: View {
     let payload: [String: JSONValue]
+    var isActivePending: Bool = false
+    var canManage: Bool = false
+    var client: IMClient? = nil
+    var onOpenChat: (@MainActor (String) -> Void)? = nil
+    @State private var showRaw = false
+
     private var status: String { payload["status"]?.agentString ?? "pending" }
+    private var isPending: Bool { status == "pending" }
+    private var isHistoricalPending: Bool { isPending && !isActivePending }
+    private var presentation: PermissionPresentation { presentPermissionPayload(payload) }
+    private var conversationID: String? {
+        let raw = payload["conversation_id"]?.agentString.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? nil : raw
+    }
+    private var messageID: String? {
+        let raw = payload["message_id"]?.agentString.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? nil : raw
+    }
+
+    private var statusSymbol: String {
+        if isHistoricalPending { return "clock" }
+        switch presentation.statusTone {
+        case "allowed": return "checkmark.circle.fill"
+        case "denied": return "xmark.circle.fill"
+        case "timed_out": return "clock.badge.exclamationmark"
+        case "submitted": return "clock.arrow.circlepath"
+        case "neutral": return "slash.circle"
+        default: return "lock.shield"
+        }
+    }
+
+    private var statusColor: Color {
+        if isHistoricalPending { return NanoTheme.muted }
+        switch presentation.statusTone {
+        case "allowed": return .green
+        case "denied": return .red
+        case "timed_out", "pending": return .orange
+        case "submitted": return NanoTheme.accent
+        default: return NanoTheme.muted
+        }
+    }
+
+    private var displayStatusLabel: String {
+        if isPending {
+            if isActivePending {
+                return canManage ? L("等待确认", "Action needed") : L("待负责人审批", "Awaiting owner approval")
+            }
+            return L("历史未结算审批记录", "Unsettled historical approval")
+        }
+        return presentation.statusLabel
+    }
+
     var body: some View {
+        let viewModel = presentation
         VStack(alignment: .leading, spacing: 8) {
-            Label(payload["tool_name"]?.agentString ?? L("权限请求", "Permission request"), systemImage: "lock.shield")
-            if let input = payload["tool_input"] { JSONDetailView(value: input) }
-            if status == "resolved" { Text(L("已确认：", "Confirmed: ") + (payload["decision"]?.agentString ?? "")) }
-            else if status == "submitted" { Text(L("已提交，等待确认；决定可能已经生效。", "Submitted, awaiting confirmation; the decision may already be effective.")) }
-            else { Text(L("历史权限记录（只读）", "Historical permission record (read-only)")).font(.caption).foregroundStyle(NanoTheme.muted) }
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: statusSymbol)
+                    .foregroundStyle(statusColor)
+                Text(viewModel.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.ink)
+                Spacer(minLength: 4)
+                Text(displayStatusLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(statusColor)
+            }
+            if let target = viewModel.target {
+                Text(target)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(3)
+            }
+            if let contextReason = viewModel.contextReason {
+                Text(contextReason)
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+            }
+            if let decisionReason = viewModel.decisionReason {
+                Text(L("拒绝说明：", "Denial note: ") + decisionReason)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            if isPending && isActivePending {
+                if canManage, let conversationID, let client, let onOpenChat {
+                    WorkSourceLink(client: client, conversation: conversationID, message: messageID, onOpenChat: onOpenChat)
+                } else if !canManage {
+                    Text(L("仅助手负责人可在私聊中处理该审批。", "Only the assistant owner can respond to this approval in chat."))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                }
+            }
+            if let input = payload["tool_input"] {
+                DisclosureGroup(L("查看原始参数", "Inspect raw parameters"), isExpanded: $showRaw) {
+                    JSONDetailView(value: input)
+                }
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+            }
         }
     }
 }

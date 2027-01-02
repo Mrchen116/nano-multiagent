@@ -6,6 +6,13 @@ import "./execution-mode-field.css";
 
 export type ExecutionMode = "native" | "super";
 
+/** Explain how to recover when no background engine can run Super tasks. */
+export function superWorkerRequirement(zh: boolean) {
+  return zh
+    ? "Super 需要至少一个兼容的后台引擎。请在节点设置中启用，或改用 Native。"
+    : "Super needs a compatible background engine. Enable one in node settings or switch to Native.";
+}
+
 /** Keep the comparison independent of the draft so dismissing it never changes the selection. */
 export function ExecutionModeField({ value, saved, disabled, quickSetup, onChange }: {
   value: ExecutionMode;

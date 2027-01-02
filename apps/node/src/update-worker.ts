@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, access, symlink, lstat } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, access, symlink, lstat, utimes } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import {
@@ -25,6 +25,7 @@ import { windowsStopTimeoutMs } from './windows-platform.js';
 import {
   canonicalizePathForComparison,
   checkReadyVersionSlot,
+  extractTarGz,
   isDirectEntrypoint,
   isRuntimeSlotHealthy,
   resolveWindowsSystemBinary,
@@ -36,11 +37,10 @@ import { applyGatewayEnvironment, atomicPrivate, defaultGatewayStartupSeconds, g
 import { readUpdateFile, reportUpdate, updatePath, validLease, type UpdateLease, type UpdateHandoff } from './node-updater.js';
 import { loadNodeRelease, loadTrustedReleaseOptions, verifyReleaseMetadata } from './release.js';
 
-export { canonicalizePathForComparison, isDirectEntrypoint, resolveWindowsSystemBinary } from './update-slot-integrity.js';
+export { canonicalizePathForComparison, extractTarGz, isDirectEntrypoint, resolveWindowsSystemBinary } from './update-slot-integrity.js';
 
 const exec = promisify(execFile);
 const CURL_BIN = resolveWindowsSystemBinary('curl');
-const TAR_BIN = resolveWindowsSystemBinary('tar');
 export const CURL_CONNECT_TIMEOUT_SECONDS = 30;
 export const CURL_SPEED_TIME_SECONDS = 60;
 export const CURL_SPEED_LIMIT_BYTES_PER_SEC = 1024;
@@ -197,7 +197,7 @@ export async function installRelease(
     await exec(CURL_BIN, buildCurlDownloadArgs(target.download_url, archive, opts), {signal, timeout: CURL_DOWNLOAD_EXEC_TIMEOUT_MS});
     if (await sha256File(archive) !== target.sha256) throw new Error('Package checksum mismatch');
     const payload = join(stage, 'payload'); await mkdir(payload);
-    await exec(TAR_BIN, ['-xzf', archive, '-C', payload], {signal});
+    await extractTarGz(archive, payload, signal);
     await verifyReleaseMetadata(payload, target);
     await onInstalling();
     const pnpm = join(root, 'tooling/node_modules/pnpm/bin/pnpm.cjs');
@@ -267,7 +267,17 @@ async function prepareSplitArchiveUpdate(
     }
   }
 
-  const descriptorPath = join(cacheDir, `descriptor-${target.sha256}.json`);
+  // Hold a unique preparation lease across downloads, runtime extraction, and version staging
+  // so Desktop background GC never prunes in-flight cache archives or freshly published runtimes.
+  const prepareLeasePath = join(cacheDir, `.prepare-${randomUUID()}.publish-lock`);
+  await mkdir(prepareLeasePath);
+  const prepareLeaseTimer = setInterval(() => {
+    const now = new Date();
+    void utimes(prepareLeasePath, now, now).catch(() => {});
+  }, 5000);
+  prepareLeaseTimer.unref();
+  try {
+    const descriptorPath = join(cacheDir, `descriptor-${target.sha256}.json`);
   await downloadVerifiedAsset(target.download_url, descriptorPath, target.sha256, signal, opts);
   const desc = JSON.parse(await readFile(descriptorPath, 'utf8')) as SplitArchiveDescriptor;
   const base = target.download_url.slice(0, target.download_url.lastIndexOf('/') + 1);
@@ -306,7 +316,7 @@ async function prepareSplitArchiveUpdate(
         const runtimeStage = await mkdtemp(join(runtimesDir, '.runtime-stage-'));
         let keepBacking = false;
         try {
-          await exec(TAR_BIN, ['-xzf', runtimeArchive, '-C', runtimeStage], { signal, windowsHide: true });
+          await extractTarGz(runtimeArchive, runtimeStage, signal);
           const nodeBin = join(runtimeStage, process.platform === 'win32' ? 'node.exe' : 'bin/node');
           if (process.platform !== 'win32' && existsSync(nodeBin)) {
             await chmod(nodeBin, 0o755);
@@ -432,7 +442,7 @@ async function prepareSplitArchiveUpdate(
     let appExtract = versionStage;
     try {
       if (hasLayout) appExtract = await mkdtemp(join(versionsDir, '.app-extract-'));
-      await exec(TAR_BIN, ['-xzf', appArchive, '-C', appExtract], { signal, windowsHide: true });
+      await extractTarGz(appArchive, appExtract, signal);
       if (hasLayout) {
         await exec(execNode, [layoutScript, 'version', versionStage, finalVersionRoot, finalRuntimeRoot, appExtract], { signal, windowsHide: true });
       }
@@ -448,6 +458,10 @@ async function prepareSplitArchiveUpdate(
     }
   } finally {
     await unlock();
+  }
+  } finally {
+    clearInterval(prepareLeaseTimer);
+    await rm(prepareLeasePath, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -674,7 +688,13 @@ export async function runUpdate(configPath: string, operationId: string): Promis
       };
       try {
         await cli(old, 'stop');
-        if (desktop) {
+        await cli(targetProcess, 'start');
+        await phase('verifying');
+        await verify(target, old.pid);
+        if (windows) {
+          await atomicPrivate(activePath, {sha256: target.sha256});
+          await rm(switchPath, {force: true});
+        } else if (desktop) {
           await atomicPrivate(activePath, {
             managed_by: 'crewden-desktop',
             sha256: target.sha256,
@@ -684,14 +704,6 @@ export async function runUpdate(configPath: string, operationId: string): Promis
             runtime_reused: runtimeReused,
             updated_at: new Date().toISOString(),
           });
-        }
-        await cli(targetProcess, 'start');
-        await phase('verifying');
-        await verify(target, old.pid);
-        if (windows) {
-          await atomicPrivate(activePath, {sha256: target.sha256});
-          await rm(switchPath, {force: true});
-        } else if (desktop) {
           await rm(switchPath, {force: true});
           await notifyDesktopHostReload(desktopHome, config.value.im_service.url);
         }

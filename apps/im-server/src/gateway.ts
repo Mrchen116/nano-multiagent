@@ -15,7 +15,7 @@ import { NodeRpc } from './node-rpc.js';
 import { decodeNodeResult, isRecord } from './node-rpc-values.js';
 import { configurationOperations } from './configuration-assembly.js';
 import type { AgentConfigUpdatedEvent } from './control.js';
-import { reportAgentDeletion, requireDeletionOperation } from './agent-deletion.js';
+import { reportAgentDeletion, reportOrphanIncompleteDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
 import { accountEnabled, ownerAccount, agentAvailable } from './identity.js';
@@ -52,9 +52,12 @@ export type Connection = {
   token: string;
   connectedAt?: number;
   lastSeen: number;
+  nodeSecrets?: boolean;
   managedWindows?: boolean;
   agent_lifecycle_v1?: boolean;
   agent_deletion_v1?: boolean;
+  pa_deletion_v1?: boolean;
+  workInterruptTurn?: boolean;
   workEdgeRelay?: boolean;
 };
 export { closeUserStream } from './gateway-user-stream.js';
@@ -85,6 +88,11 @@ export class Gateway {
       this.lastLateReplyRequestId = event.requestId;
       nodeProcess.stderr.write(
         `[im-gateway] node=${event.nodeId} late_reply command=${event.command} type=${event.responseType} request_id=${event.requestId} reason=${event.reason} timeout_ms=${event.timeoutMs} late_by_ms=${event.ageMs}\n`,
+      );
+    },
+    onUncorrelatedReply: (connection, event) => {
+      nodeProcess.stderr.write(
+        `[im-gateway] node=${connection.node_id} uncorrelated_reply type=${event.responseType} request_id=${event.requestId}\n`,
       );
     },
   });
@@ -121,6 +129,7 @@ export class Gateway {
       },
       groupReply: (id, options) => this.groupReply(id, options),
       publishCommitted: (frame) => ctx.messaging.publishCommitted(frame),
+      publishUnhidden: (conversationId, userIds) => ctx.messaging.publishUnhidden(conversationId, userIds),
       wakePersonalEvent: (eventId) => ctx.messaging.wakePersonalEvent(eventId),
       onThreadReply: (messageId) => ctx.threadTitles?.onThreadReply(messageId),
       deliverRelays: (relays) => ctx.messaging.deliverRelays(relays),
@@ -427,6 +436,11 @@ export class Gateway {
       reportAgentDeletion(this.ctx, requireDeletionOperation(this.ctx, c, p), p);
       return ack();
     }
+    if (type === 'agent.deletion.orphan_incomplete') {
+      if (!c.agent_deletion_v1) fail(409, 'node_upgrade_required');
+      reportOrphanIncompleteDeletion(this.ctx, c, p);
+      return ack();
+    }
     if (type === 'agent.lifecycle.report') {
       this.requireAgent(c, p.agent_id);
       if (!c.agent_lifecycle_v1) fail(409, 'node_upgrade_required');
@@ -444,6 +458,7 @@ export class Gateway {
     const effect =
       type === 'agent.message' ||
       type === 'agent.config.boundary' ||
+      (type === 'pa.operation' && ['request','cancel'].includes(p.action)) ||
       (type === 'pa.agent.creation' && p.action === 'create') ||
       (type === 'pa.agent.management' && ['update', 'update_role', 'set_enabled', 'reconnect'].includes(p.action)) ||
       (type === 'pa.node.management' &&

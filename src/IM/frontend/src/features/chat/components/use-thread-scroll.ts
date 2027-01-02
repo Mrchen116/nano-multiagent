@@ -9,7 +9,7 @@ import {
   captureViewportReadingAnchor,
   viewportReadingAnchorDelta,
 } from "./message-scroll-geometry";
-import { useMessageReadBoundary } from "./use-message-read-boundary";
+import { isForegroundAndFocused, useMessageReadBoundary } from "./use-message-read-boundary";
 import {
   countUnreadBelowViewport,
   isScrollerAtTrueBottom,
@@ -45,6 +45,10 @@ export interface ThreadScrollOptions {
   firstUnreadMessageId: string | null | undefined;
   /** True while waiting for online metadata on a thread that may have unread replies. */
   awaitingUnreadAnchor: boolean;
+  /** Fresh server unread retry token allowing one same-ID re-report when late mention adds unread. */
+  unreadRetryToken?: string | null;
+  /** True when another Slot 3 panel temporarily hides this thread column. */
+  slot3Superseded?: boolean;
   /** Explicit message locator inside the thread (route target or quote jump). */
   pendingTarget: string | null | undefined;
   /** True when the thread column has an active route targetId. */
@@ -83,6 +87,8 @@ export function useThreadScroll({
   hasSavedReplies,
   firstUnreadMessageId,
   awaitingUnreadAnchor,
+  unreadRetryToken = null,
+  slot3Superseded = false,
   pendingTarget,
   hasRouteTarget,
   nextCursor,
@@ -104,6 +110,7 @@ export function useThreadScroll({
   const scrollStateRef = useRef<{
     mode: ThreadScrollMode;
     lastScrollHeight: number;
+    lastClientHeight: number;
     lastClientWidth: number;
     browsingAnchor: ViewportReadingAnchor | null;
     pendingProgrammaticScroll: PendingProgrammaticScroll | null;
@@ -113,6 +120,7 @@ export function useThreadScroll({
   }>({
     mode: hasRouteTarget ? "browsing" : "following",
     lastScrollHeight: 0,
+    lastClientHeight: 0,
     lastClientWidth: 0,
     browsingAnchor: null,
     pendingProgrammaticScroll: null,
@@ -131,6 +139,7 @@ export function useThreadScroll({
   const recordThreadGeometry = useCallback((node: HTMLElement) => {
     const state = scrollStateRef.current;
     state.lastScrollHeight = node.scrollHeight;
+    state.lastClientHeight = node.clientHeight;
     state.lastClientWidth = node.clientWidth;
     state.browsingAnchor = state.mode === "browsing" ? captureViewportReadingAnchor(node) : null;
   }, []);
@@ -172,6 +181,7 @@ export function useThreadScroll({
 
   const refreshRemainingUnreadRef = useRef<() => void>(() => {});
   const reportReadBoundaryRef = useRef<() => void>(() => {});
+  const scheduleScrollReadBoundaryRef = useRef<() => void>(() => {});
 
   const unreadAnchor = useUnreadAnchor({
     scopeKey: `${conversationId}:${rootId}`,
@@ -181,7 +191,7 @@ export function useThreadScroll({
     messages: replyMessages,
     hasMoreOlder: Boolean(nextCursor) && !olderError,
     isLoadingOlder: fetchingOlder,
-    onLoadOlder: () => onLoadOlder(),
+    onLoadOlder: () => onLoadOlderRef.current(),
     maxAutoPages: 6,
     containerRef: scrollerRef,
     elementIdPrefix: "thread-message-",
@@ -219,6 +229,12 @@ export function useThreadScroll({
       if (reason === "no-unread") reportReadBoundaryRef.current();
     },
   });
+  const { tripUserScroll, clearBookmark } = unreadAnchor;
+  const onLocatedTargetRef = useRef(onLocatedTarget);
+  onLocatedTargetRef.current = onLocatedTarget;
+  const onLoadOlderRef = useRef(onLoadOlder);
+  onLoadOlderRef.current = onLoadOlder;
+  const handleScrollRef = useRef<() => void>(() => {});
   const hasPendingAnchorRef = useRef(false);
   hasPendingAnchorRef.current = unreadAnchor.hasPendingAnchor;
 
@@ -237,9 +253,11 @@ export function useThreadScroll({
       return node ? isScrollerAtTrueBottom(node, replyMessages, "thread-message-", NEAR_BOTTOM_PX) : true;
     },
     allowProgressiveBrowsingRead: true,
+    unreadRetryToken,
     onWatermarkAdvanced: () => refreshRemainingUnreadRef.current(),
   });
   reportReadBoundaryRef.current = reportReadBoundary;
+  scheduleScrollReadBoundaryRef.current = scheduleScrollReadBoundary;
 
   refreshRemainingUnreadRef.current = () => {
     setRemainingUnreadBelow(
@@ -403,6 +421,8 @@ export function useThreadScroll({
     const node = scrollerRef.current;
     if (!node) return;
     const state = scrollStateRef.current;
+    const prevScrollHeight = state.lastScrollHeight;
+    const prevClientHeight = state.lastClientHeight;
     const distanceFromBottom = node.scrollHeight - node.clientHeight - node.scrollTop;
 
     if (state.mode === "jumping") {
@@ -434,6 +454,14 @@ export function useThreadScroll({
         scheduleScrollReadBoundary();
         return;
       }
+      if (state.mode === "following") {
+        // Content grew or viewport shrank before the async scroll event arrived; stay pinned.
+        writeThreadScrollTop(node, node.scrollHeight);
+        syncScrollUI(0);
+        refreshRemainingUnreadRef.current();
+        scheduleScrollReadBoundary();
+        return;
+      }
       if (state.mode === "browsing") {
         const prevWidth = state.lastClientWidth;
         const delta =
@@ -453,14 +481,34 @@ export function useThreadScroll({
       }
     }
     state.pendingProgrammaticScroll = null;
-    // Manual scroll during cached/initial paint immediately cancels pending unread anchor.
-    unreadAnchor.tripUserScroll();
 
     const atBottom = distanceFromBottom <= NEAR_BOTTOM_PX;
-    state.mode = atBottom ? "following" : "browsing";
-    if (atBottom) state.unseenDuringJump = 0;
-    recordThreadGeometry(node);
-    syncScrollUI(distanceFromBottom);
+    if (state.mode === "following") {
+      if (atBottom) {
+        state.unseenDuringJump = 0;
+        recordThreadGeometry(node);
+        syncScrollUI(distanceFromBottom);
+      } else if (
+        prevScrollHeight > 0
+        && (node.scrollHeight !== prevScrollHeight || node.clientHeight < prevClientHeight)
+      ) {
+        // Layout, streaming expansion, or composer resize shifted heights while following without an upward gesture.
+        writeThreadScrollTop(node, node.scrollHeight);
+        syncScrollUI(0);
+      } else {
+        tripUserScroll();
+        state.mode = "browsing";
+        recordThreadGeometry(node);
+        syncScrollUI(distanceFromBottom);
+      }
+    } else {
+      // Manual scroll during cached/initial paint immediately cancels pending unread anchor.
+      tripUserScroll();
+      state.mode = atBottom ? "following" : "browsing";
+      if (atBottom) state.unseenDuringJump = 0;
+      recordThreadGeometry(node);
+      syncScrollUI(distanceFromBottom);
+    }
     refreshRemainingUnreadRef.current();
     scheduleScrollReadBoundary();
   }, [
@@ -472,20 +520,24 @@ export function useThreadScroll({
     scheduleJumpSettle,
     scheduleScrollReadBoundary,
     writeThreadScrollTop,
-    unreadAnchor,
+    tripUserScroll,
   ]);
+  handleScrollRef.current = handleScroll;
 
   useIncomingUnseenTracker(
     `${conversationId}:${rootId}`,
     replyMessages,
     selfUserId,
     false,
-    (incomingCount) => {
+    (incomingCount, firstIncomingId) => {
       const state = scrollStateRef.current;
       if (state.mode === "browsing") {
         setUnseenWhileScrolledUp((prev) => prev + incomingCount);
       } else if (state.mode === "jumping") {
         state.unseenDuringJump += incomingCount;
+      }
+      if (firstIncomingId && (state.mode !== "following" || (Boolean(onRead) && !isForegroundAndFocused()))) {
+        unreadAnchor.recordLiveBookmark(firstIncomingId);
       }
     },
     () => refreshRemainingUnreadRef.current(),
@@ -521,12 +573,12 @@ export function useThreadScroll({
     if (pendingTarget && pendingTarget !== locatedRef.current) {
       if (locateMessage(pendingTarget)) {
         locatedRef.current = hasRouteTarget ? pendingTarget : null;
-        onLocatedTarget();
+        onLocatedTargetRef.current();
         prependAnchorRef.current = null;
         return;
       }
       if (nextCursor && !olderError) {
-        if (!fetchingOlder) onLoadOlder();
+        if (!fetchingOlder) onLoadOlderRef.current();
         return;
       }
     }
@@ -550,7 +602,7 @@ export function useThreadScroll({
       && !unreadAnchor.entryFirstUnreadId
       && restoreDesktopReadingAnchor(desktopHistory, node, conversationId, rootId, true)
     ) {
-      handleScroll();
+      handleScrollRef.current();
       return;
     }
     if (node && scrollStateRef.current.mode === "following") {
@@ -577,10 +629,7 @@ export function useThreadScroll({
     desktopHistory,
     scrollerRef,
     locateMessage,
-    onLocatedTarget,
-    onLoadOlder,
     writeThreadScrollTop,
-    handleScroll,
     syncScrollUI,
     reportReadBoundary,
   ]);
@@ -593,13 +642,15 @@ export function useThreadScroll({
     state.pendingProgrammaticScroll = null;
     state.browsingAnchor = null;
     state.lastScrollHeight = scroller?.scrollHeight ?? 0;
+    state.lastClientHeight = scroller?.clientHeight ?? 0;
     state.lastClientWidth = scroller?.clientWidth ?? 0;
     if (!scroller || !list || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (prependAnchorRef.current || hasPendingAnchorRef.current) return;
       if (state.mode === "following") {
-        if (scroller.scrollHeight !== state.lastScrollHeight) {
+        if (scroller.scrollHeight !== state.lastScrollHeight || scroller.clientHeight !== state.lastClientHeight) {
           writeThreadScrollTop(scroller, scroller.scrollHeight);
+          scheduleScrollReadBoundaryRef.current();
         } else {
           recordThreadGeometry(scroller);
         }
@@ -645,14 +696,20 @@ export function useThreadScroll({
   }, [scrollerRef, rootId, pageCount, unreadAnchor.phaseRef]);
 
   const forceFollowTail = useCallback(() => {
-    unreadAnchor.tripUserScroll();
+    tripUserScroll();
+    clearBookmark();
     cancelJumpTracking();
     scrollStateRef.current.mode = "following";
     scrollStateRef.current.unseenDuringJump = 0;
     setUnseenWhileScrolledUp(0);
     setIsScrolledUp(false);
     setRemainingUnreadBelow(0);
-  }, [unreadAnchor, cancelJumpTracking]);
+  }, [tripUserScroll, clearBookmark, cancelJumpTracking]);
+
+  const flushReadOnClose = useCallback(() => {
+    if (slot3Superseded) return;
+    reportReadBoundary({ ignoreFocus: true });
+  }, [slot3Superseded, reportReadBoundary]);
 
   const resetLocatedTarget = useCallback(() => {
     locatedRef.current = null;
@@ -669,6 +726,7 @@ export function useThreadScroll({
     scrollToLatestBottom,
     capturePrependAnchor,
     forceFollowTail,
+    flushReadOnClose,
     resetLocatedTarget,
   };
 }

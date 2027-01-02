@@ -744,3 +744,49 @@ it('keeps the rest of a saved cut when permission failure hides its whole first 
     expect(store.read('alice','root','rest',{...args,cursor:String(text.next_cursor)}).messages).toMatchObject([{id:'only-task'}]);
   }finally{store.close();}
 });
+
+it('presents a complete owner caption and its images together, keeping split pages partial',()=>{
+  for(const count of [1,5]){
+    const store=new InboxStore(':memory:');
+    try{
+      const item=personalInput('owner','participant');
+      for(let i=0;i<count;i++)item.message.attachments.push({url:'/img/'+i,content_type:'image/png'});
+      store.receive(item,true);
+      const page=store.read('alice','main','read',{target:'owner-chat'}) as any;
+      if(count===1){
+        expect(page.messages).toHaveLength(1);
+        expect(page.messages[0]).toMatchObject({id:'owner',sender:{is_owner:true},
+          content:[{type:'text',text:'owner'},{type:'attachment',url:'/img/0'}]});
+        expect(page.messages[0]).not.toHaveProperty('partial');
+      }else{
+        expect(page.next_cursor).toBeTruthy();
+        expect(page.messages.every((m:any)=>m.partial===true)).toBe(true);
+      }
+    }finally{store.close();}
+  }
+});
+
+it.each(['peer','owner'])('removes exactly the %s text and image after a joined PA page loses access',revoked=>{
+  const store=new InboxStore(':memory:');
+  try {
+    const ids=['owner','peer'];
+    for(const id of ids){
+      const item=personalInput(id,'participant');
+      item.message.attachments.push({url:'/img/'+id,content_type:'image/png'});
+      store.acceptRelay(item,true);
+    }
+    const page=store.read('alice','s','read',{target:'owner-chat'});
+    const images=ids.map(data=>({type:'image',data}));
+    store.prepareRead('s','read',[{type:'text',text:JSON.stringify(page)},...images]);
+    const edits=store.restrict('alice',item=>item.message.id!==revoked,true,undefined,JSON.stringify);
+    const edit=edits.find(e=>e.toolCallId==='read')!;
+    const index=revoked==='peer'?0:1;
+    expect(edit.retainImageIndices).toEqual([index]);
+    const visible=JSON.parse(edit.content![0].text!);
+    expect([...new Set(visible.messages.map((m:any)=>m.id))]).toEqual([ids[index]]);
+    store.confirmRestricted('alice',edits);
+    expect(store.commitRead('s','read',[...edit.content!,images[1-index]!],false)).toBe(false);
+    expect(store.commitRead('s','read',[...edit.content!,images[index]!],false)).toBe(true);
+    expect(store.imageReferences('s','read')).toEqual(['/img/'+ids[index]]);
+  }finally{store.close();}
+});

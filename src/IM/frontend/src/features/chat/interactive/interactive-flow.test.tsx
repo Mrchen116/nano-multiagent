@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import './interactive-card';
 import { InteractionSubmissionError } from './submission-error';
+import { readComposerSnapshot, setComposerText } from '../components/composer-test-helpers';
 import { MessagePane } from '../components/message-pane';
 import { readInteractionDraft, saveInteractionDraft } from '../chat-api';
 import { resetInteractionBackground } from '../interaction-background';
@@ -11,6 +12,11 @@ const conversation={id:'chat',title:'Planner',type:'direct',direct_kind:'agent',
 const card={id:'card',conversation_id:'chat',sender:{type:'agent',id:'a1',display_name:'Planner'},sender_user_id:'a1',sender_type:'agent',content:'',attachments:[],created_at:'2026-10-19T08:00:00Z',delivery_status:'completed',permission_requests:[],interactive:{format:'openui',catalog_version:'nano-iui-1',source:`$body = "周六见"
 root = Col([form])
 form = Form([TextArea($body, "消息草稿", "编辑草稿"), Button("继续修改", @SendToChat("继续修改"))])`}} as Message;
+function getChatComposer(): HTMLElement {
+ const form = document.querySelector<HTMLFormElement>('.chat-pane-composer');
+ if (!form) throw new Error('Expected .chat-pane-composer form');
+ return within(form).getByRole('textbox');
+}
 beforeEach(()=>{
  // Draft handles, failures and watermarks are module state shared by every card/composer.
  resetInteractionBackground();
@@ -46,8 +52,8 @@ describe('interactive choices and handwritten requests',()=>{
   // The lazy renderer mounts the field before its initial state is hydrated.
   await waitFor(()=>expect(field).toHaveValue('周六见'));
   fireEvent.change(field,{target:{value:'私聊新草稿'}});
-  const composer=screen.getByPlaceholderText(/Message Planner|发送消息给 Planner|给 Planner/);
-  fireEvent.change(composer,{target:{value:'先别发送，帮我解释'}});fireEvent.submit(composer.closest('form')!);
+  const composer=getChatComposer();
+  setComposerText(composer,'先别发送，帮我解释');fireEvent.submit(composer.closest('form')!);
   // The centre derives and freezes the background, so the wire call carries content and
   // attachments only — never a "which cards to attach" decision from this client.
   await waitFor(()=>expect(send).toHaveBeenCalledWith('先别发送，帮我解释',[],undefined,expect.any(String)));
@@ -56,8 +62,8 @@ describe('interactive choices and handwritten requests',()=>{
   // the centre carry it.
   expect(saveInteractionDraft).toHaveBeenCalledWith('chat','card',expect.any(Number),expect.objectContaining({'$body':'私聊新草稿'}));
   expect(screen.queryByText(/将附带当前选择|Current choices will be attached|草稿已保存|Draft saved/)).not.toBeInTheDocument();
-  await waitFor(()=>expect(composer).toHaveValue(''));
-  fireEvent.change(composer,{target:{value:'你好，换个话题'}});fireEvent.submit(composer.closest('form')!);
+  await waitFor(()=>expect(readComposerSnapshot(composer).draft).toBe(''));
+  setComposerText(composer,'你好，换个话题');fireEvent.submit(composer.closest('form')!);
   await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
   expect(send.mock.calls[1]).toHaveLength(4);
  });
@@ -67,8 +73,8 @@ describe('interactive choices and handwritten requests',()=>{
   const send=vi.fn().mockResolvedValue(undefined);
   render(<MessagePane conversation={{...conversation,type:'group'}} messages={[card]} selfUserId="u1" mentionCandidates={[]} onSend={send}/>);
   fireEvent.change(await screen.findByPlaceholderText('编辑草稿'),{target:{value:'群内私人草稿'}});
-  const composer=screen.getByPlaceholderText(/Planner/);
-  fireEvent.change(composer,{target:{value:'解释一下'}});fireEvent.submit(composer.closest('form')!);
+  const composer=getChatComposer();
+  setComposerText(composer,'解释一下');fireEvent.submit(composer.closest('form')!);
   await waitFor(()=>expect(send).toHaveBeenCalledWith('解释一下',[],undefined,expect.any(String)));
   expect(send.mock.calls[0]).toHaveLength(4);
   // No composer-level block either: here a failed card save has nothing to carry.
@@ -80,11 +86,11 @@ describe('interactive choices and handwritten requests',()=>{
   const send=vi.fn().mockResolvedValue(undefined);
   render(<MessagePane conversation={conversation} messages={[card]} selfUserId="u1" mentionCandidates={[]} onSend={send}/>);
   const button=await screen.findByRole('button',{name:'继续修改'});
-  const composer=screen.getByPlaceholderText(/Message Planner|发送消息给 Planner|给 Planner/);
-  fireEvent.change(composer,{target:{value:'这是还没发出的补充'}});
+  const composer=getChatComposer();
+  setComposerText(composer,'这是还没发出的补充');
   fireEvent.click(button);
   await waitFor(()=>expect(send).toHaveBeenCalledWith('',[],expect.objectContaining({event:expect.objectContaining({message:'继续修改'})}),expect.any(String)));
-  expect(composer).toHaveValue('这是还没发出的补充');
+  expect(readComposerSnapshot(composer).draft).toBe('这是还没发出的补充');
  });
 });
 
@@ -93,11 +99,12 @@ it('retries an unconfirmed send verbatim even after the card changed, because th
  render(<MessagePane conversation={conversation} messages={[card]} selfUserId="u1" mentionCandidates={[]} onSend={send}/>);
  const field=await screen.findByPlaceholderText('编辑草稿');
  fireEvent.change(field,{target:{value:'第一版草稿'}});
- const composer=screen.getByPlaceholderText(/Message Planner|发送消息给 Planner|给 Planner/);
- fireEvent.change(composer,{target:{value:'解释现在的选择'}});
+ const composer=getChatComposer();
+ setComposerText(composer,'解释现在的选择');
  fireEvent.submit(composer.closest('form')!);
- expect(composer).toHaveValue('');
- expect(composer).not.toBeDisabled();
+ expect(readComposerSnapshot(composer).draft).toBe('');
+ expect(composer).not.toHaveAttribute('aria-disabled','true');
+ expect(composer).toHaveAttribute('contenteditable','true');
  const retry = await screen.findByRole('button',{name:/Retry|重试/i});
  fireEvent.click(retry);
  await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
@@ -125,8 +132,8 @@ it('saves every edited card in the conversation before the single send it belong
  fireEvent.change(other,{target:{value:'第二张的修改'}});
  fireEvent.change(first,{target:{value:'第一张的修改'}});
  // 500ms 防抖窗口内直接发送：flush 必须先把两张卡都落库，再发这一条。
- const composer=screen.getByPlaceholderText(/Message Planner|发送消息给 Planner|给 Planner/);
- fireEvent.change(composer,{target:{value:'对比这两份草稿'}});fireEvent.submit(composer.closest('form')!);
+ const composer=getChatComposer();
+ setComposerText(composer,'对比这两份草稿');fireEvent.submit(composer.closest('form')!);
  await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
  expect(send.mock.calls[0]).toHaveLength(4);
  expect(log.filter(entry=>entry.startsWith('save:')).sort()).toEqual(['save:card:0','save:other-card:0']);

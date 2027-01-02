@@ -131,7 +131,7 @@ extension ChatLocalFirstTests {
         let directory = ContactDirectoryPages(allPages: true)
         await transport.hold("/im/v1/contacts", body: page)
         let first = Task { await directory.reload(store.client, kind: nil, search: "") }
-        await transport.waitUntilHeld()
+        try await transport.waitUntilHeld()
         directory.apply(removal.contact_delta, client: store.client, kind: nil)
         await transport.release()
         await first.value
@@ -140,7 +140,7 @@ extension ChatLocalFirstTests {
 
         await transport.hold("/im/v1/contacts", body: page)
         let agents = Task { await store.directory.loadAgentHealthContacts() }
-        await transport.waitUntilHeld()
+        try await transport.waitUntilHeld()
         let before = await transport.identityReads
         await store.consume(removal)
         let after = await transport.identityReads

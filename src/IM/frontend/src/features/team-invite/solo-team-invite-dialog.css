@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   z-index: 1050;
-  background: rgba(24, 20, 38, 0.36);
+  background: var(--im-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -102,7 +102,8 @@
 }
 
 .solo-invite-input:focus {
-  border-color: var(--im-accent, #6b43d8);
+  border-color: var(--im-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--im-focus) 25%, transparent);
 }
 
 .solo-invite-agents {
@@ -152,8 +153,8 @@
 }
 
 .solo-invite-agent-row.is-checked {
-  border-color: #cfc1f5;
-  background: #faf8ff;
+  border-color: var(--im-tint-border);
+  background: var(--im-tint-surface);
 }
 
 .solo-invite-agent-row.is-already-public,
@@ -213,7 +214,7 @@
 }
 
 .solo-invite-agent-actions input[type="checkbox"] {
-  accent-color: var(--im-accent, #6b43d8);
+  accent-color: var(--im-action);
   width: 16px;
   height: 16px;
   margin: 0;
@@ -245,8 +246,8 @@
 }
 
 .solo-invite-badge.is-upgrade {
-  background: #f3edff;
-  color: #5c35c7;
+  background: var(--im-tint);
+  color: var(--im-text);
   font-weight: 600;
 }
 
@@ -442,23 +443,24 @@
 
 .solo-invite-primary-btn {
   width: 100%;
-  border: 0;
-  border-radius: 9px;
+  border: 1px solid var(--im-hero-border);
+  border-radius: 10px;
   padding: 10px 14px;
-  background: var(--im-accent, #6b43d8);
-  color: #ffffff;
+  background: var(--im-hero);
+  color: var(--im-hero-fg);
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 660;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  box-shadow: 0 3px 8px -3px rgb(217 164 24 / 0.28);
 }
 
 .solo-invite-primary-btn:hover:not(:disabled) {
-  background: #5a34c2;
+  background: var(--im-hero-hover);
 }
 
 .solo-invite-primary-btn:disabled {
@@ -501,8 +503,10 @@
 }
 
 .solo-invite-link-btn {
-  color: var(--im-accent, #6b43d8);
+  color: var(--im-action);
   font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .solo-invite-muted-btn {

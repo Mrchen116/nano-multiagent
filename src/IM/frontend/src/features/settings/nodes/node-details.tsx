@@ -151,7 +151,7 @@ export function NodeDetails({
         <div className="nodes-detail-hero-actions">
           {canManage ? (
             <Link
-              className="nodes-btn primary sm"
+              className="nodes-btn hero sm"
               to={`/settings/nodes/${encodeURIComponent(node.node_id)}/agents/new`}
             >
               <NodeIcon name="plus" />

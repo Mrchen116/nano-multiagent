@@ -6,6 +6,6 @@ For test subprocesses or temporary resources, use a unique owned directory, boun
 
 An unexpected output establishes an effect mismatch, not which implementation ran or why it failed. Use direct activation or request evidence when identifying a cause; otherwise leave the cause unknown. Investigate only the evidence needed for the current request.
 
-Nano plugins provide business capabilities; existing Cron/Workflow handles orchestration and existing messaging tools handle delivery. Verify direct execution results and the resulting chat message accurately.
+Crewden plugins provide business capabilities; existing Cron/Workflow handles orchestration and existing messaging tools handle delivery. Verify direct execution results and the resulting chat message accurately.
 
-Finish when the user's requested result works. Check disable/restore or other lifecycle behavior when the task calls for it, rather than making every ordinary request a full test programme. Report source location, workspace sharing and any unverified result accurately.
+Finish when the user's requested result works. Check disable/restore or other lifecycle behavior when the task calls for it, rather than making every ordinary request a full test programme. Report the workspace source location, which Agent has the plugin installed and any unverified results.

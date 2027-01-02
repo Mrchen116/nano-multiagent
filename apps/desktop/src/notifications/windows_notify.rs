@@ -40,7 +40,7 @@ fn ensure_windows_aumid_and_protocol(paths: &DesktopPaths) {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Ok((proto_key, _)) = hkcu.create_subkey(r"Software\Classes\crewden-desktop") {
-                let _ = proto_key.set_value("", &"URL:Crewden Desktop");
+                let _ = proto_key.set_value("", &"URL:Crewden");
                 let _ = proto_key.set_value("URL Protocol", &"");
             }
             if let Ok((cmd_key, _)) =

@@ -1,4 +1,4 @@
-import { ArrowUp, ListChecks, Smile } from "lucide-react";
+import { ArrowUp, Smile } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -7,14 +7,15 @@ import React, {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
-  type SyntheticEvent,
 } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
+import { EditorContent, useEditor } from "@tiptap/react";
+import type { Editor, JSONContent } from "@tiptap/core";
+import type { Slice } from "@tiptap/pm/model";
+import { TextSelection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 
 import { getDesktopImOrigin } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
@@ -23,44 +24,43 @@ import { AttachmentChip } from "../attachments/attachment-chip";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
 import { pasteComposerFiles } from "../attachments/use-attachment-upload";
 import type { Attachment, MentionCandidate, MessageSticker, ReplyReference } from "../chat-types";
-import { findInlineEmojiById, type DefaultInlineEmoji } from "@nano/product-contracts/default-emojis";
-import {
-  COMPOSER_EMOJI_PLACEHOLDER,
-  insertHydratedPasteAtSelection,
-  insertInlineEmojiAtSelection,
-  reconcileDraftEmojis,
-  resolveDraftEmojiSpans,
-  serializeDraftSelectionForClipboard,
-  shiftEmojisForEdit,
-  tryAtomicEmojiBackspace,
-  type DraftEmoji,
-} from "../emoji/composer-emoji";
-import { InlineEmojiIcon } from "../emoji/emoji-art";
+import type { DefaultInlineEmoji } from "@nano/product-contracts/default-emojis";
+import { resolveDraftEmojiSpans, type DraftEmoji } from "../emoji/composer-emoji";
 import { EmojiPicker } from "../emoji/emoji-picker";
 import type { ComposerArtifactQuote, ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
-import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
+import { ComposerAttachmentButton } from "./composer-controls";
 import {
-  applyMentionSelection,
+  buildHydratedPastedContent,
+  computeComposerDocDigest,
+  extractMentionTrigger,
+  extractSlashTrigger,
+  hydrateSnapshotToDoc,
+  insertInlineEmojiAtEditorSelection,
+  insertMentionAtTrigger,
+  insertSlashAtTrigger,
+  parseCrewdenClipboardHtml,
+  serializeDocToSnapshot,
+  serializeSliceToParagraphs,
+  type EditorMentionTrigger,
+  type EditorSlashTrigger,
+} from "./composer-doc";
+import { createChatComposerExtensions } from "./composer-extensions";
+import {
+  registerComposerHandle,
+  type ChatComposerHandle,
+} from "./composer-focus-registry";
+import {
   filterMentionCandidates,
-  matchMentionTrigger,
-  reconcileDraftMentions,
-  resolveMentionSpans,
-  tryAtomicMentionBackspace,
   type DraftMention,
 } from "./composer-mentions";
 import {
-  reconcileDraftTaskLinks,
+  getTaskLinkCanonicalTitle,
   resolveTaskLinkSpans,
-  shiftTaskLinksForEdit,
-  splitTaskLinkMirrorParts,
-  TASK_LINK_ICON_PLACEHOLDER,
-  tryAtomicTaskLinkDeletion,
   type DraftTaskLink,
 } from "./composer-task-links";
 import { MentionPicker } from "./mention-picker";
 import {
   filterSlashCandidates,
-  matchSlashTrigger,
   type SlashCandidate,
   type SlashCommandCandidate,
   type SlashSkillCandidate,
@@ -69,6 +69,17 @@ import { SlashPicker } from "./slash-picker";
 
 const EMPTY_TASK_LINKS: readonly DraftTaskLink[] = [];
 const EMPTY_DRAFT_EMOJIS: readonly DraftEmoji[] = [];
+let lastInternalCopy: { plainText: string; paragraphs: JSONContent[] } | null = null;
+
+function rememberInternalCopySlice(view: EditorView): void {
+  if (view.state.selection.empty) return;
+  const slice = view.state.selection.content();
+  const plainText = serializeSliceToPlainText(slice).replace(/\r\n?/g, "\n");
+  const paragraphs = serializeSliceToParagraphs(slice);
+  if (plainText && paragraphs.length > 0) {
+    lastInternalCopy = { plainText, paragraphs };
+  }
+}
 
 function RoutedTaskLinkBridge({ onBind }: { onBind: (fn: ((url: string) => void) | null) => void }) {
   const navigate = useNavigate();
@@ -82,128 +93,63 @@ function RoutedTaskLinkBridge({ onBind }: { onBind: (fn: ((url: string) => void)
   return null;
 }
 
-/**
- * Build the overlay mirror nodes highlighting bound `@mention` spans (in groups),
- * inline clickable task links, and WYSIWYG inline Crewden emojis so visual styling matches outgoing messages.
- */
-export function buildMirrorNodes(
-  text: string,
-  mentions: readonly DraftMention[] = [],
-  isGroup = true,
-  taskLinks: readonly DraftTaskLink[] = [],
-  hoveredTaskLinkIndex: number | null = null,
-  emojis: readonly DraftEmoji[] = [],
-): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const resolvedLinks = resolveTaskLinkSpans(text, taskLinks);
-  const resolvedEmojis = resolveDraftEmojiSpans(text, emojis, resolvedLinks);
-  const resolvedMentions =
-    isGroup && mentions.length > 0
-      ? resolveMentionSpans(text, mentions).filter(
-          (m) =>
-            !resolvedLinks.some((l) => m.start < l.end && m.end > l.start) &&
-            !resolvedEmojis.some((e) => m.start < e.end && m.end > e.start),
-        )
-      : [];
-
-  type MirrorToken =
-    | { kind: "mention"; start: number; end: number; key: string }
-    | { kind: "task_link"; start: number; end: number; key: string; span: DraftTaskLink; index: number }
-    | { kind: "emoji"; start: number; end: number; key: string; emoji: DraftEmoji };
-
-  const tokens: MirrorToken[] = [
-    ...resolvedMentions.map((span) => ({
-      kind: "mention" as const,
-      start: span.start,
-      end: span.end,
-      key: `mention:${span.start}:${span.target_id}`,
-    })),
-    ...resolvedLinks.map((span, index) => ({
-      kind: "task_link" as const,
-      start: span.start,
-      end: span.end,
-      key: `task:${span.start}:${span.url}`,
-      span,
-      index,
-    })),
-    ...resolvedEmojis.map((emoji) => ({
-      kind: "emoji" as const,
-      start: emoji.start,
-      end: emoji.end,
-      key: `emoji:${emoji.start}:${emoji.id}`,
-      emoji,
-    })),
-  ];
-
-  if (tokens.length > 0) {
-    tokens.sort((a, b) => a.start - b.start);
-    let last = 0;
-    for (const token of tokens) {
-      if (token.start < last) continue;
-      if (token.start > last) nodes.push(text.slice(last, token.start));
-      if (token.kind === "mention") {
-        nodes.push(
-          <mark key={token.key} className="chat-composer-mention-highlight">
-            {text.slice(token.start, token.end)}
-          </mark>,
-        );
-      } else if (token.kind === "emoji") {
-        const def = findInlineEmojiById(token.emoji.id);
-        nodes.push(
-          <span
-            key={token.key}
-            className="chat-composer-emoji-slot"
-            data-composer-emoji-id={token.emoji.id}
-            data-composer-emoji-token={token.emoji.token}
-          >
-            {COMPOSER_EMOJI_PLACEHOLDER}
-            {def && (
-              <span className="chat-composer-emoji-art" aria-hidden="true">
-                <InlineEmojiIcon
-                  emoji={def}
-                  token={token.emoji.token}
-                  lang={token.emoji.token.startsWith(":") ? "en" : "zh"}
-                  size="inline"
-                  decorative
-                />
-              </span>
-            )}
-          </span>,
-        );
-      } else {
-        const hovered = hoveredTaskLinkIndex === token.index;
-        const parts = splitTaskLinkMirrorParts(token.span);
-        nodes.push(
-          <span
-            key={token.key}
-            className={
-              hovered ? "chat-composer-task-link chat-composer-task-link--hovered" : "chat-composer-task-link"
-            }
-            data-task-link-index={token.index}
-            data-task-link-url={token.span.url}
-          >
-            {parts.hasIconSlot && (
-              <span className="chat-composer-task-link-icon-slot">
-                {TASK_LINK_ICON_PLACEHOLDER}
-                <ListChecks className="chat-composer-task-link-icon" aria-hidden="true" />
-              </span>
-            )}
-            {parts.prefixText && (
-              <span className="chat-composer-task-link-prefix">{parts.prefixText}</span>
-            )}
-            <span className="chat-composer-task-link-title">{parts.titleText}</span>
-          </span>,
-        );
-      }
-      last = token.end;
+function serializeSliceToPlainText(slice: Slice): string {
+  return slice.content.textBetween(0, slice.content.size, "\n", (node) => {
+    if (node.type.name === "mention") {
+      return String(node.attrs.label ?? "");
     }
-    if (last < text.length) nodes.push(text.slice(last));
-  } else if (text.length > 0) {
-    nodes.push(text);
+    if (node.type.name === "taskLink") {
+      return getTaskLinkCanonicalTitle({
+        label: String(node.attrs.label ?? ""),
+        title: node.attrs.title ? String(node.attrs.title) : undefined,
+      });
+    }
+    if (node.type.name === "inlineEmoji") {
+      return String(node.attrs.token ?? "");
+    }
+    return "";
+  });
+}
+
+function hasFilePayload(dataTransfer: DataTransfer | null | undefined): boolean {
+  if (!dataTransfer) return false;
+  if ((dataTransfer.files?.length ?? 0) > 0) return true;
+  if (Array.from(dataTransfer.items ?? []).some((item) => item.kind === "file")) return true;
+  return Array.from(dataTransfer.types ?? []).includes("Files");
+}
+
+function focusEditorAtEnd(editor: Editor, options?: FocusOptions): void {
+  const dom = editor.view?.dom;
+  if (dom && typeof dom.focus === "function") {
+    dom.focus(options);
   }
-  // Mirror needs a trailing zero-width space so the last line has correct height.
-  nodes.push("\u200B");
-  return nodes;
+  editor.commands.focus("end");
+}
+
+const editorByDomElement = new WeakMap<HTMLElement, Editor>();
+
+/** Look up the mounted Tiptap `Editor` backing a `.ProseMirror` DOM element (used by tests and diagnostics). */
+export function getComposerEditorForElement(el: HTMLElement | null | undefined): Editor | null {
+  if (!el) return null;
+  return editorByDomElement.get(el) ?? null;
+}
+
+function moveSelectionToEndSilently(editor: Editor): void {
+  const { state, view } = editor;
+  const endSelection = TextSelection.atEnd(state.doc);
+  if (state.selection.from === endSelection.from && state.selection.to === endSelection.to) {
+    return;
+  }
+  view.dispatch(state.tr.setSelection(endSelection));
+}
+
+function focusEditorKeepSelection(editor: Editor, options?: FocusOptions): void {
+  const dom = editor.view?.dom;
+  if (dom && typeof dom.focus === "function") {
+    dom.focus(options);
+  } else {
+    editor.commands.focus();
+  }
 }
 
 export interface ChatComposerProps {
@@ -213,7 +159,7 @@ export interface ChatComposerProps {
   userId?: string | null;
   isGroup: boolean;
   isMobile: boolean;
-  /** Controls `useComposerHeight` measurement when the composer becomes visible (e.g. closing mobile thread). */
+  /** Controls visibility lifecycle when switching surfaces (e.g. closing mobile thread). */
   visible: boolean;
   disabled?: boolean;
   placeholder: string;
@@ -222,7 +168,7 @@ export interface ChatComposerProps {
   cancelReplyLabel: string;
   sendAriaLabel?: string;
   replyTestId?: string;
-  inputRef: RefObject<HTMLTextAreaElement | null>;
+  inputRef: RefObject<ChatComposerHandle | null>;
   draft: string;
   draftMentions: DraftMention[];
   draftTaskLinks?: readonly DraftTaskLink[];
@@ -252,7 +198,13 @@ export interface ChatComposerProps {
   onPickerOpenChange?(open: boolean): void;
 }
 
-/** Shared controlled chat composer for both the main conversation pane and the thread column. */
+/**
+ * Shared Tiptap (ProseMirror) chat composer for both the main conversation pane and thread column.
+ *
+ * Uses a canonical `paragraph+` document with synchronous DOM `inline + atom` nodes for
+ * `@mention`, clickable `TaskLink`, and WYSIWYG `InlineEmoji`, eliminating textarea mirror
+ * overlays and fragile UTF-16 offset diffing during CJK IME composition.
+ */
 export function ChatComposer({
   draftScopeKey,
   userId,
@@ -300,35 +252,17 @@ export function ChatComposer({
   const bindRouterOpen = useCallback((fn: ((url: string) => void) | null) => {
     routerOpenRef.current = fn;
   }, []);
-  const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
   const emojiTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const pointerDownRef = useRef<{ x: number; y: number; button: number } | null>(null);
+  const placeholderRef = useRef(placeholder);
+  placeholderRef.current = placeholder;
+
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const [hoveredTaskLinkIndex, setHoveredTaskLinkIndex] = useState<number | null>(null);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
-  const [selectionState, setSelectionState] = useState(() => ({
-    scopeKey: draftScopeKey,
-    draft,
-    start: draft.length,
-    end: draft.length,
-  }));
+  const [mentionTrigger, setMentionTrigger] = useState<EditorMentionTrigger | null>(null);
+  const [rawSlashTrigger, setRawSlashTrigger] = useState<EditorSlashTrigger | null>(null);
 
-  // On mount, scope switch, or external draft mutation (insertMention / re-edit / draftSeed / clear),
-  // default the caret to the end of `draft` so restored `@mention` drafts reopen cleanly.
-  const currentSelection =
-    selectionState.scopeKey === draftScopeKey && selectionState.draft === draft
-      ? {
-          start: Math.max(0, Math.min(selectionState.start, draft.length)),
-          end: Math.max(0, Math.min(selectionState.end, draft.length)),
-        }
-      : { start: draft.length, end: draft.length };
-
-  useEffect(() => {
-    setDismissedMentionKey(null);
-    setHoveredTaskLinkIndex(null);
-  }, [draftScopeKey]);
-
+  const effectiveMentions = isGroup ? draftMentions : [];
   const resolvedTaskLinks = useMemo(
     () => resolveTaskLinkSpans(draft, draftTaskLinks),
     [draft, draftTaskLinks],
@@ -339,75 +273,447 @@ export function ChatComposer({
   );
   const hasDraftTextOrEmoji = draft.trim().length > 0 || resolvedEmojis.length > 0;
 
-  const mentionMatch = useMemo(
+  const incomingDocDigest = useMemo(
     () =>
-      isGroup
-        ? matchMentionTrigger(
-            draft,
-            currentSelection.start,
-            currentSelection.end,
-            draftMentions,
-            resolvedTaskLinks,
-          )
-        : null,
-    [isGroup, draft, currentSelection.start, currentSelection.end, draftMentions, resolvedTaskLinks],
+      computeComposerDocDigest({
+        draft,
+        draftMentions: effectiveMentions,
+        draftTaskLinks: resolvedTaskLinks,
+        draftEmojis: resolvedEmojis,
+      }),
+    [draft, effectiveMentions, resolvedTaskLinks, resolvedEmojis],
   );
-  const mentionQuery = mentionMatch?.query ?? null;
+  const lastEmittedDocDigestRef = useRef<string>(incomingDocDigest);
+  const lastScopeKeyRef = useRef<string | undefined>(draftScopeKey);
+  const isHydratingRef = useRef(false);
+
+  const openTaskLink = useCallback(
+    (url: string) => {
+      if (onOpenTaskLink) {
+        onOpenTaskLink(url);
+      } else {
+        routerOpenRef.current?.(url);
+      }
+    },
+    [onOpenTaskLink],
+  );
+
+  // Refs for latest callbacks/state accessed inside ProseMirror editorProps handlers.
+  const latestRef = useRef({
+    isGroup,
+    isMobile,
+    disabled,
+    slashDismissed,
+    mentionCandidates,
+    onDraftPatch,
+    onAddFiles,
+    onSubmit,
+    openTaskLink,
+    mentionVisible: false,
+    hasSelectableMention: false,
+    slashMatch: null as EditorSlashTrigger | null,
+    hasSelectableSlash: false,
+  });
+
+  const refreshTriggers = useCallback((editorInstance: Editor) => {
+    const { isGroup: groupMode, mentionCandidates: candidates, slashDismissed: isSlashDismissed } =
+      latestRef.current;
+    const nextMention = groupMode ? extractMentionTrigger(editorInstance.state) : null;
+    setMentionTrigger((prev) =>
+      prev?.from === nextMention?.from &&
+      prev?.to === nextMention?.to &&
+      prev?.query === nextMention?.query
+        ? prev
+        : nextMention,
+    );
+    const nextSlash =
+      !isSlashDismissed ? extractSlashTrigger(editorInstance.state, candidates) : null;
+    setRawSlashTrigger((prev) =>
+      prev?.from === nextSlash?.from &&
+      prev?.to === nextSlash?.to &&
+      prev?.prefix === nextSlash?.prefix &&
+      prev?.skillMode === nextSlash?.skillMode &&
+      prev?.isAtTrimmedDocEnd === nextSlash?.isAtTrimmedDocEnd &&
+      prev?.leadingAgentId === nextSlash?.leadingAgentId
+        ? prev
+        : nextSlash,
+    );
+  }, []);
+
+  const extensions = useMemo(
+    () =>
+      createChatComposerExtensions({
+        getPlaceholder: () => placeholderRef.current,
+      }),
+    [],
+  );
+
+  const initialContent = useMemo(
+    () =>
+      hydrateSnapshotToDoc({
+        draft,
+        draftMentions: effectiveMentions,
+        draftTaskLinks: resolvedTaskLinks,
+        draftEmojis: resolvedEmojis,
+      }),
+    // Only evaluated on initial editor mount; external sync uses useEffect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const editor = useEditor({
+    extensions,
+    content: initialContent,
+    editable: !disabled,
+    immediatelyRender: true,
+    editorProps: {
+      attributes: {
+        role: "textbox",
+        "aria-multiline": "true",
+        class: "chat-pane-composer-input chat-composer-editor",
+        ...(placeholder ? { "aria-placeholder": placeholder } : {}),
+        ...(inputAriaLabel ? { "aria-label": inputAriaLabel } : {}),
+        ...(title ? { title } : {}),
+        ...(isMobile ? { enterkeyhint: "enter" } : {}),
+        ...(disabled ? { "aria-disabled": "true" } : {}),
+      },
+      clipboardTextSerializer: serializeSliceToPlainText,
+      handleKeyDown: (view: EditorView, event: KeyboardEvent) => {
+        const cur = latestRef.current;
+        // IME events are already intercepted in handleDOMEvents.keydown so ProseMirror never
+        // runs baseKeymap (splitBlock) and never calls preventDefault().
+        if (view.composing || event.isComposing || event.keyCode === 229) {
+          return false;
+        }
+        const noModifiers = !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
+
+        // 2. Escape when picker is open: leave defaultPrevented=false so window MentionPicker/SlashPicker closes it.
+        if (
+          event.key === "Escape" &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          (cur.mentionVisible || cur.slashMatch !== null)
+        ) {
+          return false;
+        }
+
+        // 2b. Held Enter repeat (without Shift): suppress before picker/submit and stop
+        //     bubbling so a held IME confirmation Enter never selects a candidate or submits.
+        if (event.key === "Enter" && event.repeat && !event.shiftKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          return true;
+        }
+
+        // 3. Selectable Mention/Slash picker navigation & confirmation: suppress ProseMirror defaults
+        //    without stopPropagation so window bubble listeners in MentionPicker / SlashPicker execute.
+        if (cur.hasSelectableMention || cur.hasSelectableSlash) {
+          if ((event.key === "ArrowUp" || event.key === "ArrowDown") && noModifiers) {
+            return true;
+          }
+          if (event.key === "Tab" && noModifiers) {
+            return true;
+          }
+          if (event.key === "Enter" && !cur.isMobile && noModifiers) {
+            return true;
+          }
+        }
+
+        // 4. Enter / Shift+Enter / mobile contract.
+        if (event.key === "Enter") {
+          if (cur.isMobile || event.shiftKey) {
+            // Replace any active selection before splitting into a new canonical paragraph (`paragraph+`).
+            event.preventDefault();
+            const tr = view.state.tr.deleteSelection();
+            view.dispatch(tr.split(tr.selection.from).scrollIntoView());
+            return true;
+          }
+          if (noModifiers) {
+            event.preventDefault();
+            cur.onSubmit(false);
+            return true;
+          }
+        }
+
+        return false;
+      },
+      handleDrop: (_view: EditorView, event: DragEvent, _slice: Slice, moved: unknown) => {
+        if (!moved && hasFilePayload(event.dataTransfer)) {
+          // Block ProseMirror's default file/URL text insertion while letting the native
+          // drop event bubble up to ancestor AttachmentDropzone for single upload.
+          event.preventDefault();
+          return true;
+        }
+        return false;
+      },
+      handleDOMEvents: {
+        keydown: (view: EditorView, event: KeyboardEvent) => {
+          if (view.composing || event.isComposing || event.keyCode === 229) {
+            // Let the browser / IME own this keystroke natively without ProseMirror's
+            // baseKeymap splitting blocks and without calling event.preventDefault().
+            return true;
+          }
+          return false;
+        },
+        copy: (view: EditorView) => {
+          rememberInternalCopySlice(view);
+          return false;
+        },
+        cut: (view: EditorView) => {
+          rememberInternalCopySlice(view);
+          return false;
+        },
+        paste: (view: EditorView, event: ClipboardEvent) => {
+          const cur = latestRef.current;
+          if (cur.disabled) {
+            event.preventDefault();
+            return true;
+          }
+          const clipboardData = event.clipboardData;
+          if (hasFilePayload(clipboardData)) {
+            pasteComposerFiles(event, cur.onAddFiles);
+            return true;
+          }
+          if (typeof clipboardData?.getData !== "function") {
+            return false;
+          }
+
+          const rawHtml = clipboardData.getData("text/html") ?? "";
+          const internalParagraphs = rawHtml ? parseCrewdenClipboardHtml(rawHtml) : null;
+          const rawPlain = clipboardData.getData("text/plain") ?? "";
+          const normalizedPlain = rawPlain.replace(/\r\n?/g, "\n");
+          // macOS WKWebView may expose only `text/plain` on NSPasteboard after Cmd+C; restore
+          // internal atoms only when there is no external HTML and the plain text matches exactly.
+          const wkWebViewInternalFallback =
+            !rawHtml && lastInternalCopy && normalizedPlain === lastInternalCopy.plainText
+              ? lastInternalCopy.paragraphs
+              : null;
+
+          const paragraphs =
+            internalParagraphs ??
+            wkWebViewInternalFallback ??
+            (rawPlain ? buildHydratedPastedContent(rawPlain) : null);
+          if (!paragraphs || paragraphs.length === 0) {
+            return false;
+          }
+
+          event.preventDefault();
+          const payload =
+            paragraphs.length === 1 ? (paragraphs[0]?.content ?? []) : paragraphs;
+          const activeEditor = editorRef.current;
+          if (activeEditor) {
+            activeEditor.chain().focus().insertContent(payload).run();
+          } else {
+            const textFallback = rawPlain.replace(/\r\n?/g, "\n");
+            view.dispatch(view.state.tr.insertText(textFallback).scrollIntoView());
+          }
+          return true;
+        },
+        click: (view: EditorView, event: MouseEvent) => {
+          const cur = latestRef.current;
+          if (cur.disabled) return false;
+          if (
+            event.button !== 0 ||
+            event.detail > 1 ||
+            event.shiftKey ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey
+          ) {
+            return false;
+          }
+          const target = event.target instanceof Element ? event.target : null;
+          const taskLinkEl = target?.closest<HTMLElement>("[data-crewden-task-link]");
+          if (!taskLinkEl) return false;
+          const url = taskLinkEl.getAttribute("data-crewden-task-link") ?? "";
+          if (!url) return false;
+          event.preventDefault();
+          view.dom.blur();
+          cur.openTaskLink(url);
+          return true;
+        },
+      },
+    },
+    onUpdate: ({ editor: activeEditor }) => {
+      if (isHydratingRef.current) return;
+      const serialized = serializeDocToSnapshot(activeEditor.state.doc);
+      const nextDigest = computeComposerDocDigest(serialized);
+      lastEmittedDocDigestRef.current = nextDigest;
+      setDismissedMentionKey(null);
+      refreshTriggers(activeEditor);
+      latestRef.current.onDraftPatch({
+        draft: serialized.draft,
+        draftMentions: serialized.draftMentions,
+        draftTaskLinks: serialized.draftTaskLinks,
+        draftEmojis: serialized.draftEmojis,
+        slashDismissed: false,
+      });
+    },
+    onSelectionUpdate: ({ editor: activeEditor }) => {
+      if (isHydratingRef.current) return;
+      refreshTriggers(activeEditor);
+    },
+  });
+
+  const editorRef = useRef<Editor | null>(null);
+  editorRef.current = editor;
+
+  // Bind DOM -> Editor map and initialize end-of-doc caret + triggers once EditorContent mounts.
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (editor.view?.dom) {
+      editorByDomElement.set(editor.view.dom, editor);
+    }
+    isHydratingRef.current = true;
+    try {
+      moveSelectionToEndSilently(editor);
+      refreshTriggers(editor);
+    } finally {
+      isHydratingRef.current = false;
+    }
+  }, [editor, refreshTriggers]);
+
+  // Keep dynamic DOM attributes and editable state synced with props.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const nextEditable = !disabled;
+    if (editor.isEditable !== nextEditable) {
+      editor.setEditable(nextEditable, false);
+    }
+    const dom = editor.view?.dom;
+    if (!dom) return;
+    if (inputAriaLabel) dom.setAttribute("aria-label", inputAriaLabel);
+    else dom.removeAttribute("aria-label");
+    if (placeholder) dom.setAttribute("aria-placeholder", placeholder);
+    else dom.removeAttribute("aria-placeholder");
+    if (title) dom.setAttribute("title", title);
+    else dom.removeAttribute("title");
+    if (isMobile) dom.setAttribute("enterkeyhint", "enter");
+    else dom.removeAttribute("enterkeyhint");
+    if (disabled) dom.setAttribute("aria-disabled", "true");
+    else dom.removeAttribute("aria-disabled");
+  }, [editor, disabled, inputAriaLabel, placeholder, title, isMobile]);
+
+  // Re-evaluate placeholder decoration when placeholder copy changes.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false));
+  }, [editor, placeholder]);
+
+  // Hydrate external draft changes (scope switch, quick @, task link append, draftSeed,
+  // failed-send re-edit, clear after send, cross-tab sync) while skipping self-echo updates.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const scopeChanged = lastScopeKeyRef.current !== draftScopeKey;
+    if (scopeChanged) {
+      lastScopeKeyRef.current = draftScopeKey;
+      setDismissedMentionKey(null);
+      setEmojiOpen(false);
+    }
+    if (!scopeChanged && incomingDocDigest === lastEmittedDocDigestRef.current) {
+      return;
+    }
+    lastEmittedDocDigestRef.current = incomingDocDigest;
+    isHydratingRef.current = true;
+    try {
+      const nextDoc = hydrateSnapshotToDoc({
+        draft,
+        draftMentions: effectiveMentions,
+        draftTaskLinks: resolvedTaskLinks,
+        draftEmojis: resolvedEmojis,
+      });
+      editor.commands.setContent(nextDoc, { emitUpdate: false });
+      moveSelectionToEndSilently(editor);
+      refreshTriggers(editor);
+    } finally {
+      isHydratingRef.current = false;
+    }
+  }, [
+    editor,
+    draftScopeKey,
+    incomingDocDigest,
+    draft,
+    effectiveMentions,
+    resolvedTaskLinks,
+    resolvedEmojis,
+    refreshTriggers,
+  ]);
+
+  // Expose unified ChatComposerHandle on inputRef and scope focus registry.
+  const handle = useMemo<ChatComposerHandle>(
+    () => ({
+      focus(options?: FocusOptions) {
+        const active = editorRef.current;
+        if (!active || active.isDestroyed) return;
+        focusEditorKeepSelection(active, options);
+      },
+      focusEnd(options?: FocusOptions) {
+        const active = editorRef.current;
+        if (!active || active.isDestroyed) return;
+        focusEditorAtEnd(active, options);
+      },
+      contains(node: EventTarget | Node | null) {
+        const dom = editorRef.current?.view?.dom;
+        if (!dom || !(node instanceof Node)) return false;
+        return dom === node || dom.contains(node);
+      },
+      get domElement() {
+        return editorRef.current?.view?.dom ?? null;
+      },
+    }),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    (inputRef as React.MutableRefObject<ChatComposerHandle | null>).current = handle;
+    const unregister = registerComposerHandle(draftScopeKey, handle);
+    return () => {
+      unregister();
+      if (inputRef.current === handle) {
+        (inputRef as React.MutableRefObject<ChatComposerHandle | null>).current = null;
+      }
+    };
+  }, [inputRef, handle, draftScopeKey]);
+
+  const mentionQuery = isGroup ? (mentionTrigger?.query ?? null) : null;
   const filteredMentionCandidates = useMemo(
     () => (mentionQuery !== null ? filterMentionCandidates(mentionCandidates, mentionQuery) : []),
     [mentionCandidates, mentionQuery],
   );
   const currentDismissKey =
-    mentionMatch !== null ? `${draftScopeKey ?? ""}::${draft}::${mentionMatch.start}` : null;
+    mentionTrigger !== null ? `${draftScopeKey ?? ""}::${draft}::${mentionTrigger.from}` : null;
   const mentionDismissed =
     currentDismissKey !== null && dismissedMentionKey === currentDismissKey;
   const mentionVisible =
     isGroup &&
-    mentionMatch !== null &&
+    mentionTrigger !== null &&
     !mentionDismissed &&
     (mentionCandidates.length === 0 || filteredMentionCandidates.length > 0);
   const hasSelectableMention = mentionVisible && filteredMentionCandidates.length > 0;
-  const rawSlashMatch = useMemo(
-    () =>
-      !mentionVisible && !slashDismissed
-        ? matchSlashTrigger(
-            draft,
-            currentSelection.start,
-            currentSelection.end,
-            draftMentions,
-            mentionCandidates,
-            resolvedTaskLinks,
-          )
-        : null,
-    [
-      mentionVisible,
-      slashDismissed,
-      draft,
-      currentSelection.start,
-      currentSelection.end,
-      draftMentions,
-      mentionCandidates,
-      resolvedTaskLinks,
-    ],
-  );
+
   const allowNewCommand = useMemo(() => {
     if (!singleThreadAgentIds) return true;
-    if (rawSlashMatch && rawSlashMatch.leadingAgentIds.length > 0) {
-      return rawSlashMatch.leadingAgentIds.some((id) => singleThreadAgentIds.has(id));
+    if (rawSlashTrigger && rawSlashTrigger.leadingAgentIds.length > 0) {
+      return rawSlashTrigger.leadingAgentIds.some((id) => singleThreadAgentIds.has(id));
     }
-    if (rawSlashMatch?.hasLeadingMention) return false;
+    if (rawSlashTrigger?.hasLeadingMention) return false;
     return conversationAgentIds.some((id) => singleThreadAgentIds.has(id));
-  }, [singleThreadAgentIds, rawSlashMatch, conversationAgentIds]);
+  }, [singleThreadAgentIds, rawSlashTrigger, conversationAgentIds]);
+
   const directControlCommand = Boolean(
-    rawSlashMatch &&
-      !rawSlashMatch.skillMode &&
-      rawSlashMatch.end === draft.trimEnd().length &&
-      currentSelection.start === draft.trimEnd().length &&
-      (rawSlashMatch.prefix === "stop" ||
-        (rawSlashMatch.prefix === "new" && allowNewCommand) ||
-        rawSlashMatch.prefix === "compact"),
+    !mentionVisible &&
+      !slashDismissed &&
+      rawSlashTrigger &&
+      !rawSlashTrigger.skillMode &&
+      rawSlashTrigger.isAtTrimmedDocEnd &&
+      (rawSlashTrigger.prefix === "stop" ||
+        (rawSlashTrigger.prefix === "new" && allowNewCommand) ||
+        rawSlashTrigger.prefix === "compact"),
   );
-  const slashMatch = directControlCommand ? null : rawSlashMatch;
+  const slashMatch =
+    !mentionVisible && !slashDismissed && !directControlCommand ? rawSlashTrigger : null;
+
   const filteredSlashCandidates = useMemo(
     () =>
       slashMatch !== null
@@ -430,6 +736,23 @@ export function ChatComposer({
   );
   const hasSelectableSlash = slashMatch !== null && filteredSlashCandidates.length > 0;
 
+  // Sync latest ref for ProseMirror handlers every render.
+  latestRef.current = {
+    isGroup,
+    isMobile,
+    disabled,
+    slashDismissed,
+    mentionCandidates,
+    onDraftPatch,
+    onAddFiles,
+    onSubmit,
+    openTaskLink,
+    mentionVisible,
+    hasSelectableMention,
+    slashMatch,
+    hasSelectableSlash,
+  };
+
   useEffect(() => {
     setEmojiOpen(false);
   }, [draftScopeKey, disabled]);
@@ -450,226 +773,39 @@ export function ChatComposer({
       const target = e.target as Node | null;
       if (!target) return;
       if (slashWrapRef.current?.contains(target)) return;
-      if (inputRef.current?.contains(target)) return;
+      if (handle.contains(target)) return;
       onDraftPatch({ slashDismissed: true });
     }
     document.addEventListener("mousedown", onOutsideMouseDown);
     return () => document.removeEventListener("mousedown", onOutsideMouseDown);
-  }, [slashOpen, inputRef, onDraftPatch]);
+  }, [slashOpen, handle, onDraftPatch]);
 
-  useComposerHeight(inputRef, draft, visible);
-
-  const syncMirrorScroll = useCallback(() => {
-    if (mirrorRef.current && inputRef.current) {
-      mirrorRef.current.scrollTop = inputRef.current.scrollTop;
-    }
-  }, [inputRef]);
-
-  const handleTextareaScroll = useCallback(() => {
-    syncMirrorScroll();
-    setHoveredTaskLinkIndex(null);
-  }, [syncMirrorScroll]);
-
-  const findTaskLinkAtPoint = useCallback(
-    (clientX: number, clientY: number): { index: number; url: string } | null => {
-      const mirror = mirrorRef.current;
-      if (!mirror || resolvedTaskLinks.length === 0) return null;
-      const clip = mirror.getBoundingClientRect();
-      if (
-        clip.width <= 0 ||
-        clip.height <= 0 ||
-        clientX < clip.left ||
-        clientX > clip.right ||
-        clientY < clip.top ||
-        clientY > clip.bottom
-      ) {
-        return null;
-      }
-      const spans = mirror.querySelectorAll<HTMLElement>("[data-task-link-index]");
-      for (const el of spans) {
-        const rects = el.getClientRects();
-        for (let i = 0; i < rects.length; i += 1) {
-          const rect = rects[i]!;
-          if (rect.width <= 0 || rect.height <= 0) continue;
-          const left = Math.max(rect.left, clip.left);
-          const right = Math.min(rect.right, clip.right);
-          const top = Math.max(rect.top, clip.top);
-          const bottom = Math.min(rect.bottom, clip.bottom);
-          if (clientX >= left && clientX <= right && clientY >= top && clientY <= bottom) {
-            const idx = Number(el.dataset.taskLinkIndex);
-            const url = el.dataset.taskLinkUrl ?? "";
-            if (Number.isInteger(idx) && url) {
-              return { index: idx, url };
-            }
-          }
-        }
-      }
-      return null;
-    },
-    [resolvedTaskLinks.length],
-  );
-
-  const openTaskLink = useCallback(
-    (url: string) => {
-      if (onOpenTaskLink) {
-        onOpenTaskLink(url);
-      } else {
-        routerOpenRef.current?.(url);
-      }
-    },
-    [onOpenTaskLink],
-  );
-
-  const applyAtomicTaskLinkDeletion = useCallback(
-    (selStart: number, selEnd: number, direction: "backward" | "forward"): boolean => {
-      const removed = tryAtomicTaskLinkDeletion(
-        draft,
-        draftMentions,
-        resolvedTaskLinks,
-        selStart,
-        selEnd,
-        direction,
-      );
-      if (!removed) return false;
-      const removedLen = draft.length - removed.draft.length;
-      const nextEmojis = shiftEmojisForEdit(
-        draft,
-        resolvedEmojis,
-        removed.cursor,
-        removed.cursor + removedLen,
-        -removedLen,
-        removed.draft,
-        removed.taskLinks,
-      );
-      setDismissedMentionKey(null);
-      setHoveredTaskLinkIndex(null);
-      setSelectionState({
-        scopeKey: draftScopeKey,
-        draft: removed.draft,
-        start: removed.cursor,
-        end: removed.cursor,
-      });
-      onDraftPatch({
-        draft: removed.draft,
-        draftMentions: removed.mentions,
-        draftTaskLinks: removed.taskLinks,
-        draftEmojis: nextEmojis,
-        slashDismissed: false,
-      });
-      const el = inputRef.current;
-      if (el) {
-        requestAnimationFrame(() => {
-          el.setSelectionRange(removed.cursor, removed.cursor);
-          syncMirrorScroll();
-        });
-      }
-      return true;
-    },
-    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedEmojis, resolvedTaskLinks, syncMirrorScroll],
-  );
-
-  const applyAtomicEmojiDeletion = useCallback(
-    (selStart: number, selEnd: number): boolean => {
-      const removed = tryAtomicEmojiBackspace({
-        draft,
-        draftMentions,
-        draftTaskLinks: resolvedTaskLinks,
-        draftEmojis: resolvedEmojis,
-        selectionStart: selStart,
-        selectionEnd: selEnd,
-      });
-      if (!removed) return false;
-      setDismissedMentionKey(null);
-      setHoveredTaskLinkIndex(null);
-      setSelectionState({
-        scopeKey: draftScopeKey,
-        draft: removed.draft,
-        start: removed.cursor,
-        end: removed.cursor,
-      });
-      onDraftPatch({
-        draft: removed.draft,
-        draftMentions: removed.mentions,
-        draftTaskLinks: removed.taskLinks,
-        draftEmojis: removed.emojis,
-        slashDismissed: false,
-      });
-      const el = inputRef.current;
-      if (el) {
-        requestAnimationFrame(() => {
-          el.setSelectionRange(removed.cursor, removed.cursor);
-          syncMirrorScroll();
-        });
-      }
-      return true;
-    },
-    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedEmojis, resolvedTaskLinks, syncMirrorScroll],
-  );
-
-  // React 19 JSX `onBeforeInput` does not dispatch `deleteContentBackward`/`deleteContentForward`;
-  // bind a native `beforeinput` listener so soft keyboards and compliant browsers delete links and inline emojis atomically.
+  // Re-evaluate slash trigger when slashDismissed flips back to false or mention candidates update.
   useEffect(() => {
-    const el = inputRef.current;
-    if (!el || (resolvedTaskLinks.length === 0 && !draft.includes("]") && !draft.includes(":"))) return;
-    const onNativeBeforeInput = (event: InputEvent) => {
-      if (event.isComposing) return;
-      if (event.inputType !== "deleteContentBackward" && event.inputType !== "deleteContentForward") {
-        return;
-      }
-      const selStart = el.selectionStart ?? currentSelection.start;
-      const selEnd = el.selectionEnd ?? currentSelection.end;
-      const direction = event.inputType === "deleteContentBackward" ? "backward" : "forward";
-      if (resolvedTaskLinks.length > 0 && applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
-        event.preventDefault();
-        return;
-      }
-      if (direction === "backward" && applyAtomicEmojiDeletion(selStart, selEnd)) {
-        event.preventDefault();
-      }
-    };
-    el.addEventListener("beforeinput", onNativeBeforeInput as EventListener);
-    return () => {
-      el.removeEventListener("beforeinput", onNativeBeforeInput as EventListener);
-    };
-  }, [
-    applyAtomicEmojiDeletion,
-    applyAtomicTaskLinkDeletion,
-    currentSelection.end,
-    currentSelection.start,
-    draft,
-    inputRef,
-    resolvedTaskLinks.length,
-  ]);
+    if (editor && !editor.isDestroyed) {
+      refreshTriggers(editor);
+    }
+  }, [editor, slashDismissed, mentionCandidates, isGroup, refreshTriggers]);
 
-  useLayoutEffect(() => {
-    if (!visible) return;
-    syncMirrorScroll();
-  }, [draft, visible, draftScopeKey, syncMirrorScroll]);
-
-  const syncSelectionFromElement = useCallback(
-    (el: HTMLTextAreaElement) => {
-      const start = el.selectionStart ?? el.value.length;
-      const end = el.selectionEnd ?? start;
-      setSelectionState((prev) =>
-        prev.scopeKey === draftScopeKey &&
-        prev.draft === draft &&
-        prev.start === start &&
-        prev.end === end
-          ? prev
-          : { scopeKey: draftScopeKey, draft, start, end },
-      );
-    },
-    [draftScopeKey, draft],
+  const uploadingCount = uploads.filter(
+    (item) => item.status === "queued" || item.status === "uploading",
+  ).length;
+  const failedUploads = uploads.filter((item) => item.status === "failed");
+  const standalonePending = pending.filter(
+    (att) => !uploads.some((item) => item.attachment?.url === att.url),
   );
 
-  const uploadingCount = uploads.filter((item) => item.status === "queued" || item.status === "uploading").length;
-  const failedUploads = uploads.filter((item) => item.status === "failed");
-  const standalonePending = pending.filter((att) => !uploads.some((item) => item.attachment?.url === att.url));
-  const maxRows = isMobile ? 4 : 5;
-  const composerRows = Math.min(maxRows, draft.split("\n").length);
+  function handleMentionSelect(c: MentionCandidate) {
+    if (!editor || !mentionTrigger) return;
+    setDismissedMentionKey(null);
+    insertMentionAtTrigger(editor, mentionTrigger, c);
+  }
 
   function handleSlashSelect(c: SlashCandidate) {
-    const match = slashMatch ?? {
+    if (!editor) return;
+    const trigger: EditorSlashTrigger = slashMatch ?? {
+      from: 1,
+      to: Math.max(1, editor.state.doc.content.size - 1),
       start: 0,
       end: draft.length,
       skillMode: false,
@@ -677,485 +813,30 @@ export function ChatComposer({
       hasLeadingMention: false,
       leadingAgentId: null,
       leadingAgentIds: [],
+      isAtTrimmedDocEnd: false,
     };
-    const baseToken = c.kind === "command" ? `/${c.name}` : `/skill:${c.name}`;
-    const after = draft.slice(match.end);
-    const hasTrailingSpace = after.startsWith(" ");
-    const target =
-      isGroup && c.kind === "command" && c.targetAgentId
-        ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
-        : undefined;
-
-    // Always replace only the `/...` token (`match.start`) so prior `@mentions` (e.g. `@张小明 `) are
-    // never wiped. If the selected Agent-scoped command's target is not already in leading `@` mentions,
-    // prepend `@Target ` right at `match.start`.
-    const reuseLeadingTarget = Boolean(
-      target?.agent_id &&
-        (match.leadingAgentIds.includes(target.agent_id) ||
-          (match.hasLeadingMention && match.leadingAgentId === target.agent_id)),
-    );
-    const replaceStart = match.start;
-    const prefixBefore = draft.slice(0, replaceStart);
-    const label = target && !reuseLeadingTarget ? `@${target.display_name}` : "";
-    const insertionCore = label ? `${label} ${baseToken}` : baseToken;
-    const insertion = hasTrailingSpace ? insertionCore : `${insertionCore} `;
-    const nextDraft = `${prefixBefore}${insertion}${after}`;
-    const nextCursor = prefixBefore.length + insertionCore.length + 1;
-    const delta = insertion.length - (match.end - replaceStart);
-
-    const resolvedMentions = resolveMentionSpans(draft, draftMentions);
-    const preservedBefore = resolvedMentions.filter((span) => span.end <= replaceStart);
-    const shiftedAfter = resolvedMentions
-      .filter((span) => span.start >= match.end)
-      .map((span) => ({
-        ...span,
-        start: span.start + delta,
-        end: span.end + delta,
-      }));
-    const injectedMention: DraftMention[] =
-      target && !reuseLeadingTarget
-        ? [
-            {
-              label,
-              type: "user",
-              target_id: target.user_id,
-              start: replaceStart,
-              end: replaceStart + label.length,
-            },
-          ]
-        : [];
-    const nextMentions: DraftMention[] = [...preservedBefore, ...injectedMention, ...shiftedAfter];
-    const nextTaskLinks = shiftTaskLinksForEdit(
-      draft,
-      resolvedTaskLinks,
-      replaceStart,
-      match.end,
-      delta,
-      nextDraft,
-    );
-    const nextEmojis = shiftEmojisForEdit(
-      draft,
-      resolvedEmojis,
-      replaceStart,
-      match.end,
-      delta,
-      nextDraft,
-      nextTaskLinks,
-    );
-
     setDismissedMentionKey(null);
-    setSelectionState({
-      scopeKey: draftScopeKey,
-      draft: nextDraft,
-      start: nextCursor,
-      end: nextCursor,
-    });
-    onDraftPatch({
-      draft: nextDraft,
-      draftMentions: nextMentions,
-      draftTaskLinks: nextTaskLinks,
-      draftEmojis: nextEmojis,
-      slashDismissed: false,
-    });
-    const el = inputRef.current;
-    if (el) {
-      el.focus();
-      requestAnimationFrame(() => {
-        el.setSelectionRange(nextCursor, nextCursor);
-        syncMirrorScroll();
+    const prevDigest = lastEmittedDocDigestRef.current;
+    insertSlashAtTrigger(editor, trigger, c, isGroup, mentionCandidates);
+    // If replacing a mid-token slash produced identical text (e.g. `/ef|fort` -> `/effort`),
+    // onUpdate may not fire; emit the current snapshot so slash confirmation always settles.
+    const serialized = serializeDocToSnapshot(editor.state.doc);
+    const nextDigest = computeComposerDocDigest(serialized);
+    if (nextDigest === prevDigest) {
+      latestRef.current.onDraftPatch({
+        draft: serialized.draft,
+        draftMentions: serialized.draftMentions,
+        draftTaskLinks: serialized.draftTaskLinks,
+        draftEmojis: serialized.draftEmojis,
+        slashDismissed: false,
       });
     }
-  }
-
-  function handleMentionSelect(c: MentionCandidate) {
-    if (!mentionMatch) return;
-    const next = applyMentionSelection(draft, draftMentions, mentionMatch, c);
-    const delta = next.draft.length - draft.length;
-    const nextTaskLinks = shiftTaskLinksForEdit(
-      draft,
-      resolvedTaskLinks,
-      mentionMatch.start,
-      mentionMatch.end,
-      delta,
-      next.draft,
-    );
-    const nextEmojis = shiftEmojisForEdit(
-      draft,
-      resolvedEmojis,
-      mentionMatch.start,
-      mentionMatch.end,
-      delta,
-      next.draft,
-      nextTaskLinks,
-    );
-    setDismissedMentionKey(null);
-    setSelectionState({
-      scopeKey: draftScopeKey,
-      draft: next.draft,
-      start: next.cursor,
-      end: next.cursor,
-    });
-    onDraftPatch({
-      draft: next.draft,
-      draftMentions: next.mentions,
-      draftTaskLinks: nextTaskLinks,
-      draftEmojis: nextEmojis,
-      slashDismissed: false,
-    });
-    const el = inputRef.current;
-    if (el) {
-      el.focus();
-      requestAnimationFrame(() => {
-        el.setSelectionRange(next.cursor, next.cursor);
-        syncMirrorScroll();
-      });
-    }
-  }
-
-  function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
-    const rawNextDraft = e.target.value;
-    const rawSelStart = e.target.selectionStart ?? rawNextDraft.length;
-    const rawSelEnd = e.target.selectionEnd ?? rawSelStart;
-    const reconciledLinks = reconcileDraftTaskLinks(
-      draft,
-      rawNextDraft,
-      resolvedTaskLinks,
-      rawSelStart,
-    );
-    const nextDraft = reconciledLinks.draft;
-    const selStart = reconciledLinks.expandedAtomic
-      ? (reconciledLinks.cursor ?? rawSelStart)
-      : rawSelStart;
-    const selEnd = reconciledLinks.expandedAtomic ? selStart : rawSelEnd;
-    const nextMentions = reconcileDraftMentions(draft, nextDraft, draftMentions, selStart);
-    const nextEmojis = reconcileDraftEmojis(
-      draft,
-      nextDraft,
-      resolvedEmojis,
-      selStart,
-      reconciledLinks.taskLinks,
-    );
-    setDismissedMentionKey(null);
-    if (reconciledLinks.expandedAtomic) {
-      setHoveredTaskLinkIndex(null);
-    }
-    setSelectionState({
-      scopeKey: draftScopeKey,
-      draft: nextDraft,
-      start: selStart,
-      end: selEnd,
-    });
-    onDraftPatch({
-      draft: nextDraft,
-      draftMentions: nextMentions,
-      draftTaskLinks: reconciledLinks.taskLinks,
-      draftEmojis: nextEmojis,
-      slashDismissed: false,
-    });
-    if (reconciledLinks.expandedAtomic) {
-      const el = inputRef.current;
-      if (el) {
-        requestAnimationFrame(() => {
-          el.setSelectionRange(selStart, selStart);
-          syncMirrorScroll();
-        });
-      }
-    }
-  }
-
-  function handleSelectionSync(e: SyntheticEvent<HTMLTextAreaElement>) {
-    syncSelectionFromElement(e.currentTarget);
-  }
-
-  function handlePointerDown(e: ReactPointerEvent<HTMLTextAreaElement>) {
-    pointerDownRef.current = { x: e.clientX, y: e.clientY, button: e.button };
-  }
-
-  function handleMouseMove(e: ReactMouseEvent<HTMLTextAreaElement>) {
-    if (disabled || resolvedTaskLinks.length === 0) {
-      if (hoveredTaskLinkIndex !== null) setHoveredTaskLinkIndex(null);
-      return;
-    }
-    const hit = findTaskLinkAtPoint(e.clientX, e.clientY);
-    const nextIdx = hit ? hit.index : null;
-    if (nextIdx !== hoveredTaskLinkIndex) {
-      setHoveredTaskLinkIndex(nextIdx);
-    }
-  }
-
-  function handleMouseLeave() {
-    if (hoveredTaskLinkIndex !== null) {
-      setHoveredTaskLinkIndex(null);
-    }
-  }
-
-  function handleTextareaClick(e: ReactMouseEvent<HTMLTextAreaElement>) {
-    handleSelectionSync(e);
-    if (disabled || resolvedTaskLinks.length === 0) return;
-    if (e.button !== 0 || e.detail > 1 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) {
-      return;
-    }
-    const down = pointerDownRef.current;
-    pointerDownRef.current = null;
-    if (down && (down.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4)) {
-      return;
-    }
-    const el = e.currentTarget;
-    if (el.selectionStart !== el.selectionEnd) return;
-    const hit = findTaskLinkAtPoint(e.clientX, e.clientY);
-    if (!hit) return;
-    el.blur();
-    setHoveredTaskLinkIndex(null);
-    openTaskLink(hit.url);
-  }
-
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (handleNativeComposerEnter(e, isMobile)) return;
-    const plainNavKey =
-      !e.shiftKey &&
-      !e.metaKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !e.nativeEvent.isComposing &&
-      e.nativeEvent.keyCode !== 229;
-
-    if (plainNavKey && (e.key === "Backspace" || e.key === "Delete")) {
-      const selStart = e.currentTarget.selectionStart ?? currentSelection.start;
-      const selEnd = e.currentTarget.selectionEnd ?? currentSelection.end;
-      const direction = e.key === "Backspace" ? "backward" : "forward";
-      if (applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
-        e.preventDefault();
-        return;
-      }
-      if (e.key === "Backspace") {
-        if (applyAtomicEmojiDeletion(selStart, selEnd)) {
-          e.preventDefault();
-          return;
-        }
-        const removed = tryAtomicMentionBackspace(draft, draftMentions, selStart, selEnd);
-        if (removed) {
-          e.preventDefault();
-          const removedLen = draft.length - removed.draft.length;
-          const nextTaskLinks = shiftTaskLinksForEdit(
-            draft,
-            resolvedTaskLinks,
-            removed.cursor,
-            removed.cursor + removedLen,
-            -removedLen,
-            removed.draft,
-          );
-          const nextEmojis = shiftEmojisForEdit(
-            draft,
-            resolvedEmojis,
-            removed.cursor,
-            removed.cursor + removedLen,
-            -removedLen,
-            removed.draft,
-            nextTaskLinks,
-          );
-          setDismissedMentionKey(null);
-          setSelectionState({
-            scopeKey: draftScopeKey,
-            draft: removed.draft,
-            start: removed.cursor,
-            end: removed.cursor,
-          });
-          onDraftPatch({
-            draft: removed.draft,
-            draftMentions: removed.mentions,
-            draftTaskLinks: nextTaskLinks,
-            draftEmojis: nextEmojis,
-            slashDismissed: false,
-          });
-          const el = inputRef.current;
-          if (el) {
-            requestAnimationFrame(() => {
-              el.setSelectionRange(removed.cursor, removed.cursor);
-              syncMirrorScroll();
-            });
-          }
-          return;
-        }
-      }
-    }
-
-    if (plainNavKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && resolvedTaskLinks.length > 0) {
-      const selStart = e.currentTarget.selectionStart ?? currentSelection.start;
-      const selEnd = e.currentTarget.selectionEnd ?? currentSelection.end;
-      if (selStart === selEnd) {
-        const jumpTarget =
-          e.key === "ArrowLeft"
-            ? resolvedTaskLinks.find((span) => span.end === selStart)?.start
-            : resolvedTaskLinks.find((span) => span.start === selStart)?.end;
-        if (typeof jumpTarget === "number") {
-          e.preventDefault();
-          e.currentTarget.setSelectionRange(jumpTarget, jumpTarget);
-          setSelectionState({
-            scopeKey: draftScopeKey,
-            draft,
-            start: jumpTarget,
-            end: jumpTarget,
-          });
-          return;
-        }
-      }
-    }
-    if (mentionVisible && e.key === "Escape") {
-      e.preventDefault();
-      setDismissedMentionKey(currentDismissKey);
-      return;
-    }
-    if (hasSelectableSlash && e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (hasSelectableMention) return;
-      e.preventDefault();
-      onSubmit(false);
-    }
+    refreshTriggers(editor);
   }
 
   function handleInlineEmojiSelect(emoji: DefaultInlineEmoji, token: string) {
-    const el = inputRef.current;
-    const selStart = el?.selectionStart ?? currentSelection.start;
-    const selEnd = el?.selectionEnd ?? currentSelection.end;
-    const inserted = insertInlineEmojiAtSelection({
-      draft,
-      draftMentions,
-      draftTaskLinks: resolvedTaskLinks,
-      draftEmojis: resolvedEmojis,
-      selectionStart: selStart,
-      selectionEnd: selEnd,
-      emojiId: emoji.id,
-      token,
-    });
-    setSelectionState({
-      scopeKey: draftScopeKey,
-      draft: inserted.draft,
-      start: inserted.cursor,
-      end: inserted.cursor,
-    });
-    onDraftPatch({
-      draft: inserted.draft,
-      draftMentions: inserted.mentions,
-      draftTaskLinks: inserted.taskLinks,
-      draftEmojis: inserted.emojis,
-      slashDismissed: false,
-    });
-    if (el) {
-      requestAnimationFrame(() => {
-        if (!isMobile) el.focus();
-        el.setSelectionRange(inserted.cursor, inserted.cursor);
-        syncMirrorScroll();
-      });
-    }
-  }
-
-  function handleCopyOrCut(event: React.ClipboardEvent<HTMLTextAreaElement>, isCut: boolean) {
-    const el = event.currentTarget;
-    const selStart = el.selectionStart ?? 0;
-    const selEnd = el.selectionEnd ?? selStart;
-    if (selEnd <= selStart) return;
-    const serialized = serializeDraftSelectionForClipboard(
-      draft,
-      resolvedEmojis,
-      resolvedTaskLinks,
-      selStart,
-      selEnd,
-    );
-    if (serialized === null) return;
-    if (typeof event.clipboardData?.setData !== "function") return;
-    event.preventDefault();
-    event.clipboardData.setData("text/plain", serialized);
-    if (isCut && !disabled) {
-      const nextDraft = `${draft.slice(0, selStart)}${draft.slice(selEnd)}`;
-      const delta = -(selEnd - selStart);
-      const nextMentions = reconcileDraftMentions(draft, nextDraft, draftMentions, selStart);
-      const nextTaskLinks = shiftTaskLinksForEdit(
-        draft,
-        resolvedTaskLinks,
-        selStart,
-        selEnd,
-        delta,
-        nextDraft,
-      );
-      const nextEmojis = shiftEmojisForEdit(
-        draft,
-        resolvedEmojis,
-        selStart,
-        selEnd,
-        delta,
-        nextDraft,
-        nextTaskLinks,
-      );
-      setSelectionState({
-        scopeKey: draftScopeKey,
-        draft: nextDraft,
-        start: selStart,
-        end: selStart,
-      });
-      onDraftPatch({
-        draft: nextDraft,
-        draftMentions: nextMentions,
-        draftTaskLinks: nextTaskLinks,
-        draftEmojis: nextEmojis,
-        slashDismissed: false,
-      });
-      requestAnimationFrame(() => {
-        el.setSelectionRange(selStart, selStart);
-        syncMirrorScroll();
-      });
-    }
-  }
-
-  function handleTextareaPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
-    if (disabled) return;
-    const hadFiles =
-      (event.clipboardData?.files?.length ?? 0) > 0 ||
-      Array.from(event.clipboardData?.items ?? []).some((item) => item.kind === "file");
-    if (hadFiles) {
-      pasteComposerFiles(event, onAddFiles);
-      return;
-    }
-    const rawPastedText =
-      typeof event.clipboardData?.getData === "function"
-        ? (event.clipboardData.getData("text/plain") ?? "")
-        : "";
-    if (!rawPastedText) return;
-    const pastedText = rawPastedText.replace(/\r\n?/g, "\n");
-    const el = event.currentTarget;
-    const selStart = el.selectionStart ?? currentSelection.start;
-    const selEnd = el.selectionEnd ?? currentSelection.end;
-    const inserted = insertHydratedPasteAtSelection({
-      draft,
-      draftMentions,
-      draftTaskLinks: resolvedTaskLinks,
-      draftEmojis: resolvedEmojis,
-      selectionStart: selStart,
-      selectionEnd: selEnd,
-      pastedText,
-    });
-    if (!inserted) return;
-    event.preventDefault();
-    setDismissedMentionKey(null);
-    setSelectionState({
-      scopeKey: draftScopeKey,
-      draft: inserted.draft,
-      start: inserted.cursor,
-      end: inserted.cursor,
-    });
-    onDraftPatch({
-      draft: inserted.draft,
-      draftMentions: inserted.mentions,
-      draftTaskLinks: inserted.taskLinks,
-      draftEmojis: inserted.emojis,
-      slashDismissed: false,
-    });
-    requestAnimationFrame(() => {
-      el.setSelectionRange(inserted.cursor, inserted.cursor);
-      syncMirrorScroll();
-    });
+    if (!editor) return;
+    insertInlineEmojiAtEditorSelection(editor, emoji.id, token, !isMobile);
   }
 
   function handleFormSubmit(e: FormEvent) {
@@ -1164,7 +845,7 @@ export function ChatComposer({
   }
 
   return (
-    <form className="chat-pane-composer" onSubmit={handleFormSubmit}>
+    <form className="chat-pane-composer" onSubmit={handleFormSubmit} data-composer-visible={visible ? "true" : "false"}>
       {inRouter && <RoutedTaskLinkBridge onBind={bindRouterOpen} />}
       {replyTo && (
         <div
@@ -1190,7 +871,7 @@ export function ChatComposer({
             aria-label={cancelReplyLabel}
             onClick={() => {
               onDraftPatch({ replyTo: undefined });
-              inputRef.current?.focus();
+              handle.focus();
             }}
           >
             ×
@@ -1217,7 +898,7 @@ export function ChatComposer({
             aria-label={cancelReplyLabel}
             onClick={() => {
               onDraftPatch({ artifactQuote: undefined });
-              inputRef.current?.focus();
+              handle.focus();
             }}
           >
             ×
@@ -1314,44 +995,8 @@ export function ChatComposer({
                 onClose={() => onDraftPatch({ slashDismissed: true })}
               />
             )}
-            <div className="chat-composer-highlight-wrapper">
-              <div ref={mirrorRef} className="chat-composer-highlight-mirror" aria-hidden="true">
-                {buildMirrorNodes(
-                  draft,
-                  draftMentions,
-                  isGroup,
-                  resolvedTaskLinks,
-                  hoveredTaskLinkIndex,
-                  resolvedEmojis,
-                )}
-              </div>
-              <textarea
-                ref={inputRef}
-                value={draft}
-                onChange={handleChange}
-                onSelect={handleSelectionSync}
-                onPointerDown={handlePointerDown}
-                onMouseMove={handleMouseMove}
-                onMouseLeave={handleMouseLeave}
-                onClick={handleTextareaClick}
-                onKeyUp={handleSelectionSync}
-                onKeyDown={handleKeyDown}
-                enterKeyHint={isMobile ? "enter" : undefined}
-                onCopy={(event) => handleCopyOrCut(event, false)}
-                onCut={(event) => handleCopyOrCut(event, true)}
-                onPaste={handleTextareaPaste}
-                disabled={disabled}
-                onScroll={handleTextareaScroll}
-                placeholder={placeholder}
-                aria-label={inputAriaLabel}
-                title={title}
-                rows={composerRows}
-                className={
-                  hoveredTaskLinkIndex !== null
-                    ? "chat-pane-composer-input chat-composer-highlight-input chat-composer-highlight-input--link-hover"
-                    : "chat-pane-composer-input chat-composer-highlight-input"
-                }
-              />
+            <div className="chat-composer-editor-wrapper">
+              <EditorContent editor={editor} className="chat-composer-editor-host" />
             </div>
             <button
               type="submit"

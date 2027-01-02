@@ -83,7 +83,7 @@ it('restores the original binding and drains both agents through 3228 without sk
   expect(db.prepare("SELECT session_id FROM agent_work_sessions WHERE root_agent_id='global'").all()).toEqual([{session_id:'main'}]);
   const raw = new DatabaseSync(path);
   const before = JSON.stringify({...bad,seq:3206});
-  raw.prepare('INSERT INTO journal VALUES(3206,?,?)').run(bad.event_id,before);
+  raw.prepare('INSERT INTO journal(seq,event_id,event) VALUES(3206,?,?)').run(bad.event_id,before);
   raw.close();
   for(let i=3207;i<=3228;i++) append(i);
   expect(restore).toThrow('Work changed since snapshot');
@@ -130,7 +130,7 @@ it('restores the original binding and drains both agents through 3228 without sk
   // Also verify online resilience: an unrepaired corrupt historical row is quarantined and rolled over
   // cleanly so both agents' subsequent events still reach IM without stalling the node.
   const corruptRaw = new DatabaseSync(path);
-  corruptRaw.prepare('INSERT INTO journal VALUES(3230,?,?)').run('undefined:registered:late', JSON.stringify({...bad, event_id:'undefined:registered:late', seq:3230}));
+  corruptRaw.prepare('INSERT INTO journal(seq,event_id,event) VALUES(3230,?,?)').run('undefined:registered:late', JSON.stringify({...bad, event_id:'undefined:registered:late', seq:3230}));
   corruptRaw.close();
   append(3231);
   append(3232);

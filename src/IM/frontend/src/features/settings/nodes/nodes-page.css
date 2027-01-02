@@ -5,8 +5,8 @@
   --node-ink: var(--im-text);
   --node-muted: var(--im-text-muted);
   --node-line: var(--im-border);
-  --node-accent: var(--im-accent);
-  --node-soft: var(--im-accent-soft);
+  --node-accent: var(--im-action);
+  --node-soft: var(--im-tint);
   color: var(--node-ink);
   font-size: 14px;
 }
@@ -16,13 +16,13 @@
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  background: #f6f6f7;
+  background: var(--im-bg);
 }
 
 .nodes-frame {
   max-width: 860px;
   margin: 0 auto;
-  padding: 32px 28px 64px;
+  padding: 32px 28px 56px;
 }
 
 .nodes-page h1,
@@ -97,15 +97,16 @@
 }
 
 .nodes-header h1 {
-  font-size: 26px;
-  font-weight: 650;
+  font-size: 24px;
+  font-weight: 700;
   letter-spacing: -0.025em;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
 .nodes-header-sub {
   margin-top: 5px;
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.55;
   color: var(--node-muted);
 }
 
@@ -154,15 +155,29 @@
 
 .nodes-btn.primary,
 .node-button.primary {
-  background: var(--node-accent);
-  border-color: var(--node-accent);
-  color: #fff;
+  background: var(--im-hero);
+  border-color: var(--im-hero-border);
+  color: var(--im-hero-fg);
+  box-shadow: 0 2px 8px -3px rgb(217 164 24 / 0.26);
 }
 
 .nodes-btn.primary:hover:not(:disabled),
 .node-button.primary:hover:not(:disabled) {
-  background: var(--im-accent-2);
-  border-color: var(--im-accent-2);
+  background: var(--im-hero-hover);
+  border-color: var(--im-hero-border);
+}
+
+/* Butter hero: the single page-level forward action (connect node / create assistant). */
+.nodes-btn.hero {
+  background: var(--im-hero);
+  border-color: var(--im-hero-border);
+  color: var(--im-hero-fg);
+  box-shadow: 0 3px 9px -3px rgb(217 164 24 / 0.28);
+}
+
+.nodes-btn.hero:hover:not(:disabled) {
+  background: var(--im-hero-hover);
+  border-color: var(--im-hero-border);
 }
 
 .nodes-btn.ghost {
@@ -1250,20 +1265,19 @@
   overflow-wrap: anywhere;
 }
 
-/* Sticky Contextual Save Bar — matches Crewden light card & warm-amber warning language */
+/* Sticky Contextual Save Bar — flush bottom cap so scrolled rows never bleed underneath */
 .nodes-save-bar {
   position: sticky;
-  bottom: 16px;
+  bottom: 0;
   z-index: 40;
   margin-top: 8px;
   padding: 13px 16px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  border-radius: 12px 12px 0 0;
+  background: var(--im-surface);
   color: var(--node-ink);
   border: 1px solid color-mix(in srgb, var(--node-accent) 28%, var(--node-line));
-  box-shadow: 0 10px 28px -12px rgba(39, 31, 54, 0.16), 0 2px 6px rgba(39, 31, 54, 0.04);
+  border-bottom: 0;
+  box-shadow: 0 -8px 24px -14px rgba(39, 31, 54, 0.16);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1346,7 +1360,7 @@
 .node-modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(34, 24, 54, 0.36);
+  background: rgb(20 18 26 / 0.36);
   backdrop-filter: blur(2px);
   z-index: 80;
 }

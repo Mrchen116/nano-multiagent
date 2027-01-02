@@ -1,13 +1,21 @@
 import { randomUuid } from "../../../random-uuid";
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, KeyRound, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, Copy, KeyRound } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
 import { copyText } from '../../../clipboard';
 import { useDesktopUnsavedForm } from '../../../desktop/use-desktop-unsaved-form';
+import { useCredentialProtection } from '../../node-secrets';
 import { useAuthStore } from '../../auth/auth-store';
 import { setupNode, type DiscoveredModel, type ModelService, type OnboardingNode, type SetupError, type SetupInput, type SetupStatus } from '../../onboarding/onboarding-api';
+import { ProviderBrandTile } from '../shared/brand-logo';
+import {
+  ModelDraftRouteBlocker,
+  serializeDraftForDirtyCheck,
+  UnsavedDraftModal,
+} from './model-draft-guard';
+import { ConnectedModelServicesList } from './model-services-list-view';
 import {
   ModelDiscoveryModal,
   ModelServiceEditor,
@@ -18,7 +26,10 @@ import {
   type ServiceDraft,
 } from './model-service-editor';
 import { ModelProxyDialog } from './model-proxy-dialog';
+import { formatSetupError, isProxyRecoverableError } from './setup-error-format';
 import './models.css';
+
+export { formatSetupError } from './setup-error-format';
 
 const PREFERRED_CHATGPT_MODEL_IDS = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-sol'] as const;
 
@@ -28,159 +39,12 @@ export interface LiftedModelPrimaryAction {
   disabled: boolean;
 }
 
-function isProxyRecoverableError(error: SetupError | null | undefined): boolean {
-  if (!error) return false;
-  if (error.code === 'network_unreachable' || error.code === 'proxy_auth_required') return true;
-  if (error.http_status === 407) return true;
-  if (error.http_status === 502 && /proxy|407|auth/i.test(error.message ?? '')) return true;
-  return false;
-}
-
-/** Map redacted setup and discovery error codes into actionable localized text. */
-export function formatSetupError(error: SetupError | null | undefined, text: (zh: string, en: string) => string): string | undefined {
-  if (!error) return undefined;
-  const message = setupErrorMessage(error, text);
-  return error.failed_model
-    ? text(`模型「${error.failed_model}」：${message}`, `Model "${error.failed_model}": ${message}`)
-    : message;
-}
-
-function localizeInvalidSetupMessage(message: string, text: (zh: string, en: string) => string): string {
-  switch (message) {
-    case 'Enter a valid API base URL':
-      return text('请输入有效的 API 地址。', message);
-    case 'Use an HTTP or HTTPS base URL without embedded credentials':
-      return text('请使用不含内嵌凭据的 HTTP 或 HTTPS 地址。', message);
-    case 'Enter an API base URL':
-      return text('请输入 API 地址。', message);
-    case 'Choose an API protocol':
-      return text('请选择 API 协议。', message);
-    case 'Enter an API key for Gemini API':
-      return text('Gemini API 协议必须填写 API Key。', message);
-    case 'Enter an API key for this service':
-      return text('请为此服务填写 API Key。', message);
-    case 'Enter an API key for the new address. The previous key cannot be sent to a different origin.':
-      return text('服务地址已更换，请输入新地址的 API Key。', message);
-    case 'Add at least one model':
-      return text('请至少添加一个模型。', message);
-    case 'Model IDs must be nonempty and unique within this service':
-      return text('模型 ID 不能为空，且同一服务内不能重复。', message);
-    case 'Token limits must be positive whole numbers':
-      return text('上下文窗口和最大输出 token 必须为正整数。', message);
-    case 'Choose text or image model input':
-      return text('模型输入能力仅支持文本或图片。', message);
-    case 'This service is already configured. Edit its connection or add a custom service.':
-      return text('此服务商已配置，请编辑现有连接或添加自定义服务。', message);
-    case 'Choose an installed API service':
-      return text('请选择可用的内置 API 服务商。', message);
-    case 'Choose an available ChatGPT model':
-      return text('请选择可用的 ChatGPT 模型。', message);
-    case 'Choose an unconfigured subscription service':
-      return text('请选择尚未配置的订阅服务。', message);
-    case 'Subscription services use the login flow':
-      return text('订阅服务请使用登录授权流程。', message);
-    case 'This service uses subscription authorization':
-      return text('此服务使用订阅授权，不能直接替换为 API Key。', message);
-    case 'This model service no longer exists':
-      return text('该模型服务已不存在，请刷新后重试。', message);
-    case 'Choose a model service to remove':
-      return text('请选择要移除的模型服务。', message);
-    case 'Unsupported model setup action':
-      return text('不支持的模型配置操作，请刷新后重试。', message);
-    case 'Gemini API supports only minimal, low, medium, and high reasoning levels with fixed level values':
-      return text('Gemini API 仅支持 minimal、low、medium、high 四个固定推理档位。', message);
-    case 'Add at least one reasoning level besides off, or turn reasoning levels off':
-      return text('请至少保留一个除 off 以外的推理档位，或关闭推理等级配置。', message);
-    default: {
-      const unsupportedLevel = /^Unsupported reasoning level: (.+)$/.exec(message);
-      if (unsupportedLevel) return text(`不支持的推理档位：${unsupportedLevel[1]}。`, message);
-      const emptyLevel = /^Reasoning level "(.+)" requires a non-empty API value$/.exec(message);
-      if (emptyLevel) return text(`推理档位「${emptyLevel[1]}」需要填写非空的 API 参数值。`, message);
-      return message;
-    }
-  }
-}
-
-function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => string): string {
-  const statusTag = error.http_status ? ` (HTTP ${error.http_status})` : '';
-  switch (error.code) {
-    case 'anthropic_base_url_v1':
-      return text(
-        `Anthropic Messages 协议会自动拼接 /v1/messages${statusTag}，当前 API 地址末尾包含 /v1。请去掉末尾 /v1 后重试，未保存修改。`,
-        `Anthropic Messages appends /v1/messages automatically${statusTag}. Remove the trailing /v1 from the API URL and retry.`,
-      );
-    case 'access_denied':
-      return text(
-        `服务拒绝了请求${statusTag}。请检查模型权限和服务访问策略。草稿已保留，原配置未更改。`,
-        `The service denied access${statusTag}. Check model permissions and service access policies. Your draft and settings are preserved.`,
-      );
-    case 'auth_failed':
-      return text(
-        `API 密钥鉴权失败${statusTag}。请检查 API Key 或权限后重试，未保存修改。`,
-        `Authentication failed${statusTag}. Check the API key and permissions, then retry.`,
-      );
-    case 'endpoint_not_found':
-      return text(
-        `接口地址路径不可用${statusTag}。请检查 API 地址和协议是否匹配后重试，未保存修改。`,
-        `The API endpoint path was not found${statusTag}. Check the API URL and protocol, then retry.`,
-      );
-    case 'model_not_found':
-      return text(
-        `上游服务不支持模型或无权访问${statusTag}。请检查模型 ID 后重试，未保存修改。`,
-        `Model was not found or is not accessible${statusTag}. Check the model ID and retry.`,
-      );
-    case 'quota_or_rate_limited':
-      return text(
-        `上游服务触发限流或额度不足${statusTag}。请检查额度或稍后重试，未保存修改。`,
-        `The service rate-limited or rejected the request due to quota${statusTag}. Check quota or retry shortly.`,
-      );
-    case 'invalid_request':
-      return text(
-        `上游服务拒绝了测试请求${statusTag}。请检查协议、模型 ID 与推理等级配置是否匹配后重试，未保存修改。`,
-        `The upstream service rejected the request${statusTag}. Check the protocol, model ID, and reasoning levels, then retry.`,
-      );
-    case 'upstream_server_error':
-      return text(
-        `上游模型服务暂时异常${statusTag}。请稍后重试，未保存修改。`,
-        `The upstream model service returned a server error${statusTag}. Retry shortly.`,
-      );
-    case 'network_unreachable':
-      return text(
-        '该节点无法连接到模型服务地址。请检查域名、网络或代理设置后重试，未保存修改。',
-        'Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.',
-      );
-    case 'empty_response':
-      return text(
-        `模型未返回有效文本回复。请确认该模型支持文本对话后重试，未保存修改。`,
-        `Model returned no text response. Check that it supports text replies and retry.`,
-      );
-    case 'discovery_unsupported':
-      return text(
-        '当前协议或接口不支持自动获取模型列表，请手动填写模型 ID。',
-        'Automatic model listing is not supported for this protocol. Enter model IDs manually.',
-      );
-    case 'connection_failed':
-      return text(
-        `连接验证失败${statusTag}。请检查 API 地址、模型和密钥后重试，未保存修改。`,
-        `Connection verification failed${statusTag}. Check the API URL, models and credentials and retry.`,
-      );
-    case 'verifier_unavailable':
-      return text('本机模型验证器未能启动或已退出。请重试或检查本机节点的运行环境。', error.message);
-    case 'verifier_prepare_timeout':
-      return text('准备模型服务超时。请检查该节点的运行环境后重试。', error.message);
-    case 'verification_timeout':
-      return text(`模型验证超时${statusTag}。请确认该节点可以访问模型服务后重试。`, `Verification timed out${statusTag}. Check that this node can reach the service and retry.`);
-    case 'in_use':
-      return text('此模型仍被助手或安全审核模型使用，请先更换对应模型，再移除。', error.message);
-    case 'busy':
-      return text('该节点正在处理另一项模型修改，请等待完成。', error.message);
-    case 'conflict':
-      return text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message);
-    case 'invalid':
-      return localizeInvalidSetupMessage(error.message, text);
-    default:
-      return error.message;
-  }
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const status = 'status' in err ? (err as { status?: unknown }).status : undefined;
+  if (status === 504 || status === 408) return true;
+  const message = err instanceof Error ? err.message : '';
+  return /\b504\b|timeout/i.test(message);
 }
 
 /** Manage one computer's services while keeping editable drafts independent of polling. */
@@ -203,6 +67,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const queryKey = ['node-setup', userId, node.node_id];
   const status = useQuery({ queryKey, queryFn: () => setupNode(node.node_id, { action: 'status' }), enabled: node.status === 'online', refetchInterval: query => ['testing', 'waiting'].includes(query.state.data?.operation?.state ?? '') ? 1000 : false, retry: false });
   const [draft, setDraft] = useState<ServiceDraft | null>(null);
+  const initialDraftSnapshotRef = useRef<string | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [validationAttempt, setValidationAttempt] = useState(0);
   const [opened, setOpened] = useState(false);
   const [removing, setRemoving] = useState<{ service: ModelService; revision: string } | null>(null);
   const [error, setError] = useState<SetupError | null>(null);
@@ -211,6 +78,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const [reviewReason, setReviewReason] = useState<'none' | 'unconfirmed' | 'offline'>('none');
   const [comparison, setComparison] = useState<SetupStatus | null>(null);
   const [subscriptionFeedback, setSubscriptionFeedback] = useState(false);
+  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
+  const [openInventories, setOpenInventories] = useState<Record<string, boolean>>({});
   const [accessMethod, setAccessMethod] = useState<'api' | 'subscription'>('api');
   const [codeCopied, setCodeCopied] = useState(false);
   // Independent read-only discovery state so fetching models never touches write mutation or tracked operation.
@@ -235,9 +104,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   }, [error]);
 
   const data = status.data;
-  const offline = node.status !== 'online' || status.isError;
+  const nodeOffline = node.status !== 'online';
+  const statusFailed = !nodeOffline && status.isError;
+  const statusTimedOut = statusFailed && isTimeoutError(status.error);
+  const offline = nodeOffline || statusFailed;
   const catalog = (data?.catalog ?? []).filter(p => p.provider !== 'openai-codex');
-  const availableCatalog = catalog.filter(p => !data?.services.some(s => s.provider === p.provider));
+  const availableCatalog = catalog.filter(p => !data?.services.some(s => s.provider === p.provider || s.source === p.provider));
   const operation = data?.operation;
   const running = operation?.state === 'testing' || operation?.state === 'waiting';
   const authorization = subscriptionFeedback || operation?.state === 'waiting' || Boolean(operation?.url);
@@ -256,7 +128,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     if (operation_id) void setupNode(node.node_id, {action:"cancel", operation_id}).catch(() => {});
   }, [node.node_id, draft]);
   const mutation = useMutation({
-    mutationFn: (input: SetupInput) => setupNode(node.node_id, input),
+    mutationFn: (input: SetupInput) => setupNode(node.node_id,
+      input.action==='verify_save' && draft?.api_key.trim() ? {...input,api_key:draft.api_key.trim()} : input),
     onMutate: () => ({onConnected}),
     onSuccess: (result, input, submitted) => {
       if (input.action === "verify_save" && pendingSave.current !== input.operation_id) return;
@@ -271,10 +144,15 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       setError(null);
       if (result.operation && input.action !== 'cancel') setTracked({ id: result.operation.id, action: input.action, onConnected: submitted?.onConnected });
     },
-    onError: (_,input) => {
+    onError: (caught, input) => {
       if (input.action === "verify_save" && pendingSave.current !== input.operation_id) return;
       pendingSave.current = null;
-      setError({ code: 'unavailable', message: text('节点尚未确认结果。草稿已保留，请检查连接后重试。', 'Your node has not confirmed the result. Your draft is preserved; check the connection and retry.') });
+      setError({
+        code: 'unavailable',
+        message: isTimeoutError(caught)
+          ? text('请求超时，节点尚未确认结果。草稿已保留，可重试或刷新核对最新配置。', 'The request timed out before the node confirmed the result. Your draft is preserved; retry or refresh to check the latest configuration.')
+          : text('节点尚未确认结果。草稿已保留，请检查连接后重试。', 'Your node has not confirmed the result. Your draft is preserved; check the connection and retry.'),
+      });
       setReviewReason('unconfirmed');
       void status.refetch();
     },
@@ -312,9 +190,35 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       setReviewReason(prev => prev === 'none' ? 'offline' : prev);
     }
   }, [offline, draft, proxyOpen]);
+  const openDraft = (next: ServiceDraft) => {
+    initialDraftSnapshotRef.current = serializeDraftForDirtyCheck(next);
+    setConfirmDiscardOpen(false);
+    setValidationAttempt(0);
+    setDraft(next);
+  };
+  const closeDraftImmediately = () => {
+    initialDraftSnapshotRef.current = null;
+    setConfirmDiscardOpen(false);
+    setValidationAttempt(0);
+    setDraft(null);
+    resetFeedback();
+  };
+  const isDraftDirty = Boolean(
+    draft &&
+      initialDraftSnapshotRef.current !== null &&
+      serializeDraftForDirtyCheck(draft) !== initialDraftSnapshotRef.current,
+  );
+  const requestCloseDraft = () => {
+    if (busy) return;
+    if (isDraftDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    closeDraftImmediately();
+  };
   useEffect(() => {
     if (initialAdd && data && !data.services.length && !opened && !offline && !running) {
-      setDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); setOpened(true);
+      openDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); setOpened(true);
     }
   }, [initialAdd, data, opened, offline, running]);
   useEffect(() => {
@@ -322,6 +226,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     pendingSave.current = null;
     if (operation?.state === 'succeeded') {
       setSubscriptionFeedback(false);
+      initialDraftSnapshotRef.current = null;
+      setConfirmDiscardOpen(false);
+      setValidationAttempt(0);
       setDraft(null); setRemoving(null); setComparison(null); setReviewReason('none'); setError(null);
       setDiscoveredModels(null); setDiscoverError(null);
       setNotice(operation.unverified ? text('已保存，尚未验证能否回复。', 'Saved without verifying replies.') : tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('模型服务已保存。可在助手设置中选择模型。', 'Model service saved. Choose a model in assistant settings.'));
@@ -341,8 +248,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     setProxyOpen(false); setSubscriptionFeedback(false); setCodeCopied(false); setError(null); setNotice(''); setComparison(null); setReviewReason('none');
     setDiscoveredModels(null); setDiscoverError(null);
   };
-  const add = () => { if (!data) return; resetFeedback(); setDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); };
-  const edit = (service: ModelService) => { if (!data) return; resetFeedback(); setDraft(serviceDraft(service, data.revision)); };
+  const add = () => { if (!data) return; resetFeedback(); openDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); };
+  const edit = (service: ModelService) => { if (!data) return; resetFeedback(); openDraft(serviceDraft(service, data.revision)); };
   async function compare() {
     const latest = await status.refetch();
     if (latest.data && !latest.error) setComparison(latest.data);
@@ -403,14 +310,17 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       }
     }
     if (!draft.models.length || draft.models.some(m => !m.id.trim()) || new Set(draft.models.map(m => m.id.trim())).size !== draft.models.length) {
+      setValidationAttempt(v => v + 1);
       setError({ code: 'invalid', message: text('至少填写一个模型 ID，同一服务内不能重复。', 'Add at least one model ID; IDs must be unique within a service.') }); return;
     }
     if (custom) {
       const reasoningErr = validateDraftReasoningEfforts(draft.models, draft.protocol, text);
       if (reasoningErr) {
+        setValidationAttempt(v => v + 1);
         setError({ code: 'invalid', message: reasoningErr }); return;
       }
     }
+    setValidationAttempt(0);
     setNotice(''); setError(null); setDiscoverError(null);
     const derivedCustomName = (() => {
       if (!custom) return '';
@@ -425,8 +335,13 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     mutation.mutate({
       action: 'verify_save', operation_id:pendingSave.current, revision: draft.revision, provider: draft.provider, source: draft.source,
       display_name: resolvedDisplayName, protocol: draft.protocol, base_url: draft.base_url.trim() || undefined,
-      ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
-      models: draft.models.map(({ reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
+      models: draft.models.map(({ row_key: _rowKey, reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
+        if (draft.source === 'deepseek-official') {
+          return {
+            id: m.id.trim(), display_name: m.display_name?.trim() || undefined,
+            ...(data?.supports_reply_limit && m.reply_limit !== undefined && { reply_limit: m.reply_limit }),
+          };
+        }
         const serializedReasoning = serializeReasoningEfforts(draft.models[idx]!, custom);
         return {
           ...m,
@@ -443,6 +358,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const latestService = draft?.provider ? comparison?.services.find(s => s.provider === draft.provider) : undefined;
   const codex = data?.catalog.find(p => p.provider === 'openai-codex');
   const codexConnected = data?.services.some(s => s.provider === 'openai-codex');
+  const legacyHint = useCredentialProtection(
+    node.status === 'online' && (draft || (codex && !codexConnected)) ? node.node_id : null, 'model',
+  ) === 'legacy' ? t('app.legacyNodeConnection') : null;
   const preferredChatGptModelId =
     PREFERRED_CHATGPT_MODEL_IDS.find(id => codex?.models.some(m => m.id === id))
     ?? codex?.models.at(-1)?.id
@@ -468,12 +386,31 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     onPrimaryActionChange({ formId, label: primaryLabel, disabled: primaryDisabled });
   }, [onPrimaryActionChange, liftPrimaryAction, formId, primaryLabel, primaryDisabled]);
   useEffect(() => () => { onPrimaryActionChange?.(null); }, [onPrimaryActionChange]);
-  const proxyAction = <button type="button" aria-haspopup="dialog" className="model-link model-proxy-link" disabled={busy || discovering}
+  const proxyAction = <button type="button" aria-haspopup="dialog" className="model-btn-sm model-btn-tint model-proxy-btn" disabled={busy || discovering}
     onClick={event => { proxyTrigger.current = event.currentTarget; setProxyOpen(true); }}>
     {text('配置网络代理', 'Configure network proxy')}
   </button>;
+  const renderStickyFooterError = Boolean(draft && !liftPrimaryAction && !authorization && !firstConnection && error);
+  const errorAlertNode = error ? (
+    <div ref={testError} className="model-notice model-error" role="alert" data-testid="model-form-error">
+      <p>{errorMessage}</p>
+      {draft && !authorization && isProxyRecoverableError(error) && proxyAction}
+      {error.dependencies?.length ? (
+        <>
+          <strong>{text('受影响的助手', 'Affected assistants')}</strong>
+          <ul>
+            {error.dependencies.map(a => (
+              <li key={a.agent_id}>
+                {a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
+  ) : null;
   const operationFeedback = <>
-    {error && <div ref={testError} className="model-notice model-error" role="alert"><p>{errorMessage}</p>{draft && !authorization && isProxyRecoverableError(error) && proxyAction}{error.dependencies?.length ? <><strong>{text('请先为以下助手更换模型：', 'Choose another model for these assistants first:')}</strong><ul>{error.dependencies.map(a => <li key={a.agent_id}>{a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}</li>)}</ul></> : null}</div>}
+    {!renderStickyFooterError && errorAlertNode}
     {notice && <div className="model-notice" role="status">{notice}</div>}
     {(running || (mutation.isPending && pendingSave.current)) && (authorization ? (
       <div className="model-auth-card" role="status">
@@ -549,33 +486,50 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     ))}
   </>;
   const feedback = <>
-    {offline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('节点暂时无法连接', 'Node unavailable')}</strong><p>{text('请在该节点设备上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this node. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
+    {nodeOffline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('节点暂时无法连接', 'Node unavailable')}</strong><p>{text('请在该节点设备上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this node. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
+    {statusFailed && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{statusTimedOut ? text('读取节点模型状态超时', 'Model status request timed out') : text('暂时无法读取节点模型状态', 'Unable to read model status from this node')}</strong><p>{text('节点当前在线，但状态接口响应超时或正在启动恢复中。你的草稿和已保存配置都已保留，请稍后重试。', 'This node is online, but reading its model status timed out or the node is still starting or recovering. Your draft and saved configuration are preserved; retry shortly.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取状态', 'Retry loading status')}</button></div>}
     {!authorization && operationFeedback}
     {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
   </>;
   const addButton = <button className="model-primary" disabled={!canWrite || !!removing} onClick={add}>{text('＋ 添加服务', '+ Add service')}</button>;
-  const subscriptionFields = <>
+  const renderSubscriptionFields = (compactDrawer: boolean) => <>
     {authorization && operationFeedback}
-    {offline && <p className="model-notice model-error" role="alert">{text('节点暂时无法连接，请恢复连接后重试。', 'Your node is unavailable. Reconnect and retry.')}</p>}
-    {!running && <div className="model-subscription-card">
-      <div className="model-subscription-hero">
-        <span className="model-subscription-badge" aria-hidden="true"><Sparkles size={16} /></span>
-        <div>
-          <strong>{text('直接用你的 ChatGPT 账号开聊', 'Use your existing ChatGPT account')}</strong>
-          <p className="model-subscription-lead">{text('在浏览器一键登录授权，无需找 API Key；连接后可在对话里随时切换可用模型。', 'Authorize once in your browser with zero API keys, and switch available models anytime in chat.')}</p>
+    {nodeOffline && <p className="model-notice model-error" role="alert">{text('节点暂时无法连接，请恢复连接后重试。', 'Your node is unavailable. Reconnect and retry.')}</p>}
+    {statusFailed && <p className="model-notice model-error" role="alert">{text('节点在线，但模型状态读取超时或失败，请重新读取后重试。', 'This node is online, but loading model status timed out or failed. Reload status and retry.')}</p>}
+    {!running && <div className={`model-subscription-card${compactDrawer ? ' is-drawer' : ''}`}>
+      {!compactDrawer && (
+        <div className="model-subscription-hero">
+          <ProviderBrandTile provider="openai-codex" displayName="ChatGPT" size="sm" />
+          <div>
+            <strong>{text('直接用你的 ChatGPT 账号开聊', 'Use your existing ChatGPT account')}</strong>
+            <p className="model-subscription-lead">{text('在浏览器一键登录授权，无需找 API Key；连接后可在对话里随时切换可用模型。', 'Authorize once in your browser with zero API keys, and switch available models anytime in chat.')}</p>
+          </div>
         </div>
-      </div>
+      )}
       <div className="model-subscription-pills" aria-hidden="true">
         <span>{text('✦ 免填 API Key', '✦ No API key needed')}</span>
         <span>{text('✦ 自动挂载全部可用模型', '✦ All models unlocked')}</span>
       </div>
       <div className="model-subscription-fields">
         <p className="model-hint">{text("登录后将验证所选模型能否回复，可能使用少量额度。","After sign-in, a test reply from the selected model may use a small amount of credit.")}</p>
+        {legacyHint && <p className="model-hint">{legacyHint}</p>}
         <button className="model-primary model-subscription-submit" disabled={!canWrite || !preferredChatGptModelId || (!firstConnection && conflict)} onClick={() => { setNotice(''); setError(null); setCodeCopied(false); setSubscriptionFeedback(true); mutation.mutate({ action: 'login', revision: data!.revision, provider: 'openai-codex', model: preferredChatGptModelId }); }}>{text('登录 ChatGPT 账号', 'Sign in with ChatGPT')}</button>
       </div>
     </div>}
   </>;
   return <div className="model-services">
+    <ModelDraftRouteBlocker
+      when={Boolean(!firstConnection && isDraftDirty && !busy && !confirmDiscardOpen)}
+      text={text}
+      onProceed={closeDraftImmediately}
+    />
+    {confirmDiscardOpen && (
+      <UnsavedDraftModal
+        text={text}
+        onKeepEditing={() => setConfirmDiscardOpen(false)}
+        onConfirmLeave={closeDraftImmediately}
+      />
+    )}
     {proxyOpen && <ModelProxyDialog
       node={node}
       container={proxyContainer}
@@ -586,23 +540,32 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         setProxyOpen(false);
         setError(null);
         setDiscoverError(null);
-        setNotice(text('代理设置已免重启立即生效，请直接再次验证模型连接。', 'Network proxy updated and applied immediately. Test the model connection again.'));
+        setNotice(text('代理设置已生效，请直接再次验证模型连接。', 'Network proxy updated and applied immediately. Test the model connection again.'));
         void cache.invalidateQueries({queryKey:['desktop','network-proxy']});
         void cache.invalidateQueries({queryKey:['desktop','local-node',userId]});
       }}
     />}
-    {heading && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{t('settings.models.subtitle')}</p></div>{!draft && addButton}</header>}
+    {heading && !draft && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{t('settings.models.subtitle')}</p></div>{addButton}</header>}
+    {heading && draft && !(initialAdd && !data?.services.length) && (
+      <header className="model-subpage-heading">
+        <button type="button" className="model-link model-back" disabled={busy} onClick={requestCloseDraft}>{t('settings.models.backToModels')}</button>
+        <h1>{draft.provider ? text('编辑模型服务', 'Edit model service') : text('添加模型服务', 'Add model service')}</h1>
+      </header>
+    )}
     {children}
-    {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => { setAccessMethod('api'); setSubscriptionFeedback(false); setError(null); setNotice(''); }}><KeyRound size={14} aria-hidden="true" /><span>{text('使用 API 服务', 'Use an API service')}</span></button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}><Sparkles size={14} aria-hidden="true" /><span>{text('使用 ChatGPT 订阅', 'Use ChatGPT subscription')}</span></button></div>}
-    {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription">{subscriptionFields}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
-      {!(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{t('settings.models.backToModels')}</button>
+    {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => { setAccessMethod('api'); setSubscriptionFeedback(false); setError(null); setNotice(''); }}><KeyRound size={14} aria-hidden="true" /><span>{text('使用 API 服务', 'Use an API service')}</span></button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}><ProviderBrandTile provider="codexOAuth" size="xs" /><span>{text('使用 ChatGPT 订阅', 'Use ChatGPT subscription')}</span></button></div>}
+    {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription">{renderSubscriptionFields(false)}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
+      {!heading && !(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={requestCloseDraft}>{t('settings.models.backToModels')}</button>
       <h2>{draft.provider ? text('编辑模型服务', 'Edit model service') : text('添加模型服务', 'Add model service')}</h2>
       </>}
       {!catalog.length && <p className="model-hint">{text('服务商目录暂不可用。可继续使用自定义 API，或重新检查连接。', 'The provider catalog is unavailable. You can use a custom API or check the connection again.')}</p>}
       <ModelServiceEditor
+        legacyHint={legacyHint}
+        supportsReplyLimit={data?.supports_reply_limit}
         draft={draft}
         catalog={draft.provider ? catalog : availableCatalog}
         disabled={busy}
+        validationAttempt={validationAttempt}
         onChange={next => {
           if (next.source !== draft.source) {
             discoverRequestId.current += 1;
@@ -623,9 +586,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
           {typeof discoverError !== 'string' && isProxyRecoverableError(discoverError) && proxyAction}
         </>}
       />
-      {!busy && <p className="model-hint">{draft.provider
-        ? text("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。测试可能使用少量额度。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models. Testing may use a small amount of credit.")
-        : text("先验证所选模型能否回复，可能使用少量额度。","Verifying replies from the selected models may use a small amount of credit.")}</p>}
+      {firstConnection && !busy && <p className="model-hint">{text("先验证所选模型能否回复，可能使用少量额度。","Verifying replies from the selected models may use a small amount of credit.")}</p>}
       {feedback}
       {conflict && !offline && (() => {
         const reviewTitle = hasRevisionConflict
@@ -646,7 +607,24 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
             <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。保存即可重新应用草稿。', 'Latest version reviewed. Save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
         </>}</div>;
       })()}
-      {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>{!firstConnection && <button type="button" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('取消', 'Cancel')}</button>}<button className="model-primary" disabled={primaryDisabled}>{primaryLabel}</button></div>}
+      {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>
+        {renderStickyFooterError && <div className="model-footer-alert">{errorAlertNode}</div>}
+        <div className="model-footer-bar">
+          {!firstConnection && !busy && (
+            <p className="model-footer-note">
+              {draft.provider && draft.source === 'deepseek-official' && data?.supports_reply_limit
+                ? text("只改名称或回复上限无需测试。更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Changing only names or reply limits needs no test. Model or connection changes are verified on save and may use a small amount of credit.")
+                : draft.provider
+                ? text("只改名称无需测试；更改模型或连接设置时会先验证可用性，可能消耗少量额度。", "Renaming needs no test; model or connection changes are verified on save and may use a small amount of credit.")
+                : text("保存前会验证所选模型能否回复，可能消耗少量额度。", "Selected models are verified before saving, which may use a small amount of credit.")}
+            </p>
+          )}
+          <div className="model-footer-actions">
+            {!firstConnection && <button type="button" disabled={busy} onClick={requestCloseDraft}>{text('取消', 'Cancel')}</button>}
+            <button className="model-primary" disabled={primaryDisabled}>{primaryLabel}</button>
+          </div>
+        </div>
+      </div>}
       {discoveredModels && (
         <ModelDiscoveryModal
           candidates={discoveredModels}
@@ -674,75 +652,62 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         )}
         {data && removing.revision !== data.revision && <p>{text('配置已更新。请保留并重新选择最新列表中的服务。', 'Configuration changed. Keep this service and select it again from the latest list.')}</p>}
         <div className="model-actions"><button disabled={!canWrite || removing.revision !== data?.revision} onClick={() => mutation.mutate({ action: 'remove', provider: removing.service.provider, revision: removing.revision })}>{text('确认移除', 'Confirm removal')}</button><button disabled={busy} onClick={() => { setRemoving(null); resetFeedback(); }}>{text('保留', 'Keep service')}</button></div></div>}
-      {heading && !!data?.services.length && !offline && <p className="model-list-hint">
-        {data.guardrail?.enabled
-          ? <>
-              {text(
-                `AI 安全把关已开启（当前审核模型：${data.guardrail.model_display_name || data.guardrail.model || ''}）；`,
-                `AI safety review is on (${data.guardrail.model_display_name || data.guardrail.model || ''}). `,
-              )}
-              <Link
-                to={`/settings/nodes?node=${encodeURIComponent(node.node_id)}`}
-                data-testid="models-guardrail-node-link"
-                style={{ fontWeight: 600, color: 'var(--im-accent, #2e6b4f)', textDecoration: 'underline', textUnderlineOffset: 2 }}
-              >
-                {text('去节点详情调整 →', 'Adjust in Node settings →')}
-              </Link>
-            </>
-          : text('在「助手设置」里选择该节点上已配置的模型。', 'Choose a model configured on this node in assistant settings.')}
-      </p>}
-      <div className="model-card">
-        {!data ? <p>{offline ? text('连接后即可读取模型服务。', 'Reconnect to load model services.') : text('正在读取模型服务…', 'Loading model services…')}</p> : data.services.length ? data.services.map(service => {
-          const serviceTitle = service.provider === 'openai-codex' && (!service.display_name || service.display_name === 'openai-codex' || /codex/i.test(service.display_name))
-            ? 'ChatGPT'
-            : service.display_name;
-          const activeGuardrailModel = data.guardrail?.enabled ? data.guardrail.model : null;
-          const serviceHasGuardrail = Boolean(
-            activeGuardrailModel &&
-              service.models.some(m => m.name === activeGuardrailModel || m.id === activeGuardrailModel || `${service.provider}:${m.id}` === activeGuardrailModel),
-          );
-          return <div className="model-service-row" key={service.provider}>
-          <div className="model-service-info"><h3>{serviceTitle}{serviceHasGuardrail && <span className="pa-guardrail-pill enabled" style={{ marginLeft: 8 }} data-testid="model-service-guardrail-badge">{text('✓ 安全审核', '✓ Safety review')}</span>}</h3>
-            <small>{service.provider === 'openai-codex' ? text('ChatGPT 订阅', 'ChatGPT subscription') : service.source === 'custom' ? text('自定义 API', 'Custom API') : catalog.find(p => p.provider === service.source)?.display_name || service.source}</small>
-          </div>
-          <div className="model-row-actions">
-            {service.provider !== 'openai-codex' && <button aria-label={`${text('编辑', 'Edit')} ${serviceTitle}`} disabled={!canWrite || !!removing} onClick={() => edit(service)}>{text('编辑', 'Edit')}</button>}
-            <button aria-label={`${text('移除', 'Remove')} ${serviceTitle}`} className="model-remove-service" disabled={!canWrite || !!removing} onClick={() => { resetFeedback(); setRemoving({ service: { ...service, display_name: serviceTitle }, revision: data.revision }); }}>{text('移除', 'Remove')}</button>
-          </div>
-          <details className="model-inventory">
-            <summary>{text(`已配置 ${service.models.length} 个模型`, `${service.models.length} model${service.models.length === 1 ? '' : 's'} configured`)}</summary>
-            <ul>
-              {service.models.map(model => {
-                const isGuardrailModel = Boolean(
-                  activeGuardrailModel &&
-                    (model.name === activeGuardrailModel || model.id === activeGuardrailModel || `${service.provider}:${model.id}` === activeGuardrailModel),
-                );
-                return (
-                  <li key={model.id}>
-                    {model.display_name && model.display_name !== model.id && <strong>{model.display_name}</strong>}
-                    <code>{model.id}</code>
-                    {isGuardrailModel && <span className="pa-guardrail-pill enabled" style={{ marginLeft: 6 }} data-testid="model-item-guardrail-badge">{text('✓ 安全审核', '✓ Safety review')}</span>}
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        </div>;
-        }) : !offline && <div className="model-empty" data-testid="models-empty-dual-purpose">
-          <h3>{text('还没有配置模型 API 服务', 'No model API services yet')}</h3>
-          <p>{text('在该节点添加模型 API 服务有两个用途：', 'Adding a model API service on this node serves two purposes:')}</p>
-          <p style={{ marginTop: 6 }}>
-            {text(
-              '1. 供内置引擎助手直接对话；2. 为该节点开启 AI 隐私与安全把关，在助手和同事协作或操作电脑前多一层复查。',
-              '1. Power built-in engine assistants; 2. Turn on AI privacy and safety checks on this node for team chats and computer actions.',
-            )}
-          </p>
-        </div>}
-      </div>
+      <ConnectedModelServicesList
+        node={node}
+        data={data}
+        catalog={catalog}
+        heading={heading}
+        nodeOffline={nodeOffline}
+        statusFailed={statusFailed}
+        offline={offline}
+        canWrite={canWrite}
+        removingActive={Boolean(removing)}
+        openInventories={openInventories}
+        onToggleInventory={(provider, nextOpen) =>
+          setOpenInventories((prev) => ({ ...prev, [provider]: nextOpen }))
+        }
+        onEdit={edit}
+        onRequestRemove={(service, revision) => {
+          resetFeedback();
+          setRemoving({ service, revision });
+        }}
+        text={text}
+        renderBrandBadge={(service, serviceTitle) => (
+          <ProviderBrandTile
+            provider={service.source === 'custom' ? service.provider : service.source}
+            displayName={serviceTitle}
+            baseUrl={service.base_url}
+          />
+        )}
+      />
     </>}
-    {!firstConnection && codex && !codexConnected && <details className="model-subscription" open={authorization || undefined}>
-      <summary>{text('登录 ChatGPT 订阅', 'Sign in with ChatGPT subscription')}</summary>
-      {subscriptionFields}
-    </details>}
+    {!firstConnection && !draft?.provider && codex && !codexConnected && (() => {
+      const effectiveSubOpen = subscriptionOpen || authorization;
+      return (
+        <div className="model-subscription" data-expanded={String(effectiveSubOpen)}>
+          <button
+            type="button"
+            className="model-subscription-toggle"
+            aria-expanded={effectiveSubOpen}
+            onClick={() => setSubscriptionOpen(v => !v)}
+          >
+            <span className="model-subscription-toggle-main">
+              <ProviderBrandTile provider="openai-codex" displayName="ChatGPT" size="sm" />
+              <span className="model-subscription-toggle-copy">
+                <strong>{text('登录 ChatGPT 订阅', 'Sign in with ChatGPT subscription')}</strong>
+                <small>{text('浏览器一键授权，免填 API Key，直接使用订阅内可用模型', 'One-click browser sign-in without API keys')}</small>
+              </span>
+            </span>
+            <span className="model-subscription-cta">
+              <span>{effectiveSubOpen ? text('收起', 'Hide') : text('立即连接', 'Connect')}</span>
+              <ChevronDown size={14} className={effectiveSubOpen ? 'is-open' : ''} aria-hidden="true" />
+            </span>
+          </button>
+          <div className="model-subscription-drawer" hidden={!effectiveSubOpen}>
+            {renderSubscriptionFields(true)}
+          </div>
+        </div>
+      );
+    })()}
   </div>;
 }

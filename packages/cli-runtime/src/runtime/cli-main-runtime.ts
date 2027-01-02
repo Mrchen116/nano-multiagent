@@ -1,12 +1,14 @@
 /// <reference lib="es2024.promise" />
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   acpLaunchSignature,
+  approvalDefaults,
   DEFAULT_DREAMING_SCHEDULE,
   isCustomAcpWorkerRuntime,
   isExternalCliMainRuntime,
+  presentPermissionRequest,
   type AgentConfiguration,
   type ExternalCliMainRuntime,
   type ResolvedAcpWorkerLaunchConfig,
@@ -14,6 +16,8 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type {
+  ControlInput,
+  ControlResult,
   NotificationListener,
   ProductCallMethod,
 } from '@nano/product-contracts/runtime-rpc';
@@ -28,6 +32,7 @@ import {
   type DreamingHandoffSnapshot,
 } from '../knowledge/dreaming-schedule.js';
 import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
+import { ANTIGRAVITY_MAX_INPUT_BYTES } from '../drivers/acp-driver.js';
 import { acknowledged, type CliProcess } from '../drivers/cli-process.js';
 import { cliOneshotText, cliSignature } from '../drivers/signature.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
@@ -50,9 +55,11 @@ import {
 } from '../mcp/host-gateway.js';
 import {
   mergeTurnRoutes,
+  normalizeHostApprovalDecision,
   resolveTurnRoute,
   type ActiveTurnContext,
   type HostApprovalDecision,
+  type HostApprovalOutcome,
   type HostApprovalRequest,
   type TurnApprovalRoute,
   type TurnInputSource,
@@ -60,6 +67,11 @@ import {
 import { CliCatalogInspector, cliMainToolsForConfig } from './catalog-inspector.js';
 import { buildCliMainSystemPrompt } from './prompt-builder.js';
 import { LocalCliWorkers } from './cli-workers.js';
+import {
+  projectPersistedWorkChild,
+  projectPersistedWorkChildPage,
+  projectPersistedWorkChildren,
+} from './cli-worker-work.js';
 import { WorkerWarmPool, type WorkerWarmPoolPolicy } from './worker-warm-pool.js';
 import type { HostScheduler } from '../scheduler/host-scheduler.js';
 import {
@@ -129,7 +141,18 @@ interface PendingApprovalEntry {
   requestId: string;
   agentId: string;
   sessionId: string;
-  resolve: (decision: HostApprovalDecision) => void;
+  timer?: NodeJS.Timeout;
+  resolve: (decision: { outcome: HostApprovalOutcome; reason?: string }) => void;
+}
+
+type CliDriver = Awaited<ReturnType<typeof openCliWorker>>;
+
+interface RetiringSessionResources {
+  driver?: CliDriver;
+  process?: CliProcess;
+  gateway?: HostMcpGateway;
+  controller?: AbortController;
+  error?: unknown;
 }
 
 interface LiveSessionSlot {
@@ -139,8 +162,10 @@ interface LiveSessionSlot {
   state: CliSessionLifecycleState;
   activeTurn?: ActiveTurnContext & {
     hasBackgroundInput: boolean;
+    inputIds: string[];
     scheduledInputs?: Array<{ inputId: string; source: Record<string, unknown> }>;
   };
+  contextUsage?: WorkUsage;
   activeTurnNumber: number;
   activeTurnId?: string;
   activeTurnPendingInboxIds?: Set<string>;
@@ -159,9 +184,10 @@ interface LiveSessionSlot {
   interrupting?: boolean;
   lastActivityAt?: number;
   closing?: Promise<void>;
-  driver?: Awaited<ReturnType<typeof openCliWorker>>;
+  driver?: CliDriver;
   acpLaunchSignature?: string;
   gateway?: HostMcpGateway;
+  retiring?: RetiringSessionResources;
   workers?: LocalCliWorkers;
   idleTimer?: ReturnType<typeof setTimeout>;
   queuedInputs: Array<{
@@ -298,7 +324,7 @@ export class CliMainRuntime {
   private readonly redaction: SecretRedactionCore;
   private readonly idleTimeoutMs: number;
   private readonly workerWarmPool: WorkerWarmPool;
-  private workerCatalog: WorkerRuntimeCatalogItem[] = [];
+  private workerCatalog?: WorkerRuntimeCatalogItem[];
   private readonly acpWorkers = new Map<string, ResolvedAcpWorkerLaunchConfig>();
   private ownerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   private logicalNowOffsetMs = 0;
@@ -344,10 +370,16 @@ export class CliMainRuntime {
           if (slot.acpLaunchSignature !== nextSig) {
             if (slot.state === 'running' || slot.activeTurn || (slot.controller && !slot.driver)) {
               this.ledgerFor(slot.agentId).setConfigDirty(slot.sessionId, true);
-            } else if (slot.driver || slot.process || slot.state === 'idle_warm') {
+            } else if (slot.driver || slot.process || slot.retiring || slot.state === 'idle_warm') {
               this.clearIdleTimer(slot);
-              if (slot.state !== 'degraded_paused') slot.state = 'hibernated';
-              void this.detachDriver(slot).catch(() => {});
+              void this.detachDriver(slot).then(
+                () => {
+                  this.markHibernatedIfDetached(slot);
+                },
+                error => {
+                  console.warn(`[CliMainRuntime] Failed to detach stale ACP runtime for session ${slot.sessionId}:`, error);
+                },
+              );
             }
           }
         }
@@ -364,7 +396,7 @@ export class CliMainRuntime {
   private displayNameForRuntime(runtime: ExternalCliMainRuntime): string | undefined {
     if (isCustomAcpWorkerRuntime(runtime)) {
       return this.acpWorkers.get(runtime)?.display_name
-        ?? this.workerCatalog.find(item => item.runtime === runtime)?.display_name
+        ?? this.workerCatalog?.find(item => item.runtime === runtime)?.display_name
         ?? runtime.slice(4);
     }
     return undefined;
@@ -422,6 +454,7 @@ export class CliMainRuntime {
       if (modelChanged) {
         for (const slot of this.sessions.values()) {
           if (slot.agentId !== config.agentId) continue;
+          if (slot.activeTurn) slot.activeTurn.handoffRevision = (slot.activeTurn.handoffRevision ?? 0) + 1;
           const ledger = this.ledgerFor(config.agentId);
           // A resumed native session can retain its explicit model or effort. Clearing either
           // requires a fresh session to use the same defaults as the verified candidate.
@@ -433,7 +466,9 @@ export class CliMainRuntime {
           ledger.updateModelAndEffort(slot.sessionId, config.model || null, config.reasoningEffort ?? null);
           ledger.setConfigDirty(slot.sessionId, !!slot.controller);
           if (slot.state === 'idle_warm') {
-            void this.hibernateSession(slot).catch(() => {});
+            void this.hibernateSession(slot).catch(error => {
+              console.warn(`[CliMainRuntime] Failed to hibernate session ${slot.sessionId} after config update:`, error);
+            });
           }
         }
       }
@@ -601,7 +636,11 @@ export class CliMainRuntime {
     if (slot) return { agentId: slot.agentId, ledger: this.ledgerFor(slot.agentId) };
     for (const agentId of this.agents.keys()) {
       const ledger = this.ledgerFor(agentId);
-      if (ledger.getSession(rootSessionId) || ledger.listDreamingRuns(agentId, rootSessionId).length > 0) {
+      if (
+        ledger.getSession(rootSessionId)
+        || ledger.listDreamingRuns(agentId, rootSessionId).length > 0
+        || ledger.cliWorkers.hasWorkersForRoot(rootSessionId)
+      ) {
         return { agentId, ledger };
       }
     }
@@ -654,13 +693,19 @@ export class CliMainRuntime {
     return false;
   }
 
-  /** Recover the latest substantive activity time for `agentId` across live slots and durable SQLite events. */
-  getLastActivityAtForAgent(agentId: string): number | undefined {
+  /** Read the latest in-memory activity timestamp across live session slots without querying SQLite. */
+  getLiveLastActivityAtForAgent(agentId: string): number | undefined {
     let latest = 0;
     for (const slot of this.sessions.values()) {
       if (slot.agentId !== agentId) continue;
       if (slot.lastActivityAt && slot.lastActivityAt > latest) latest = slot.lastActivityAt;
     }
+    return latest > 0 ? latest : undefined;
+  }
+
+  /** Recover the latest substantive activity time for `agentId` across live slots and durable SQLite events. */
+  getLastActivityAtForAgent(agentId: string): number | undefined {
+    let latest = this.getLiveLastActivityAtForAgent(agentId) ?? 0;
     if (this.agents.has(agentId)) {
       const persisted = this.ledgerFor(agentId).latestBusinessEventTime(agentId);
       if (persisted && persisted > latest) latest = persisted;
@@ -766,8 +811,10 @@ export class CliMainRuntime {
       const turn = restartRoot && slot.activeTurn && !slot.interrupting ? slot.activeTurnNumber : undefined;
       await this.interruptMain(slot);
       if (slot.state === 'degraded_paused') {
-        await this.detachDriver(slot).catch(() => {});
-        slot.state = 'hibernated';
+        await this.detachDriver(slot);
+        if (!this.hasOwnedRuntime(slot)) {
+          slot.state = 'hibernated';
+        }
       }
       if (switching) {
         await slot.workers?.closeIdle().catch(() => {});
@@ -807,10 +854,24 @@ export class CliMainRuntime {
 
   async shutdown(): Promise<void> {
     this.started = false;
-    for (const slot of [...this.sessions.values()]) {
-      await this.closeSessionSlot(slot);
+    for (const [requestId, pending] of [...this.pendingApprovals.entries()]) {
+      this.pendingApprovals.delete(requestId);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.resolve({ outcome: 'rejected' });
+    }
+    let firstError: unknown;
+    for (const [sid, slot] of [...this.sessions.entries()]) {
+      try {
+        await this.closeSessionSlot(slot);
+        this.sessions.delete(sid);
+      } catch (error) {
+        firstError ??= error;
+      }
     }
     this.workerWarmPool.dispose();
+    if (firstError !== undefined) {
+      throw firstError;
+    }
     this.sessions.clear();
     for (const ledger of this.ledgers.values()) ledger.close();
     this.ledgers.clear();
@@ -972,6 +1033,9 @@ export class CliMainRuntime {
       case 'session.submit':
         return this.handleSessionSubmit(params);
 
+      case 'session.interruptTurn':
+        return this.interruptTurn(params);
+
       case 'session.cancel':
         return this.handleSessionCancel(params);
 
@@ -1030,19 +1094,31 @@ export class CliMainRuntime {
       }
 
       case 'session.work.children': {
-        const slot = this.sessions.get(String(params.sessionId));
-        return slot?.workers?.listWorkChildren() ?? { children: [] };
+        const rootSessionId = String(params.sessionId);
+        const afterId = typeof params.afterId === 'string' && params.afterId ? params.afterId : undefined;
+        const slot = this.sessions.get(rootSessionId);
+        if (slot?.workers) {
+          return slot.workers.listWorkChildren(afterId);
+        }
+        const resolved = this.resolveLedgerForRootSession(rootSessionId);
+        if (resolved) {
+          return projectPersistedWorkChildren(resolved.ledger.cliWorkers, rootSessionId, afterId);
+        }
+        return { children: [] };
       }
 
       case 'session.work.targets': {
         const rootSessionId = String(params.sessionId);
         const childId = typeof params.childId === 'string' ? params.childId : undefined;
         const slot = this.sessions.get(rootSessionId);
-        const workerChildren = slot?.workers?.listWorkChildren().children ?? [];
+        const resolved = this.resolveLedgerForRootSession(rootSessionId);
         if (childId) {
-          const workerMatch = workerChildren.filter(child => child.id === childId);
+          const persistedWorker = resolved?.ledger.cliWorkers.getWorker(childId);
+          if (persistedWorker && persistedWorker.rootSessionId === rootSessionId) {
+            return { children: [projectPersistedWorkChild(persistedWorker)] };
+          }
+          const workerMatch = slot?.workers?.listWorkChildren().children.filter(child => child.id === childId) ?? [];
           if (workerMatch.length > 0) return { children: workerMatch };
-          const resolved = this.resolveLedgerForRootSession(rootSessionId);
           const run = resolved?.ledger.getDreamingRunByChild(childId);
           if (resolved && run && run.rootSessionId === rootSessionId) {
             return {
@@ -1061,7 +1137,9 @@ export class CliMainRuntime {
           }
           return { children: [] };
         }
-        return { children: workerChildren };
+        if (slot?.workers) return slot.workers.listWorkChildren();
+        if (resolved) return projectPersistedWorkChildren(resolved.ledger.cliWorkers, rootSessionId);
+        return { children: [] };
       }
 
       case 'session.work.child': {
@@ -1079,17 +1157,10 @@ export class CliMainRuntime {
         if (slot?.workers) {
           return slot.workers.workChildPage(childId, afterSeq);
         }
-        if (!resolved) {
-          throw new Error(`Unknown CLI session: ${rootSessionId}`);
+        if (resolved) {
+          return projectPersistedWorkChildPage(resolved.ledger.cliWorkers, rootSessionId, childId, afterSeq);
         }
-        return {
-          durable: true,
-          events: [],
-          modelRuns: [],
-          modelVersion: '0:0',
-          throughSeq: Math.max(-1, afterSeq),
-          more: false,
-        };
+        throw new Error(`Unknown CLI session: ${rootSessionId}`);
       }
 
       case 'session.work.workers.confirm': {
@@ -1182,16 +1253,19 @@ export class CliMainRuntime {
         const pending = this.pendingApprovals.get(requestId);
         if (!pending) throw new Error(`Unknown approval request: ${requestId}`);
         this.pendingApprovals.delete(requestId);
+        if (pending.timer) clearTimeout(pending.timer);
         const session = this.sessions.get(pending.sessionId);
         if (session) session.lastActivityAt = this.nowMs();
-        const decision = params.decision === 'allowed-once' ? 'allowed-once' : 'rejected';
-        pending.resolve(decision);
+        const decision: HostApprovalOutcome = params.decision === 'allowed-once' ? 'allowed-once' : 'rejected';
+        const reason = typeof params.reason === 'string' && params.reason.trim() ? params.reason.trim() : undefined;
+        pending.resolve({ outcome: decision, ...(reason ? { reason } : {}) });
         this.emit('approval.resolved', {
           requestId,
           agentId: pending.agentId,
           sessionId: pending.sessionId,
           decision,
           outcome: decision,
+          ...(reason ? { reason } : {}),
         });
         return { answered: true };
       }
@@ -1303,16 +1377,17 @@ export class CliMainRuntime {
         const prev = this.agents.get(cfg.agentId);
         const prevRt = prev?.mainRuntime && prev.mainRuntime !== 'dsh' ? prev.mainRuntime : undefined;
         const nextRt = cfg.mainRuntime && cfg.mainRuntime !== 'dsh' ? cfg.mainRuntime : undefined;
-        // Seamless CLI <-> CLI hot switch: drain active turns, persist per-conversation handoff
-        // snapshots, clear old CLI session bindings, and close old CLI processes.
+        // Node-managed engine switches use predecessor links. Standalone and
+        // architecture-only changes retain their original snapshot path.
         const architectureChanged = (prev?.executionMode ?? 'super') !== (cfg.executionMode ?? 'super');
         if (prevRt && nextRt && (prevRt !== nextRt || architectureChanged)) {
           await this.drainAgent(cfg.agentId);
           const ledger = this.ledgerFor(cfg.agentId);
+          const legacy = prevRt === nextRt || !this.reverseHandlers.has('product.handoff.prepare');
           for (const sess of ledger.listSessionsForAgent(cfg.agentId)) {
-            const summary = ledger.recentConversationSummary(sess.sessionId, 7_500);
-            // The Node coordinator has already saved the current binding during a managed switch.
-            if (!this.recovering.has(cfg.agentId) && summary.trim() && this.options.handoffs) {
+            const summary = legacy && !this.recovering.has(cfg.agentId) && this.options.handoffs
+              ? ledger.recentConversationSummary(sess.sessionId, 7_500) : '';
+            if (summary.trim() && this.options.handoffs) {
               this.options.handoffs.save({
                 agentId: cfg.agentId,
                 conversationId: sess.conversationId,
@@ -1335,6 +1410,11 @@ export class CliMainRuntime {
 
       case 'configuration.restrictChat': {
         const agentId = String(params.agentId);
+        for (const slot of this.sessions.values()) {
+          if (slot.agentId === agentId && slot.activeTurn) {
+            slot.activeTurn.handoffRevision = (slot.activeTurn.handoffRevision ?? 0) + 1;
+          }
+        }
         const ledger = this.ledgerFor(agentId);
         const withdrawn: Array<{ sessionId: string; inputId?: string }> = [];
         for (const change of (Array.isArray(params.changes) ? params.changes : []) as Array<{ sessionId: string; inputId?: string; toolCallId?: string }>) {
@@ -1447,9 +1527,16 @@ export class CliMainRuntime {
       case 'agent.disable': {
         const agentId = String(params.agentId);
         this.disabledAgents.add(agentId);
+        let firstError: unknown;
         for (const slot of this.sessions.values()) {
-          if (slot.agentId === agentId) await this.closeSessionSlot(slot);
+          if (slot.agentId !== agentId) continue;
+          try {
+            await this.closeSessionSlot(slot);
+          } catch (error) {
+            firstError ??= error;
+          }
         }
+        if (firstError !== undefined) throw firstError;
         return { confirmed: true };
       }
 
@@ -1737,7 +1824,7 @@ export class CliMainRuntime {
     // - Claude / Antigravity / non-steer inputs queue for `activeTurnNumber + 1` so `turn/start` precedes `user/message`
     const runtime = this.runtimeOf(slot.agentId);
     if (slot.state === 'running') {
-      if (runtime === 'codex' && mode === 'steer' && slot.driver && !slot.driver.ended) {
+      if (runtime === 'codex' && mode === 'steer' && slot.activeTurnPromptSent && slot.driver && !slot.driver.ended) {
         if (slot.activeTurn) {
           if (srcInfo.inputSource !== 'user') slot.activeTurn.hasBackgroundInput = true;
           if (srcInfo.isExternalEvent) slot.activeTurn.isExternalEvent = true;
@@ -1773,6 +1860,7 @@ export class CliMainRuntime {
             () => {
               if (slot.activeTurnId === steerTurnId && slot.state === 'running') {
                 slot.activeTurnSteerInboxIds?.add(inputId);
+                slot.activeTurn?.inputIds.push(inputId);
               }
             },
             () => {},
@@ -1923,6 +2011,7 @@ export class CliMainRuntime {
     slot.activeStreamStarted = false;
     slot.lastPersistedAssistantText = undefined;
     slot.activeTurn = {
+      inputIds: turnInput.initialMessages?.map(msg => msg.inputId) ?? [turnInput.inputId],
       // Authority still comes from the first input. Recovery must protect the entire batch.
       hasBackgroundInput: turnInput.hasBackgroundInput ?? (turnInput.inputSource !== 'user'),
       turnId,
@@ -1994,6 +2083,37 @@ export class CliMainRuntime {
     return { turnId, userSeqs };
   }
 
+  private async commitHandoff(slot: LiveSessionSlot, token: string): Promise<boolean> {
+    const commit = this.reverseHandlers.get('product.handoff.commit');
+    if (!commit) return false;
+    try {
+      await commit({ agentId: slot.agentId, sessionId: slot.sessionId, token });
+      this.ledgerFor(slot.agentId).setPendingHandoff(slot.sessionId, null);
+      return true;
+    } catch {
+      // The driver already accepted the prompt. Retry only its acknowledgement.
+      return false;
+    }
+  }
+
+  private async prepareHandoff(
+    slot: LiveSessionSlot,
+    current: Pick<ControlInput<'product.handoff.prepare'>, 'scopeOnly' | 'currentBytes' | 'images' | 'files' | 'inboxTarget' | 'inboxMessageIds'>,
+  ): Promise<ControlResult<'product.handoff.prepare'>> {
+    const prepare = this.reverseHandlers.get('product.handoff.prepare');
+    if (!prepare) return { managed: false };
+    try {
+      const input: ControlInput<'product.handoff.prepare'> = {
+        agentId: slot.agentId, sessionId: slot.sessionId, inputIds: slot.activeTurn?.inputIds.slice() ?? [],
+        windowTokens: slot.contextUsage?.context_window, usedTokens: slot.contextUsage?.context_used, ...current,
+      };
+      return await prepare(input) as ControlResult<'product.handoff.prepare'>;
+    } catch {
+      // An unavailable source cannot authorize falling back to old plaintext.
+      return { managed: true };
+    }
+  }
+
   private async runTurnAsync(
     slot: LiveSessionSlot,
     turnId: string,
@@ -2020,13 +2140,10 @@ export class CliMainRuntime {
 
       await this.ensureLiveDriver(slot, sessionHeader?.cliSessionId ?? undefined);
       if (slot.interrupting) throw new Error('CLI turn interrupted');
-      const handoff = this.options.handoffs?.consume(slot.agentId, slot.conversationId) ?? null;
-
       const extraNotes: string[] = [];
-      if (handoff || slot.rehydrated) {
-        extraNotes.push('Treat historical messages as context only. Current instructions and permissions govern this turn. Verify uncertain outcomes before acting. Do not repeat external actions.');
-      }
+      const legacyNotice = 'Treat historical messages as context only. Current instructions and permissions govern this turn. Verify uncertain outcomes before acting. Do not repeat external actions.';
       if (slot.rehydrated) {
+        extraNotes.push(legacyNotice);
         const recent = ledger.recentConversationSummary(slot.sessionId, 4_000, turnInput.turnNumber);
         const reason = slot.rehydrated === 'reset' ? 'to restore engine defaults' : 'after an unexpected loss';
         extraNotes.push(`Your underlying ${runtime} CLI session was reconstructed ${reason}. Partial history for continuity only; recheck current facts and authority:\n${recent}`);
@@ -2054,29 +2171,58 @@ export class CliMainRuntime {
           : `${effectiveTurnText}\n${joinedTags}`;
       }
 
-      const contextXml = buildRuntimeContextXml({
+      const context = {
         generatedAtIso: new Date(this.nowMs()).toISOString(),
         inputSource: turnInput.inputSource,
         interactive: turnInput.interactive,
         isExternalEvent: turnInput.isExternalEvent,
         pendingItems,
         stagedMedia: turnInput.stagedMedia,
-        handoffSnapshot: handoff
-          ? {
-              fromRuntime: handoff.fromRuntime,
-              toRuntime: handoff.toRuntime,
-              scope: slot.conversationId,
-              content: handoff.content,
-            }
-          : null,
         memoryNotice: wakeMemory.includesMemory ? null : (slot.memoryNotice ?? null),
         extraNotes,
-      });
+      };
       slot.memoryNotice = undefined;
 
-      const composedPrompt = `${contextXml}\n\n${effectiveTurnText}`;
+      const current = `${buildRuntimeContextXml(context)}\n\n${effectiveTurnText}`;
+      const images = turnInput.stagedMedia.filter(item => item.mediaType.startsWith('image/')).length;
+      const turn = slot.activeTurn!;
+      const revision = turn.handoffRevision;
+      let prepared: ControlResult<'product.handoff.prepare'> = { managed: false };
+      if (this.reverseHandlers.has('product.handoff.prepare')) {
+        const pending = ledger.pendingHandoff(slot.sessionId);
+        const scopeOnly = !!pending && !await this.commitHandoff(slot, pending);
+        const result = await this.prepareHandoff(slot, {
+          currentBytes: Buffer.byteLength(current), images, files: turnInput.stagedMedia.length - images,
+          ...(scopeOnly ? { scopeOnly } : {}),
+        });
+        // A lost ACK blocks another projection, not lookup in the new wake.
+        prepared = scopeOnly ? { managed: true } : result;
+      }
+      if (slot.interrupting || slot.activeTurn !== turn) throw new Error('CLI turn interrupted');
+      // Discard any pre-upgrade snapshot for a linked root, including an empty preparation.
+      const legacy = this.options.handoffs?.consume(slot.agentId, slot.conversationId);
+      const handoff = prepared.managed
+        ? prepared.content && { fromRuntime: prepared.fromRuntime ?? 'unknown', toRuntime: runtime, content: prepared.content }
+        : legacy;
+      let composedPrompt = current;
+      let token: string | undefined;
+      if (handoff && turn.handoffRevision === revision) {
+        if (!prepared.managed && !extraNotes.includes(legacyNotice)) extraNotes.unshift(legacyNotice);
+        const xml = buildRuntimeContextXml({ ...context, handoffSnapshot: { ...handoff, scope: slot.conversationId } });
+        const prompt = `${xml}\n\n${effectiveTurnText}`;
+        const limit = slot.contextUsage?.context_window && slot.contextUsage.context_used !== undefined ? 64_000 : 8192;
+        const fitsDriver = runtime !== 'antigravity' || Buffer.byteLength(prompt) <= ANTIGRAVITY_MAX_INPUT_BYTES;
+        if (fitsDriver && (!prepared.managed || Buffer.byteLength(prompt) - Buffer.byteLength(current) <= limit)) {
+          composedPrompt = prompt;
+          token = prepared.token;
+        }
+      }
       slot.activeTurnPromptSent = true;
       await slot.driver!.send(composedPrompt);
+      if (token) {
+        ledger.setPendingHandoff(slot.sessionId, token);
+        await this.commitHandoff(slot, token);
+      }
       wakeMemory.commit?.();
       if (pendingItems.length > 0) {
         // Persist consumed passive_task_context into `events` so daytime human task decisions survive for nightly Dreaming.
@@ -2117,6 +2263,7 @@ export class CliMainRuntime {
         }
         this.confirmTurnModelOutput(slot);
         const safeText = this.redaction.redactText(outcome.text);
+        slot.contextUsage = outcome.usage && typeof outcome.usage === 'object' ? outcome.usage : undefined;
         const normalizedUsage = normalizeTurnUsage(outcome.usage);
         const alreadyPersistedFinal =
           cfg.mode === 'global' &&
@@ -2241,7 +2388,9 @@ export class CliMainRuntime {
       slot.activeTurnPromptSent = false;
       slot.activeTurnHasModelOutput = false;
       slot.activeMediaPaths.clear();
-      await this.detachDriver(slot).catch(() => {});
+      await this.detachDriver(slot).catch(error => {
+        console.warn(`[CliMainRuntime] Failed to detach degraded CLI driver for session ${slot.sessionId}:`, error);
+      });
       this.options.onHealthSignal?.({
         agentId: slot.agentId,
         sessionId: slot.sessionId,
@@ -2316,19 +2465,43 @@ export class CliMainRuntime {
     this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
 
     const sessionRow = ledger.getSession(slot.sessionId);
+    let detachNeeded = false;
     if (sessionRow?.configDirty) {
       ledger.setConfigDirty(slot.sessionId, false);
-      void this.detachDriver(slot).catch(() => {});
+      detachNeeded = true;
     }
     if (!slot.interrupting && !this.recovering.has(slot.agentId) && slot.queuedInputs.length) {
+      if (detachNeeded) {
+        void this.detachDriver(slot).catch(error => {
+          console.warn(`[CliMainRuntime] Failed to detach dirty CLI driver for session ${slot.sessionId}:`, error);
+        });
+      }
       this.startQueuedTurn(slot);
       return;
     }
 
-    slot.state = slot.driver && !slot.driver.ended ? 'idle_warm' : 'hibernated';
+    const canStayWarm = !detachNeeded && Boolean(slot.driver && !slot.driver.ended && !slot.retiring && !slot.closing);
+    if (canStayWarm) {
+      slot.state = 'idle_warm';
+      this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
+      this.scheduleIdleHibernation(slot);
+      return;
+    }
+
+    const hasActiveRuntime = Boolean(slot.driver || slot.process || slot.gateway || slot.controller);
+    const hasOwnedResources = hasActiveRuntime || Boolean(slot.retiring || slot.closing);
+    slot.state = hasOwnedResources ? 'idle_warm' : 'hibernated';
     this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
-    if (slot.state === 'idle_warm') this.scheduleIdleHibernation(slot);
-    else if (!slot.interrupting) void this.detachDriver(slot).catch(() => {});
+    if (!slot.interrupting && hasActiveRuntime) {
+      void this.detachDriver(slot).then(
+        () => {
+          this.markHibernatedIfDetached(slot);
+        },
+        error => {
+          console.warn(`[CliMainRuntime] Failed to detach CLI driver for session ${slot.sessionId}:`, error);
+        },
+      );
+    }
   }
 
   private startQueuedTurn(slot: LiveSessionSlot): void {
@@ -2371,8 +2544,8 @@ export class CliMainRuntime {
   }
 
   private async ensureLiveDriver(slot: LiveSessionSlot, resumeCliSessionId?: string): Promise<void> {
-    if (slot.driver && !slot.driver.ended && !slot.process?.exited) return;
-    if (slot.controller || slot.closing) await this.detachDriver(slot);
+    if (slot.driver && !slot.driver.ended && !slot.process?.exited && !slot.retiring && !slot.closing) return;
+    if (this.hasOwnedRuntime(slot)) await this.detachDriver(slot);
     if (slot.interrupting) throw new Error('CLI turn interrupted');
     const controller = new AbortController();
     slot.controller = controller;
@@ -2408,6 +2581,7 @@ export class CliMainRuntime {
         rootSessionId: slot.sessionId,
         agentHome,
         getConfig: () => this.agents.get(slot.agentId) ?? cfg,
+        getWorkerCatalog: () => this.workerCatalog,
         getActiveTurn: () => (current() && !slot.driver?.ended ? slot.activeTurn : undefined),
         ledger,
         onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, rootSessionId: sid, agentId: slot.agentId }),
@@ -2444,7 +2618,8 @@ export class CliMainRuntime {
             if (!this.recovering.has(slot.agentId) && slot.state !== 'running') this.startQueuedTurn(slot);
           }
         },
-        onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),
+        onPermission: (action, signal, workerMeta) =>
+          this.handleCliNativePermission(slot, action.name, action.summary, signal, workerMeta),
         computer: this.options.computer,
         computerGate,
         surfaceLock: this.options.surfaceLock,
@@ -2468,6 +2643,7 @@ export class CliMainRuntime {
         isToolAllowed: name => allowedSet.has(name) && !(name === 'delegate_worker' && this.recovering.get(slot.agentId)),
         requestHumanApproval: (req, signal) => this.requestOwnerApproval(slot, req, signal),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
+        prepareInboxHandoff: async input => (await this.prepareHandoff(slot, input)).content,
         onToolTrace: trace => {
           if (!current() || !slot.activeTurn) return;
           onActivity();
@@ -2579,7 +2755,9 @@ export class CliMainRuntime {
     const launchDriver = async (cliSessionId?: string) =>
       openCliWorker({
         signal, onActivity,
-        onSpawn: process => { slot.process = process; },
+        onSpawn: process => {
+          if (slot.controller === controller) slot.process = process;
+        },
         runtime,
         acpLaunch,
         redact: text => this.redaction.redactText(text),
@@ -2683,17 +2861,16 @@ export class CliMainRuntime {
             );
             this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           } else if (fact.type === 'tool_end') {
-            const p = fact.payload as {
-              call_id?: string;
-              tool_name?: string;
-              is_error?: boolean;
-              presentation?: { detail?: { content?: unknown } };
-            };
+            const p = fact.payload;
             const toolName = String(p.tool_name ?? '');
             const callId = String(p.call_id ?? '');
             if (isHostMcpPrefixedTool(toolName) || (callId && slot.skippedHostToolCallIds?.delete(callId))) return;
             if (!callId) return;
-            const rawOut = p.presentation?.detail?.content;
+            const rawOut = (p.presentation?.detail as { content?: unknown } | undefined)?.content;
+            const changes = (p.arguments as { changes?: { path?: string }[] } | undefined)?.changes;
+            const paths = toolName === 'fileChange' && Array.isArray(changes)
+              ? changes.flatMap(change => typeof change?.path === 'string' ? [{ path: this.redaction.redactText(change.path) }] : [])
+              : [];
             const outText = typeof rawOut === 'string'
               ? this.redaction.redactText(rawOut)
               : this.redaction.redactText(JSON.stringify(rawOut ?? ''));
@@ -2703,6 +2880,10 @@ export class CliMainRuntime {
               'tool/result',
               {
                 turn: turnNum,
+                handoff_terminal: p.handoff_terminal,
+                exit_code: p.exit_code,
+                reason_code: p.reason_code,
+                ...(paths.length ? { changes: paths } : {}),
                 message: {
                   toolCallId: callId,
                   isError: Boolean(p.is_error),
@@ -2779,12 +2960,13 @@ export class CliMainRuntime {
     toolName: string,
     summary: Record<string, unknown>,
     signal: AbortSignal,
+    workerMeta?: { workerId: string; label: string; runtime: string; runtimeDisplayName?: string },
   ): Promise<{ allow: boolean; reason: string; report?: boolean }> {
     const cfg = this.agents.get(slot.agentId);
     if (cfg?.mode === 'global' && cfg.executionMode !== 'native' && isNativeSubagentToolName(toolName)) {
       return {
         allow: false,
-        reason: 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.',
+        reason: 'Native subagents are disabled for Crewden main agents. Use `delegate_worker` instead.',
         report: true,
       };
     }
@@ -2812,19 +2994,73 @@ export class CliMainRuntime {
         report: !allow,
       };
     }
-    const decision = await this.requestOwnerApproval(
+    const actionKind = typeof summary.kind === 'string' && summary.kind.trim() ? summary.kind.trim() : undefined;
+    const actionTitle = typeof summary.title === 'string' && summary.title.trim() ? summary.title.trim() : undefined;
+    const nestedInput =
+      summary.input && typeof summary.input === 'object' && !Array.isArray(summary.input)
+        ? (summary.input as Record<string, unknown>)
+        : summary;
+    const rawLocations = Array.isArray(summary.locations)
+      ? summary.locations.filter((loc): loc is string => typeof loc === 'string' && loc.trim().length > 0)
+      : [];
+    const normalizedKind = actionKind?.toLowerCase();
+    const normalizedTool = toolName.trim().toLowerCase();
+    const isFileOriented =
+      rawLocations.length > 0 ||
+      (normalizedKind !== 'execute' &&
+        normalizedKind !== 'fetch' &&
+        !['computer_use', 'send_message', 'web_fetch', 'web_search', 'bash', 'run_command'].includes(normalizedTool));
+    const candidatePath = isFileOriented
+      ? rawLocations[0] ??
+        [nestedInput.Path, nestedInput.path, nestedInput.file_path, nestedInput.filePath, nestedInput.target_file]
+          .find((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : undefined;
+    const locations = rawLocations.length > 0 ? rawLocations : (candidatePath ? [candidatePath] : undefined);
+    const explicitReason =
+      typeof nestedInput.reason === 'string' && nestedInput.reason.trim() ? nestedInput.reason.trim() : undefined;
+    const presentation = presentPermissionRequest(
+      {
+        tool_name: toolName,
+        tool_input: summary,
+        action_kind: actionKind,
+        action_title: actionTitle,
+        locations,
+        ...(explicitReason ? { request_reason: explicitReason } : {}),
+      },
+      'zh',
+    );
+    const readableSummary = presentation.target
+      ? `${presentation.title}：${presentation.target}`
+      : presentation.title;
+    const rawDecision = await this.requestOwnerApproval(
       slot,
       {
         toolName,
-        summary: `${toolName} ${JSON.stringify(summary)}`,
+        summary: readableSummary,
         input: summary,
+        ...(actionKind ? { actionKind } : {}),
+        ...(actionTitle ? { actionTitle } : {}),
+        ...(locations?.length ? { locations } : {}),
+        ...(explicitReason ? { requestReason: explicitReason } : {}),
+        ...(workerMeta ? { worker: workerMeta } : {}),
       },
       signal,
     );
+    const { outcome, reason: userReason } = normalizeHostApprovalDecision(rawDecision);
+    if (outcome === 'allowed-once') {
+      return { allow: true, reason: 'Approved by owner.', report: false };
+    }
+    if (outcome === 'timed-out') {
+      return {
+        allow: false,
+        reason: 'Owner approval timed out; the action was not executed.',
+        report: true,
+      };
+    }
     return {
-      allow: decision === 'allowed-once',
-      reason: decision === 'allowed-once' ? 'Approved by owner.' : 'Rejected by owner.',
-      report: decision !== 'allowed-once',
+      allow: false,
+      reason: userReason ? `Rejected by owner: ${userReason}` : 'Rejected by owner.',
+      report: true,
     };
   }
 
@@ -2833,32 +3069,57 @@ export class CliMainRuntime {
     req: HostApprovalRequest,
     signal: AbortSignal,
   ): Promise<HostApprovalDecision> {
-    if (signal.aborted) return 'rejected';
+    if (signal.aborted) return { outcome: 'rejected' };
+    const cfg = this.agents.get(slot.agentId);
+    const timeoutSec = Math.max(1, cfg?.approval?.askTimeoutSec ?? approvalDefaults.askTimeoutSec);
+    const expiresAt = this.nowMs() + timeoutSec * 1000;
     const requestId = `cli_appr_${randomUUID()}`;
     return new Promise<HostApprovalDecision>(resolveDecision => {
-      const onAbort = () => {
-        if (this.pendingApprovals.delete(requestId)) {
-          resolveDecision('rejected');
-          this.emit('approval.resolved', {
-            requestId, agentId: slot.agentId, sessionId: slot.sessionId, outcome: 'cancelled',
-          });
-        }
+      const finishAbort = () => {
+        const entry = this.pendingApprovals.get(requestId);
+        if (!entry) return;
+        this.pendingApprovals.delete(requestId);
+        if (entry.timer) clearTimeout(entry.timer);
+        resolveDecision({ outcome: 'rejected' });
+        this.emit('approval.resolved', {
+          requestId, agentId: slot.agentId, sessionId: slot.sessionId, outcome: 'cancelled',
+        });
       };
-      signal.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => {
+        if (!this.pendingApprovals.delete(requestId)) return;
+        signal.removeEventListener('abort', finishAbort);
+        const timeoutReason = 'Owner approval timed out; the action was not executed.';
+        resolveDecision({ outcome: 'timed-out', reason: timeoutReason });
+        this.emit('approval.resolved', {
+          requestId,
+          agentId: slot.agentId,
+          sessionId: slot.sessionId,
+          decision: 'timed_out',
+          outcome: 'timed_out',
+          reason: timeoutReason,
+        });
+      }, Math.max(0, timeoutSec * 1000));
+      timer.unref?.();
+      signal.addEventListener('abort', finishAbort, { once: true });
       this.pendingApprovals.set(requestId, {
         requestId,
         agentId: slot.agentId,
         sessionId: slot.sessionId,
+        timer,
         resolve: decision => {
-          signal.removeEventListener('abort', onAbort);
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finishAbort);
           resolveDecision(decision);
         },
       });
-      const isGlobal = this.agents.get(slot.agentId)?.mode === 'global';
+      const isGlobal = cfg?.mode === 'global';
       const runtimeDisplayName = this.displayNameForRuntime(this.runtimeOf(slot.agentId));
       const callId = `cli_call_${randomUUID().slice(0, 8)}`;
       const cleanSummary = this.redaction.redactText(req.summary);
       const cleanInput = this.redaction.redactJson(req.input).value as typeof req.input;
+      const cleanActionTitle = req.actionTitle ? this.redaction.redactText(req.actionTitle) : undefined;
+      const cleanRequestReason = req.requestReason ? this.redaction.redactText(req.requestReason) : undefined;
+      const cleanLocations = req.locations?.map(loc => this.redaction.redactText(loc));
       slot.lastActivityAt = this.nowMs();
       this.emit('approval.request', {
         requestId,
@@ -2870,7 +3131,13 @@ export class CliMainRuntime {
         summary: cleanSummary,
         toolInput: { arguments: cleanInput },
         input: cleanInput,
-        ...(isGlobal ? { isMainAgent: true } : {}),
+        expiresAt,
+        ...(req.actionKind ? { actionKind: req.actionKind } : {}),
+        ...(cleanActionTitle ? { actionTitle: cleanActionTitle } : {}),
+        ...(cleanLocations?.length ? { locations: cleanLocations } : {}),
+        ...(req.reasonCode ? { reasonCode: req.reasonCode } : {}),
+        ...(cleanRequestReason ? { requestReason: cleanRequestReason } : {}),
+        ...(req.worker ? { worker: req.worker } : isGlobal ? { isMainAgent: true } : {}),
         ...(runtimeDisplayName ? { runtimeDisplayName } : {}),
       });
     });
@@ -2903,10 +3170,43 @@ export class CliMainRuntime {
     });
   }
 
+  private async interruptTurn(params:Record<string,unknown>) {
+    const slot=this.sessions.get(String(params.sessionId));
+    if (!slot || slot.agentId!==params.agentId || this.disabledAgents.has(slot.agentId) ||
+        this.agents.get(slot.agentId)?.mode!=='global' || this.recovering.has(slot.agentId) ||
+        !params.operationId || !params.nodeEpoch || !params.lifecycle_revision || !params.ownerId ||
+        this.ledgerFor(slot.agentId).getSession(slot.sessionId)?.ownerId!==params.ownerId) return {status:'stale'};
+    if (slot.state!=='running' || !slot.activeTurn) return {status:'ended'};
+    if (String(slot.activeTurnNumber)!==params.turnId || slot.interrupting) return {status:'stale'};
+    const {driver,controller,activeTurn,activeTurnId,activeTurnDone,activeTurnPromise}=slot;
+    if (!driver || driver.ended || !activeTurnDone || !activeTurnPromise || !slot.activeTurnPromptSent)
+      return {status:'unavailable'};
+    // Capture the driver generation before requesting stop. Never detach a replacement after an await.
+    slot.interrupting=true;
+    try {
+      await acknowledged(driver.stop(),'CLI turn cancellation',1000).catch(()=>{});
+      if (slot.driver!==driver || slot.controller!==controller || slot.activeTurn!==activeTurn) return {status:'pending'};
+      const closing=this.detachDriver(slot);
+      activeTurnDone.resolve({state:'interrupted',text:'Owner interrupted this turn'});
+      await Promise.all([closing,activeTurnPromise]);
+      const run=this.ledgerFor(slot.agentId).listModelRuns(slot.sessionId).find(r=>r.id===activeTurnId);
+      const end=run?.terminal;
+      return {status:end && typeof end==='object' && 'kind' in end && end.kind==='cancelled'?'interrupted':'pending'};
+    } finally {
+      slot.interrupting=false;
+      if (!slot.activeTurn && !this.hasOwnedRuntime(slot) && !this.recovering.has(slot.agentId)) {
+        slot.state='hibernated';
+        this.startQueuedTurn(slot);
+      }
+    }
+  }
+
   private async handleSessionCancel(params: Record<string, unknown>): Promise<{ stopped: true; wasRunning: boolean }> {
     const slot = this.sessions.get(String(params.sessionId));
     if (!slot) return { stopped: true, wasRunning: false };
     const wasRunning = slot.state === 'running';
+    if (params.expectedTurnId!==undefined && (!wasRunning || !slot.activeTurn || slot.interrupting ||
+        params.expectedTurnId!==String(slot.activeTurnNumber))) return {stopped:true,wasRunning:false};
     this.ledgerFor(slot.agentId).withdrawQueuedInbox(slot.sessionId);
     slot.queuedInputs.length = 0;
     if (wasRunning) await this.interruptMain(slot);
@@ -2924,7 +3224,7 @@ export class CliMainRuntime {
     if (action === 'compact') {
       return {
         success: false,
-        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Nano 内置 /compact。`,
+        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Crewden 内置 /compact。`,
       };
     }
     if (action === 'workflows') {
@@ -2996,36 +3296,118 @@ export class CliMainRuntime {
     }
   }
 
+  private hasOwnedRuntime(slot: LiveSessionSlot): boolean {
+    return Boolean(
+      slot.driver || slot.process || slot.gateway || slot.controller || slot.retiring || slot.closing,
+    );
+  }
+
+  private markHibernatedIfDetached(slot: LiveSessionSlot): void {
+    if (slot.state !== 'running' && slot.state !== 'degraded_paused' && !this.hasOwnedRuntime(slot)) {
+      slot.state = 'hibernated';
+    }
+  }
+
   private scheduleIdleHibernation(slot: LiveSessionSlot): void {
     this.clearIdleTimer(slot);
     if (this.idleTimeoutMs <= 0) return;
     slot.idleTimer = setTimeout(() => {
-      void this.hibernateSession(slot).catch(() => {});
+      void this.hibernateSession(slot).catch(error => {
+        console.warn(`[CliMainRuntime] Idle hibernation failed for session ${slot.sessionId}:`, error);
+      });
     }, this.idleTimeoutMs);
     slot.idleTimer.unref();
   }
 
   private detachDriver(slot: LiveSessionSlot): Promise<void> {
     if (slot.closing) return slot.closing;
-    const { driver, gateway, controller, process } = slot;
+    const existing = slot.retiring;
+    const hasActive = Boolean(slot.driver || slot.process || slot.gateway || slot.controller);
+    if (!hasActive && !existing) {
+      slot.acpLaunchSignature = undefined;
+      slot.skippedHostToolCallIds?.clear();
+      return Promise.resolve();
+    }
+
+    // Revoke the old callback generation immediately before waiting for subprocess/gateway teardown.
+    slot.controller?.abort();
+    existing?.controller?.abort();
+
+    const retiring: RetiringSessionResources = {
+      driver: slot.driver ?? existing?.driver,
+      process: slot.process ?? existing?.process,
+      gateway: slot.gateway ?? existing?.gateway,
+      controller: slot.controller ?? existing?.controller,
+    };
+
     slot.process = undefined;
     slot.driver = undefined;
     slot.acpLaunchSignature = undefined;
     slot.gateway = undefined;
     slot.controller = undefined;
     slot.skippedHostToolCallIds?.clear();
-    // Revoke the old callback generation and MCP socket before admitting a successor.
-    controller?.abort();
-    const closing: Promise<void> = Promise.all([
-      driver ? driver.close() : process?.close(),
-      gateway?.close(),
-    ])
-      .then(() => undefined)
-      .finally(() => {
-        if (slot.closing === closing) {
-          slot.closing = undefined;
+    slot.retiring = retiring;
+
+    const closing: Promise<void> = (async () => {
+      const errors: unknown[] = [];
+
+      const closeRuntime = retiring.driver
+        ? Promise.resolve()
+            .then(() => retiring.driver!.close())
+            .then(
+              () => {
+                retiring.driver = undefined;
+                retiring.process = undefined;
+              },
+              error => {
+                errors.push(error);
+              },
+            )
+        : retiring.process
+          ? Promise.resolve()
+              .then(() => retiring.process!.close())
+              .then(
+                () => {
+                  retiring.process = undefined;
+                },
+                error => {
+                  errors.push(error);
+                },
+              )
+          : Promise.resolve();
+
+      const closeGateway = retiring.gateway
+        ? Promise.resolve()
+            .then(() => retiring.gateway!.close())
+            .then(
+              () => {
+                retiring.gateway = undefined;
+              },
+              error => {
+                errors.push(error);
+              },
+            )
+        : Promise.resolve();
+
+      await Promise.all([closeRuntime, closeGateway]);
+
+      if (!retiring.driver && !retiring.process && !retiring.gateway) {
+        retiring.controller = undefined;
+        retiring.error = undefined;
+        if (slot.retiring === retiring) {
+          slot.retiring = undefined;
         }
-      });
+        return;
+      }
+
+      const failure = errors[0] ?? new Error('Failed to confirm CLI runtime teardown');
+      retiring.error = failure;
+      throw failure;
+    })().finally(() => {
+      if (slot.closing === closing) {
+        slot.closing = undefined;
+      }
+    });
     void closing.catch(() => {});
     slot.closing = closing;
     return closing;
@@ -3040,8 +3422,12 @@ export class CliMainRuntime {
       }
       const closing = this.detachDriver(slot);
       slot.activeTurnDone?.resolve({ state: 'interrupted', text: 'CLI turn interrupted' });
-      await acknowledged(Promise.all([closing, slot.activeTurnPromise]), 'CLI recovery', 6000);
-      slot.state = 'hibernated';
+      const teardown = Promise.all([closing, slot.activeTurnPromise]);
+      void teardown.catch(() => {});
+      await acknowledged(teardown, 'CLI recovery', 6000);
+      if (!this.hasOwnedRuntime(slot)) {
+        slot.state = 'hibernated';
+      }
     } finally {
       slot.interrupting = false;
     }
@@ -3051,11 +3437,12 @@ export class CliMainRuntime {
   async hibernateSession(slot: LiveSessionSlot): Promise<void> {
     this.clearIdleTimer(slot);
     if (slot.state === 'running') return;
-    if (slot.state !== 'degraded_paused') slot.state = 'hibernated';
     await Promise.all([
       this.detachDriver(slot),
       slot.workers?.closeIdle().catch(() => {}),
     ]);
+    // Only mark hibernated after teardown is confirmed and no active or retiring runtime owns the slot.
+    this.markHibernatedIfDetached(slot);
     const ledger = this.ledgers.get(slot.agentId);
     if (ledger && !slot.activeTurn) {
       const staging = new InboxMediaStaging(this.agentHomeFor(slot.agentId));

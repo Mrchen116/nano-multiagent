@@ -428,6 +428,8 @@ export interface WorkerRuntimeFingerprint {
   hasThread: boolean;
   hasComputer: boolean;
   model?: string;
+  /** Catalog default may be known even when the CLI receives no override. */
+  resolvedModel?: string;
   reasoningEffort?: string;
   acpSignature: string;
 }
@@ -442,6 +444,7 @@ export function workerRuntimeFingerprintsEqual(
     a.hasThread === b.hasThread &&
     a.hasComputer === b.hasComputer &&
     a.model === b.model &&
+    a.resolvedModel === b.resolvedModel &&
     a.reasoningEffort === b.reasoningEffort &&
     a.acpSignature === b.acpSignature
   );

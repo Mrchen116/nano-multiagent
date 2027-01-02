@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigurationInspector } from '@nano/dsh-integration/client';
 import { projectModelCatalog } from '../src/capabilities.js';
 import { CapabilityRequests } from '../src/capability-requests.js';
+import { ModelSetup } from '../src/model-setup.js';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
 
 const temps: string[] = [];
@@ -124,6 +125,15 @@ describe('bugfix-994 pure-memory model catalog projection and reasoning cache', 
       default: 'high',
       levels: ['low', 'high'],
     });
+    const runtime = { request: vi.fn(), onNotification: () => () => {} };
+    const setup = new ModelSetup(configuration, runtime, undefined, undefined, () => requests.getModelReasoningCache());
+    const setupReasoning = async () => (await setup.handle({ action: 'status' })).services[0]?.models[1]?.reasoning;
+    expect(await setupReasoning()).toEqual(warmed.models[1]?.reasoning);
+    configuration.value.llm.revision = 'replacement';
+    expect(await setupReasoning()).toBeUndefined();
+    expect(runtime.request).not.toHaveBeenCalled();
+    await setup.stop();
+    delete configuration.value.llm.revision;
 
     // 3) Invalidating model reasoning clears the cached fallback immediately.
     requests.invalidateModelReasoning();

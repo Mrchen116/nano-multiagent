@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Relay Protocol Specification
 
-> 对齐: refactor-783
+> 对齐: feat-1252
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -353,6 +353,10 @@ Gateway 消费某 Agent 的 `self_evolution_review` session event 时，继续�
 ### Requirement: Gateway 为 IM 数据调用使用当前连接的运行凭据
 
 消息镜像与附件等原机器数据继续使用当前注册连接凭据。仅 Work 专用同步采用当前有效设备绑定的持久机器身份，可在 WS 暂断时补传；不得将该身份跨用真人、管理或其他机器入口。
+
+#### Scenario: 短期凭据提交限于当前连接与目标
+- **WHEN** 节点收到密封的模型、配对或引擎操作
+- **THEN** 核对节点、主人、实际操作及目标，旧连接和过期请求不可用。同一请求在有效窗口内重发不重复执行。登录和扫码的敏感回执只交给持有本次回执密钥的端，兼容旧操作沿用原回执。
 
 #### Scenario: 注册后处理机器 HTTP 数据
 - **WHEN** Gateway 完成 owner 登录、绑定及节点注册

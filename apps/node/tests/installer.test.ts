@@ -68,12 +68,16 @@ async function releaseFixture(version = '0.2.0', withCuaDriver = false) {
   await mkdir(join(root, 'releases/previous'), { recursive: true });
   await writeFile(join(root, 'releases/previous/.installed'), 'old version');
   await writeFile(join(root, 'config.yaml'), 'node_id: retained\ntoken: retained\n');
-  const cuaUrl = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/_install-rust.sh';
-  const cuaCommonUrl = 'https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.38.0/libs/cua-driver/scripts/_install-common.sh';
+  const cuaUrl = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/_install-rust.sh';
+  const cuaCommonUrl = 'https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.87.0/libs/cua-driver/scripts/_install-common.sh';
   const cuaExecutable = join(home, 'CuaDriver.app/Contents/MacOS/cua-driver');
   const cuaCommon = 'CUA_COMMON_LOADED=1\n';
-  const cuaInstaller = `test "$CUA_DRIVER_RS_VERSION" = 0.38.0 || exit 1
+  const cuaInstaller = `test "$CUA_DRIVER_RS_VERSION" = 0.87.0 || exit 1
+test "$CUA_DRIVER_NO_CONNECT" = 1 || exit 1
+test "$CUA_DRIVER_NO_TEST" = 1 || exit 1
 test "$1" = --no-modify-path || exit 1
+test "$2" = --no-connect || exit 1
+test "$3" = --no-test || exit 1
 . "$(dirname "$0")/_install-common.sh" || exit 1
 test "$CUA_COMMON_LOADED" = 1 || exit 1
 driver="$NANO_INSTALL_ROOT/../CuaDriver.app/Contents/MacOS/cua-driver"
@@ -123,8 +127,8 @@ else if (url === ${JSON.stringify(url)}) {
     .replace('__NANO_ALLOW_PRIVATE_HTTP_DOWNLOAD__', "'0'");
   await writeFile(script, withCuaDriver ? template
     .replaceAll('/Applications/CuaDriver.app/Contents/MacOS/cua-driver', '"$NANO_INSTALL_ROOT/../CuaDriver.app/Contents/MacOS/cua-driver"')
-    .replace('0be0bd269056a7c0c5b15e77ff6c64c880267d091957c97efc19103380e4aeb7', createHash('sha256').update(cuaInstaller).digest('hex'))
-    .replace('0d5d4b023bfe9111db810b0fde2be23188b703a94093b438edc79b0af8f4b987', createHash('sha256').update(cuaCommon).digest('hex'))
+    .replace('ca37a24099afa2f0e91e9aca4e434ed7d11f183cccb1828fe22e750183005440', createHash('sha256').update(cuaInstaller).digest('hex'))
+    .replace('6479f2d41d70f5e72d255bcba62dd3e639abc82fe7451456e382d9a1a5711552', createHash('sha256').update(cuaCommon).digest('hex'))
     : template);
   const run = () => runInstaller(home, 'install.sh');
   return { home, root, archive, manifest, run, cuaUrl, cuaCommonUrl, cuaExecutable };

@@ -927,6 +927,7 @@ export class HostScheduler {
       mkdirSync(home, { recursive: true });
       db = new DatabaseSync(join(home, 'host-schedules.sqlite3'));
       db.exec(`
+        PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
         CREATE TABLE IF NOT EXISTS schedules (

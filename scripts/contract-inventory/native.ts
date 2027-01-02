@@ -211,10 +211,10 @@ function discoverRust(doc: Document, add: RecordSite) {
   for (const ipc of syntax.matchAll(/UnixStream::connect\s*\(|named_pipe::ClientOptions::new\(\)\.open\s*\(/g)) {
     add(ipc.index, 'desktop-local-ipc', 'consumer', dynamic(argumentsAt(doc, ipc.index + ipc[0].length - 1)[0]), ipc[0].slice(0, -1));
   }
-  for (const call of syntax.matchAll(/\bwrite_local_bridge\s*\(/g)) {
+  for (const call of syntax.matchAll(/\b(write_local_bridge|call_local_bridge_rpc)\s*\(/g)) {
     const method = argumentsAt(doc,call.index + call[0].length - 1)[1];
     const key = /^LocalBridgeMethod::(\w+)$/.exec(method ?? '')?.[1];
-    if (key) add(call.index, 'desktop-local-ipc', 'consumer', rustBridgeMethods.get(key) ?? key, 'write_local_bridge');
+    if (key) add(call.index, 'desktop-local-ipc', 'consumer', rustBridgeMethods.get(key) ?? key, call[1]);
   }
   for (const writer of source.matchAll(/"<script>window\.\{\}=\{\};[^"]*"\s*,\s*generated_desktop_local::DESKTOP_BOOT_GLOBAL/g))
     add(writer.index, 'host-bridge', 'provider', desktopBootGlobal, 'inject_desktop_boot_script');

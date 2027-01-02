@@ -1,3 +1,4 @@
+import { collapsedApprovalAnchor } from "./components/message-scroll-geometry";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getDesktopBootContext, getDesktopImOrigin } from "../../desktop/desktop-context";
@@ -59,6 +60,10 @@ export function hasVisibleMessageText(el:HTMLElement) {
   return false;
 }
 
+function messageTextFingerprint(el: HTMLElement): string {
+  return el.textContent ?? "";
+}
+
 /** Observe the displayed message body itself. A visible preview or thread root never admits children. */
 export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?: string, title?: string) {
   const {session,directory} = useDesktopHistory();
@@ -70,28 +75,59 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
     const root = ref.current;
     if (!root || !id || !session || !ready || visit === undefined || typeof IntersectionObserver === "undefined") return;
     const visible = new Set<HTMLElement>();
-    const admissions = new Map<string, Promise<void> | "done" | "failed">();
+    const admissions = new Map<string, Promise<void> | "done" | "failed" | "retired">();
+    const admittedFingerprints = new Map<string, string>();
     const touched = new Set<string>();
+    const isVisibleMessage = (messageId: string) => {
+      for (const el of visible) {
+        if (el.dataset.historyChat === id && el.isConnected && el.dataset.historyMessage === messageId) return true;
+      }
+      return false;
+    };
     const record = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       const newIds = new Set<string>(), localIds:string[] = [];
+      const fingerprints = new Map<string, string>();
       for (const el of visible) {
         if (el.dataset.historyChat !== id || !el.isConnected) continue;
         const messageId = el.dataset.historyMessage;
         if (!messageId) continue;
         if (el.hasAttribute("data-history-local")) {
           if (!touched.has(messageId)) { localIds.push(messageId); touched.add(messageId); }
-        } else if (online && title && !admissions.has(messageId) && hasVisibleMessageText(el)) {
-          newIds.add(messageId);
+        } else if (online && title) {
+          const status = admissions.get(messageId);
+          if (status === "retired" || status === "failed" || status instanceof Promise) continue;
+          const fingerprint = messageTextFingerprint(el);
+          if (status === "done" && admittedFingerprints.get(messageId) === fingerprint) continue;
+          if (hasVisibleMessageText(el)) {
+            newIds.add(messageId);
+            fingerprints.set(messageId, fingerprint);
+          }
         }
       }
       if (localIds.length) void session.touch(id,localIds.slice(-50)).catch(() => {});
       if (!newIds.size || !title) return;
       const batch = [...newIds].slice(-50);
+      const batchFingerprints = new Map<string, string>();
+      for (const key of batch) {
+        const fp = fingerprints.get(key);
+        if (fp !== undefined) batchFingerprints.set(key, fp);
+      }
       const settle = (status:"done" | "failed") => {
-        for (const key of batch) if (admissions.get(key) === request) admissions.set(key, status);
+        for (const key of batch) {
+          if (admissions.get(key) !== request) continue;
+          if (status === "done") {
+            admissions.set(key, "done");
+            const fp = batchFingerprints.get(key);
+            if (fp !== undefined) admittedFingerprints.set(key, fp);
+          } else if (isVisibleMessage(key)) {
+            admissions.set(key, "failed");
+          } else {
+            admissions.delete(key);
+          }
+        }
       };
-      const request = session.seen(id,title,batch,visit).then(
+      const request = session.seen(id,title,batch,visit,batchFingerprints).then(
         outcome => settle(outcome === "retry" ? "failed" : "done"),
         () => settle("failed"),
       );
@@ -107,15 +143,34 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
         await record();
       },
       retire(messageId) {
-        if (messageId) admissions.set(messageId, "done");
-        else for (const key of admissions.keys()) admissions.set(key, "done");
+        if (messageId) {
+          admissions.set(messageId, "retired");
+          admittedFingerprints.delete(messageId);
+          touched.add(messageId);
+        } else {
+          for (const key of admissions.keys()) admissions.set(key, "retired");
+          for (const el of visible) {
+            const key = el.dataset.historyMessage;
+            if (key) {
+              admissions.set(key, "retired");
+              touched.add(key);
+            }
+          }
+          admittedFingerprints.clear();
+        }
       },
     });
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         const el = entry.target as HTMLElement;
         if (entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0) visible.add(el);
-        else { visible.delete(el); admissions.delete(el.dataset.historyMessage ?? ""); touched.delete(el.dataset.historyMessage ?? ""); }
+        else {
+          visible.delete(el);
+          // Only clear failed admissions when scrolled out so recover() will not replay off-screen
+          // items, while preserving done/in-flight/touched entries for the active visit.
+          const messageId = el.dataset.historyMessage;
+          if (messageId && admissions.get(messageId) === "failed") admissions.delete(messageId);
+        }
       }
       record();
     });
@@ -131,17 +186,30 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
     }
     scan(root,true);
     const mutations = new MutationObserver(records => {
+      let contentChanged = false;
+      const checkContentChange = (node: Node) => {
+        const container = (node instanceof Element ? node : node.parentElement)?.closest(selector);
+        if (!(container instanceof HTMLElement) || !visible.has(container)) return;
+        const messageId = container.dataset.historyMessage;
+        if (messageId && admissions.get(messageId) === "done" && admittedFingerprints.get(messageId) !== messageTextFingerprint(container)) {
+          contentChanged = true;
+        }
+      };
       for (const change of records) {
         if (change.type === "attributes") {
           observer.unobserve(change.target as Element);
           if ((change.target as Element).matches(selector)) observer.observe(change.target as Element);
+        } else if (change.type === "characterData") {
+          checkContentChange(change.target);
         } else {
           change.removedNodes.forEach(node => scan(node,false));
           change.addedNodes.forEach(node => scan(node,true));
+          checkContentChange(change.target);
         }
       }
+      if (contentChanged) record();
     });
-    mutations.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:["data-history-message"]});
+    mutations.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:["data-history-message"]});
     let frame = 0;
     const onScroll = () => {
       if (!frame) frame = requestAnimationFrame(() => { frame=0; record(); });
@@ -256,7 +324,7 @@ export function restoreDesktopReadingAnchor(session: DesktopHistorySession | nul
   const anchors = session && readingAnchors.get(session);
   const saved = anchors?.get(key);
   if (!saved) return false;
-  const row = Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]")).find(el => el.dataset.messageId === saved.id);
+  const row = Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]")).find(el => el.dataset.messageId === saved.id) ?? collapsedApprovalAnchor(viewport, saved.id);
   if (!row) return false;
   viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset;
   if (consume) anchors!.delete(key);

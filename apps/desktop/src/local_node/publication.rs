@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::SystemTime;
 
 fn plain_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -38,6 +39,8 @@ pub(super) fn seed_version_root(paths: &DesktopPaths, sha: &str) -> Result<PathB
     Ok(paths.desktop_home.join("versions").join(sha))
 }
 
+pub(crate) const PUBLICATION_LEASE_STALE_SECS: u64 = 10;
+
 // Match the proper-lockfile lease used by Node's prepareDesktopUpdate.
 pub(crate) fn publication_expired(path: &Path) -> io::Result<bool> {
     let Some(meta) = plain_metadata(path)? else { return Ok(false) };
@@ -46,7 +49,54 @@ pub(crate) fn publication_expired(path: &Path) -> io::Result<bool> {
 
 fn expired_directory(meta: &fs::Metadata) -> io::Result<bool> {
     Ok(meta.is_dir() && !crate::file_io::is_symlink_or_junction(meta)
-        && meta.modified()?.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(10)))
+        && meta.modified()?.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(PUBLICATION_LEASE_STALE_SECS)))
+}
+
+/// Safely remove an expired empty `*.publish-lock` directory without racing a live publisher.
+pub(crate) fn reclaim_expired_publication_lock(lock_path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                FileDispositionInfo, SetFileInformationByHandle, DELETE,
+                FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_READ_ATTRIBUTES,
+            },
+        };
+        let Ok(file) = fs::File::options()
+            .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+            .share_mode(3)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(lock_path)
+        else {
+            return false;
+        };
+        let Ok(meta) = file.metadata() else {
+            return false;
+        };
+        if !matches!(expired_directory(&meta), Ok(true)) {
+            return false;
+        }
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        unsafe {
+            SetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                FileDispositionInfo,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+            .is_ok()
+        }
+    }
+    #[cfg(unix)]
+    {
+        if !matches!(publication_expired(lock_path), Ok(true)) {
+            return false;
+        }
+        fs::remove_dir(lock_path).is_ok()
+    }
 }
 
 pub(crate) struct PublicationLock {
@@ -119,11 +169,25 @@ impl Drop for PublicationLock {
     }
 }
 
+fn ensure_staged_bundle_file(stage: &Path, rel: &str) -> Result<(), String> {
+    let path = stage.join(rel);
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(format!(
+            "Staged version bundle is missing required file {} (path exists but is not a regular file)",
+            path.display()
+        )),
+        Err(err) => Err(format!(
+            "Staged version bundle is missing required file {} ({err})",
+            path.display()
+        )),
+    }
+}
+
 // Caller holds versions.lock through publication and final verification.
 pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths) -> Result<PublicationLock, String> {
-    if !stage.join(node_rel_path()).is_file() || !stage.join("ui/frontend/index.html").is_file() {
-        return Err("Staged version bundle is missing ui/frontend/index.html or runtime".into());
-    }
+    ensure_staged_bundle_file(stage, node_rel_path())?;
+    ensure_staged_bundle_file(stage, "ui/frontend/index.html")?;
     let sha = target.file_name().and_then(|s| s.to_str()).unwrap_or_default();
     if seed_version_root(paths, sha)? != target {
         return Err("Invalid version directory".into());

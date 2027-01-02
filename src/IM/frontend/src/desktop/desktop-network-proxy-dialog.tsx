@@ -15,6 +15,7 @@ import {
   type DesktopNetworkProxyUpdateInput,
 } from './desktop-api';
 import { isDesktopClient } from './desktop-context';
+import { useDesktopUnsavedForm } from './use-desktop-unsaved-form';
 import {
   buildProxyConfigPayload,
   DesktopProxyFields,
@@ -231,6 +232,7 @@ export function DesktopNetworkProxyEditor({
   );
   const modeChanged = Boolean(baseline && mode !== baseline.mode);
   const isDirty = modeChanged || manualChanged || sysAuthChanged;
+  useDesktopUnsavedForm(isDirty || saving);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -345,7 +347,7 @@ export function DesktopNetworkProxyEditor({
       const updated = await updateDesktopNetworkProxy(payload);
       queryClient.setQueryData(['desktop', 'network-proxy'], updated);
       hydrateFromSnapshot(updated);
-      setNotice(text('代理设置已免重启立即生效。', 'Network proxy updated and applied immediately.'));
+      setNotice(text('代理设置已生效。', 'Network proxy updated and applied immediately.'));
       onSaved?.(updated);
     } catch (err) {
       if (err instanceof DesktopApiError && (err.code === 'proxy_conflict' || err.code === 'revision_conflict')) {

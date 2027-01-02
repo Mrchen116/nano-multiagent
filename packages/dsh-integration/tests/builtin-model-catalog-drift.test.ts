@@ -1,3 +1,4 @@
+import { builtinCatalog } from '../scripts/builtin-catalog.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,13 +15,25 @@ afterEach(() => {
 });
 
 describe('BUILTIN_MODEL_CATALOG & nodeCredentialsDir guard', () => {
+  it('matches every model and effort from the locked adapters', async () => {
+    expect(BUILTIN_MODEL_CATALOG).toEqual(await builtinCatalog());
+  });
+
   it('exports a complete non-empty zero-DSH built-in provider catalog including core providers', () => {
     expect(BUILTIN_MODEL_CATALOG.length).toBeGreaterThanOrEqual(20);
     const providers = new Set(BUILTIN_MODEL_CATALOG.map(item => item.provider));
     expect(providers.has('openai')).toBe(true);
     expect(providers.has('anthropic')).toBe(true);
     expect(providers.has('google')).toBe(true);
-    expect(providers.has('deepseek')).toBe(true);
+    expect(providers.has('deepseek-official')).toBe(true);
+    for (const api of ['openrouter','xai','kimi-coding']) expect(providers.has(api)).toBe(true);
+    for (const unavailable of ['deepseek','github-copilot','amazon-bedrock','google-vertex','azure','cloudflare-ai-gateway','cloudflare-workers-ai','google-ai-ultra']) {
+      expect(providers.has(unavailable)).toBe(false);
+    }
+    const deepseek = BUILTIN_MODEL_CATALOG.find(p => p.provider === 'deepseek-official')!;
+    for (const id of ['deepseek-flash', 'deepseek-v4-pro']) {
+      expect(deepseek.models.find(m => m.id === id)?.reasoning).toEqual({default:'high',levels:['off','low','high','max']});
+    }
     expect(providers.has('openai-codex')).toBe(true);
     for (const entry of BUILTIN_MODEL_CATALOG) {
       expect(entry.provider.length).toBeGreaterThan(0);

@@ -12,7 +12,7 @@ import { openCliWorker } from '../../packages/dsh-integration/lib/local-workers/
 const fixture = `
   const fs = require('node:fs');
   const args = process.argv.slice(2);
-  const record = {args};
+  const record = {args, pid:process.pid};
   if (args.includes('--append-system-prompt-file')) {
     record.prompt = fs.readFileSync(args[args.indexOf('--append-system-prompt-file') + 1], 'utf8');
     record.config = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));
@@ -81,7 +81,13 @@ test('desktop-discovered Windows workers open native stdio sessions', {skip: pro
   // A native .exe takes priority over the adjacent shim. Node consumes app-server as its script.
   await copyFile(process.execPath, join(bin, 'codex.exe'));
   await writeFile(join(cwd, 'app-server'), fixture);
-  assert.deepEqual((await launch('codex', 'codex.exe')).args, ['--listen', 'stdio://']);
+  const native = await launch('codex', 'codex.exe');
+  assert.deepEqual(native.args, ['--listen', 'stdio://']);
+  assert.ok(Number.isSafeInteger(native.pid) && native.pid > 0);
+  // close() observes the Job runner. Windows can still hold the image while
+  // its child exits. Retry only unlink, then independently prove PID teardown.
+  await rm(join(bin, 'codex.exe'), {recursive:true, maxRetries:8, retryDelay:50});
+  assert.throws(() => process.kill(native.pid, 0), {code:'ESRCH'});
 });
 
 test('Windows model probes reap batch worker descendants on timeout and success', {skip: process.platform !== 'win32'}, async t => {

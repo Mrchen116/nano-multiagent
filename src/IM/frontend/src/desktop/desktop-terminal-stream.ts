@@ -10,7 +10,7 @@ export interface DesktopTerminalDisconnectInfo {
 export interface DesktopTerminalStreamCallbacks {
   onOpen?(): void;
   onOutput(data: string): void;
-  onResync?(data: string): void;
+  onResync?(data: string, skipped?: number): void;
   onExit(exitCode: number | null): void;
   onRevoked(): void;
   onError(message: string): void;
@@ -25,6 +25,8 @@ export class DesktopTerminalStream {
   private state: StreamConnectionState = "idle";
   private closed = false;
   private sawTerminalState = false;
+  private paused = false;
+  private pendingFlowControl: "pause" | "resume" | null = null;
   private readonly sessionId: string;
   private readonly ticket: string;
   private readonly callbacks: DesktopTerminalStreamCallbacks;
@@ -61,41 +63,52 @@ export class DesktopTerminalStream {
           this.sendInput(chunk);
         }
       }
+      if (this.pendingFlowControl) {
+        const desired = this.pendingFlowControl;
+        this.pendingFlowControl = null;
+        this.sendControlFrame(desired);
+      }
     };
 
     ws.onmessage = (event) => {
       if (this.closed || this.ws !== ws || typeof event.data !== "string") return;
+      let msg: {
+        type: string;
+        data?: string;
+        skipped?: number;
+        exit_code?: number | null;
+        message?: string;
+      };
       try {
-        const msg = JSON.parse(event.data) as {
-          type: string;
-          data?: string;
-          exit_code?: number | null;
-          message?: string;
-        };
-        if (msg.type === "output" && typeof msg.data === "string") {
-          this.callbacks.onOutput(msg.data);
-        } else if (msg.type === "resync" && typeof msg.data === "string") {
-          if (this.callbacks.onResync) {
-            this.callbacks.onResync(msg.data);
-          } else {
-            this.callbacks.onOutput(msg.data);
-          }
-        } else if (msg.type === "exit") {
-          this.sawTerminalState = true;
-          this.callbacks.onExit(typeof msg.exit_code === "number" ? msg.exit_code : null);
-        } else if (msg.type === "revoked") {
-          this.closed = true;
-          this.sawTerminalState = true;
-          this.state = "closed";
-          this.pendingInput = [];
-          this.pendingResize = null;
-          this.callbacks.onRevoked();
-          ws.close();
-        } else if (msg.type === "error" && typeof msg.message === "string") {
-          this.callbacks.onError(msg.message);
-        }
+        msg = JSON.parse(event.data) as typeof msg;
       } catch {
-        // Ignore malformed control frames.
+        // Ignore malformed JSON control frames only; never swallow business callback exceptions.
+        return;
+      }
+      if (msg.type === "output" && typeof msg.data === "string") {
+        this.callbacks.onOutput(msg.data);
+      } else if (msg.type === "resync" && typeof msg.data === "string") {
+        const skipped = typeof msg.skipped === "number" && Number.isFinite(msg.skipped) ? msg.skipped : undefined;
+        if (this.callbacks.onResync) {
+          this.callbacks.onResync(msg.data, skipped);
+        } else {
+          this.callbacks.onOutput(msg.data);
+        }
+      } else if (msg.type === "exit") {
+        this.sawTerminalState = true;
+        this.callbacks.onExit(typeof msg.exit_code === "number" ? msg.exit_code : null);
+      } else if (msg.type === "revoked") {
+        this.closed = true;
+        this.sawTerminalState = true;
+        this.state = "closed";
+        this.paused = false;
+        this.pendingFlowControl = null;
+        this.pendingInput = [];
+        this.pendingResize = null;
+        this.callbacks.onRevoked();
+        ws.close();
+      } else if (msg.type === "error" && typeof msg.message === "string") {
+        this.callbacks.onError(msg.message);
       }
     };
 
@@ -111,6 +124,8 @@ export class DesktopTerminalStream {
       if (this.ws !== ws) return;
       this.ws = null;
       this.state = "closed";
+      this.paused = false;
+      this.pendingFlowControl = null;
       // Never retain unconfirmed user input across a disconnected socket.
       this.pendingInput = [];
       this.pendingResize = null;
@@ -158,9 +173,42 @@ export class DesktopTerminalStream {
     }
   }
 
+  /** Request backend PTY reader backpressure while xterm write queue is above high watermark. */
+  pause(): void {
+    if (this.closed || this.state === "closed" || this.state === "idle" || this.paused) return;
+    this.paused = true;
+    if (this.state === "connecting") {
+      this.pendingFlowControl = "pause";
+      return;
+    }
+    this.sendControlFrame("pause");
+  }
+
+  /** Resume backend PTY reader once xterm write queue drains below low watermark. */
+  resume(): void {
+    if (this.closed || this.state === "closed" || this.state === "idle" || !this.paused) return;
+    this.paused = false;
+    if (this.state === "connecting") {
+      this.pendingFlowControl = "resume";
+      return;
+    }
+    this.sendControlFrame("resume");
+  }
+
+  private sendControlFrame(type: "pause" | "resume"): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify({ type }));
+    } catch {
+      // Ignore closed socket writes.
+    }
+  }
+
   close(): void {
     this.closed = true;
     this.state = "closed";
+    this.paused = false;
+    this.pendingFlowControl = null;
     this.pendingInput = [];
     this.pendingResize = null;
     if (this.ws) {

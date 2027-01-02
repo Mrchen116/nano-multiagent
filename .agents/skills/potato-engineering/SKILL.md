@@ -1,13 +1,13 @@
 ---
 name: potato-engineering
-description: 在 Nano 中用 Potato（土豆姐 Lauren Tan，@poteto）的方法消除整类工程错误。适用于用户要求从历史 Bug、反复纠正或评审意见中找共性，重构易误用的 API、收紧类型、建立 CI 防回归，或验证现有保护能否拦住旧错。普通功能开发、一次性排障和单纯跑测试无需触发。
+description: 在 Crewden 中用 Potato（土豆姐 Lauren Tan，@poteto）的方法消除整类工程错误。适用于用户要求从历史 Bug、反复纠正或评审意见中找共性，重构易误用的 API、收紧类型、建立 CI 防回归，或验证现有保护能否拦住旧错。普通功能开发、一次性排障和单纯跑测试无需触发。
 ---
 
-# Potato 工程方法在 Nano 的实践
+# Potato 工程方法在 Crewden 的实践
 
 每次有人指出“这里又忘了”，先问一个可验证的问题。**下一个完全不知道这段历史的人，照着仓库里最方便的写法做，还能犯同一个错吗？** 尽量把正确做法变成默认路径，让偏离它的代码尽早得到准确反馈。
 
-这份技能将 Lauren Tan 的[纠错优先级](https://x.com/poteto/status/2089067865098113024)、[从历史纠正找规律](https://x.com/poteto/status/2106542593656111276)和[倒金字塔](https://x.com/poteto/status/2111133080526495985)应用到 Nano。下文的验证方法和案例是本仓实践建议。
+这份技能将 Lauren Tan 的[纠错优先级](https://x.com/poteto/status/2089067865098113024)、[从历史纠正找规律](https://x.com/poteto/status/2106542593656111276)和[倒金字塔](https://x.com/poteto/status/2111133080526495985)应用到 Crewden。下文的验证方法和案例是本仓实践建议。
 
 ## 先决定要交付什么
 

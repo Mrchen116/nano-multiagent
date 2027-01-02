@@ -217,6 +217,60 @@ it('projects nested model metadata and dependency errors without returning crede
   expect((await app.inject({method: 'POST', url: '/im/v1/nodes/mine/setup', headers, payload: {action: 'save', models: [{id: 'm', context_window: -1}]}})).statusCode).toBe(422);
 });
 
+it('projects public reasoning from services and catalog without accepting it as editable metadata', async () => {
+  const { app, headers, owner } = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,'')").run(owner);
+  const reasoning = { kind: 'selectable' as const, levels: ['off', 'low', 'high', 'max'], default: 'high' };
+  const models = [
+    { id: 'pro', legacy_capabilities:true, reasoning: { ...reasoning, api_key: 'never-return' } },
+    { id: 'auto', reasoning: { kind: 'fixed' as const, credential: 'never-return' } },
+    { id: 'legacy' },
+  ];
+  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({
+    revision: 'r2',
+    services: [{ provider: 'deepseek', source: 'deepseek-official', native: true, models }],
+    catalog: [{ provider: 'deepseek-official', models }],
+  });
+  const response = await app.inject({ method: 'POST', url: '/im/v1/nodes/mine/setup', headers,
+    payload: { action: 'save', revision: 'r1', models: [{ id: 'pro', legacy_capabilities:true, reasoning }] } });
+  expect(response.statusCode).toBe(200);
+  const expected = [{ id: 'pro', reasoning }, { id: 'auto', reasoning: { kind: 'fixed' } }, { id: 'legacy' }];
+  expect(response.json().services[0]).toMatchObject({ provider: 'deepseek', source: 'deepseek-official', models: expected });
+  expect(response.json().services[0].models[0].legacy_capabilities).toBe(true);
+  expect(response.json().catalog[0].models).toEqual(expected);
+  expect(response.body).not.toContain('never-return');
+  expect(rpc.mock.calls[0]?.[2]).toEqual({ action: 'save', revision: 'r1', models: [{ id: 'pro' }] });
+});
+
+it('relays reply limit edits unchanged through both setup paths and keeps legacy reasoning read-only', async () => {
+  const {app, headers, owner} = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('mine',?,'Laptop','online')").run(owner);
+  const url = '/im/v1/nodes/mine/setup';
+  const models = [{id:'one'}, {id:'two',reply_limit:null}, {id:'three',reply_limit:1024}];
+  const input = {action:'verify_save',revision:'r1',operation_id:'test',provider:'deepseek',models};
+  const submission = {key_id:'key',node_epoch:1,connection_id:'node',challenge:'nonce',operation_id:'test',envelope:{
+    version:2, algorithm:'X25519-HKDF-SHA256-AES-256-GCM', ephemeral_public_key:'A'.repeat(44),
+    salt:'A'.repeat(44),nonce:'A'.repeat(16),ciphertext:'A'.repeat(24),
+  }};
+  const saved = [{id:'three',reply_limit:1024,legacy_reasoning:true}];
+  const rpc = vi.spyOn(app.im.gateway,'request').mockResolvedValue({revision:'r2',supports_reply_limit:true,
+    services:[{provider:'deepseek',native:true,source:'deepseek-official',models:saved}]});
+  const post = (payload:object,sealed = false) => app.inject({method:'POST',url:sealed ? url+'/sealed' : url,headers,payload});
+  const response = await post({...input,models:models.map(model => ({...model,legacy_reasoning:true}))});
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toMatchObject({supports_reply_limit:true,services:[{models:saved}]});
+  expect(rpc).toHaveBeenCalledWith('mine','node.setup.request',input);
+  expect((await post({input,submission},true)).statusCode).toBe(200);
+  expect(rpc).toHaveBeenCalledWith('mine','node.setup.sealed',{input,submission});
+  for (const reply_limit of [0,-1,1.5,'100']) {
+    const invalid = {...input,models:[{id:'one',reply_limit}]};
+    expect((await post(invalid)).statusCode).toBe(422);
+    expect((await post({input:invalid,submission},true)).statusCode).toBe(422);
+  }
+  expect((await post({input:{...input,models:saved},submission},true)).statusCode).toBe(422);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it('relays discover, validates and projects reasoning_efforts, discovered_models and redacted error diagnostics without leaking credentials', async () => {
   const { app, headers, owner } = await fixture();
   app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,'')").run(owner);
@@ -539,4 +593,23 @@ it('transiently bridges Web Daily Chrome pairing only to owned nodes with Cache-
   expect(missingExt.json()).toEqual({
     detail: { code: 'browser_extension_missing', message: 'Install Playwright Extension first' },
   });
+});
+
+it('keeps mixed clients working, then fences plaintext writes without blocking ordinary status', async () => {
+  const {app,headers,owner} = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('mine',?,'Laptop','online')").run(owner);
+  const rpc=vi.spyOn(app.im.gateway,'request').mockResolvedValue({revision:'r',models:[]});
+  const post=(payload:object,suffix='')=>app.inject({method:'POST',headers,url:'/im/v1/nodes/mine/setup'+suffix,payload});
+  const plain={action:'discover',protocol:'openai-responses',base_url:'https://fixture.invalid',api_key:'fixture-key'};
+  try {
+    vi.stubEnv('IM_NODE_SECRET_POLICY','compatible');
+    expect((await post(plain)).statusCode).toBe(200);
+    expect((await app.inject({method:'GET',headers,url:'/im/v1/auth/config'})).json().node_secret_policy).toBe('compatible');
+    vi.stubEnv('IM_NODE_SECRET_POLICY','sealed-only');
+    rpc.mockClear();
+    expect((await post(plain)).statusCode).toBe(409);
+    expect((await post({input:plain,submission:{}},'/sealed')).statusCode).toBe(422);
+    expect(rpc).not.toHaveBeenCalled();
+    expect((await post({action:'status'})).statusCode).toBe(200);
+  } finally {vi.unstubAllEnvs();}
 });

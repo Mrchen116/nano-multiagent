@@ -1,4 +1,4 @@
-import {inspectionTimeouts, selectMainRuntime, isMainAgentRuntime, type MainAgentRuntime} from '@nano/product-contracts';
+import {compatibleWorkerRuntimes, inspectionTimeouts, selectMainRuntime, isMainAgentRuntime, type MainAgentRuntime} from '@nano/product-contracts';
 import {singleThreadCreationEnabled, changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
 import {isSoloPersonalOnly} from './identity.js';
@@ -230,10 +230,17 @@ export function nodeMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRu
 }
 
 /** Reject a fresh write before allocating a configuration operation or a PA binding. */
-export function requireMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRuntime, model?:string|null) {
+export function requireMainRuntime(catalog:NodeCapabilities, requested?:MainAgentRuntime, model?:string|null, superMode = false) {
   const choice=nodeMainRuntime(catalog,requested,model);
   if (!choice) fail(422,{code:'main_runtime_unavailable',
     message:'No matching main engine on this computer. Configure an API model or sign in to a local engine, then refresh.'});
+  if (superMode && catalog.worker_runtimes) {
+    const enabled = catalog.worker_runtimes.flatMap(item =>
+      isRecord(item) && item.enabled === true && isMainAgentRuntime(item.runtime) ? [item.runtime] : []);
+    if (!compatibleWorkerRuntimes(enabled, choice.main_runtime).length) {
+      fail(422, {code:'invalid_worker_policy', message:'Enable a compatible background engine on this node before using Super, or select Native.'});
+    }
+  }
   return choice;
 }
 
@@ -275,7 +282,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
     // A retry must compare with the accepted choice even if the computer has since changed.
     const choice = stored
       ? {main_runtime:b.main_runtime ?? stored.main_runtime ?? 'dsh', default_model:b.default_model ?? stored.default_model}
-      : requireMainRuntime(await readNodeCapabilitiesRaw(ctx,id,owner), b.main_runtime, b.default_model);
+      : requireMainRuntime(await readNodeCapabilitiesRaw(ctx,id,owner), b.main_runtime, b.default_model, b.execution_mode === 'super');
     const mainRuntime = choice.main_runtime;
     let c: ConfigurationCandidate = {
       agent_id: b.agent_id,

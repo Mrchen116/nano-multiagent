@@ -21,7 +21,7 @@ import {
   type ProactiveCoordinator,
 } from '@nano/personal-assistant';
 import { inspectionTimeouts, type AgentConfiguration } from '@nano/product-contracts';
-import { prepareProfile, RuntimeSupervisor, type ConfigurationInspector } from '@nano/dsh-integration/client';
+import { buildProviderPatches, prepareProfile, RuntimeSupervisor, type ConfigurationInspector } from '@nano/dsh-integration/client';
 import {
   CliMainRuntime,
   HostComputerService,
@@ -212,9 +212,10 @@ export function createRuntimeHosts(options: HostOptions) {
           callId?: string;
         },
       ),
+    hasHandoff: id => !!store.handoffSource(id),
     beforeDshSubmit: (sessionId, params) => {
       const binding = store.bindingForSession(sessionId);
-      if (!binding) return params;
+      if (!binding || store.handoffSource(sessionId)) return params;
       const snap = handoffStore.consume(binding.agentId, binding.conversationId);
       if (!snap || !snap.content.trim()) return params;
       const existing = Array.isArray(params.content) ? params.content : [];
@@ -266,7 +267,7 @@ export function createRuntimeHosts(options: HostOptions) {
             options.recovery.installPartitionConsumers(partition);
             await options.workers.syncPartitionWorkerCatalog(partition.key, 0).catch(reportError);
             for (const agent of partition.agents) {
-              if (options.agentLifecycle.allowed(agent.agentId)) {
+              if (!deletionLedger.read(agent.agentId) && options.agentLifecycle.allowed(agent.agentId)) {
                 await options.agentLifecycle.launching(agent.agentId, cliMainInstanceId);
                 await options.agentLifecycle.ready(agent.agentId, cliMainInstanceId);
               }
@@ -306,8 +307,9 @@ export function createRuntimeHosts(options: HostOptions) {
         initialize: async (rpc) => {
           await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
           await runtime.waitForStartup(partition);
+          const activeAgents = partition.agents.filter((agent) => !deletionLedger.read(agent.agentId));
           await Promise.all(
-            partition.agents
+            activeAgents
               .filter((agent) => options.agentLifecycle.allowed(agent.agentId))
               .map((agent) => options.agentLifecycle.launching(agent.agentId, supervisor.processInstanceId!)),
           );
@@ -317,7 +319,7 @@ export function createRuntimeHosts(options: HostOptions) {
           }
           const { relay } = options.connection;
           const frozen = await Promise.all(
-            partition.agents.map((agent) =>
+            activeAgents.map((agent) =>
               relay.request(
                 'task.execution.frozen_schedules',
                 { node_id: config.node.node_id, agent_id: agent.agentId },
@@ -326,16 +328,17 @@ export function createRuntimeHosts(options: HostOptions) {
             ),
           );
           const states = Object.fromEntries(
-            partition.agents.map((agent) => {
-              const state = store.lifecycle.snapshot(agent.agentId)!;
-              return [
+            partition.agents.flatMap((agent) => {
+              const state = store.lifecycle.snapshot(agent.agentId);
+              if (!state) return [];
+              return [[
                 agent.agentId,
                 {
                   revision: state.revision,
-                  disabled: state.desired === 'disabled',
+                  disabled: state.desired === 'disabled' || Boolean(deletionLedger.read(agent.agentId)),
                   disabledThroughRevision: state.disabled_through_revision,
                 },
-              ];
+              ]];
             }),
           );
           const stops = store
@@ -406,6 +409,7 @@ export function createRuntimeHosts(options: HostOptions) {
               )
               .map(({ conversationId: _, ...binding }) => ({
                 ...binding,
+                ...(store.handoffSource(binding.sessionId)?{hasHandoff:true}:{}),
                 ownerRef: store.toolReferences.userRef(binding.agentId, binding.ownerId),
               })),
             historicalTrajectoryBindings: store
@@ -429,7 +433,10 @@ export function createRuntimeHosts(options: HostOptions) {
             .catch(reportError);
           if (!options.updating())
             await admitted(async () => {
-              if (partition.key === 'ordinary') await options.modelSetup.recover();
+              if (partition.key === 'ordinary') {
+                await options.modelSetup.recover();
+                if (!options.modelSetup.busy) void options.modelSetup.refreshCatalog().catch(reportError);
+              }
               if (options.operations) {
                 if (partition.key === 'ordinary') await options.operations.recover();
                 else
@@ -438,11 +445,15 @@ export function createRuntimeHosts(options: HostOptions) {
                   });
               }
             });
+          const activeAgents = partition.agents.filter((agent) => !deletionLedger.read(agent.agentId));
           for (const agent of partition.agents)
-            if (store.lifecycle.snapshot(agent.agentId)?.desired === 'disabled')
+            if (
+              !deletionLedger.read(agent.agentId)?.runtimePurged &&
+              store.lifecycle.snapshot(agent.agentId)?.desired === 'disabled'
+            )
               void options.agentLifecycle.recoverStop(agent.agentId).catch(reportError);
           await Promise.all(
-            partition.agents
+            activeAgents
               .filter((agent) => options.agentLifecycle.allowed(agent.agentId))
               .map((agent) => options.agentLifecycle.ready(agent.agentId, supervisor.processInstanceId!)),
           );
@@ -524,7 +535,7 @@ export function createRuntimeHosts(options: HostOptions) {
           await mkdir(partitionHome, { recursive: true, mode: 0o700 });
           await prepareProfile(
             partitionHome,
-            [{ id: 'llm-pi-ai', config: { providers: providerProfiles(config.llm).providers } }],
+            buildProviderPatches(providerProfiles(config.llm).providers),
             { agentDeletion: partition.key === 'ordinary' },
           );
           await supervisor.start();

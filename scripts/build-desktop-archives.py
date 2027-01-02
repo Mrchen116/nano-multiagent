@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build split runtime + app (+ frontend/trajectory UI) archives for Crewden Desktop.
 
-Always fetches and SHA-256 verifies official Node.js v24.22.1 distribution binaries
+Always fetches and SHA-256 verifies the pinned official Node.js distribution binaries
 from nodejs.org (never copying whatever `node` happens to be on the build host's PATH).
 """
 
@@ -42,14 +42,19 @@ collect_files = graph.collect_files
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "node_modules/.pnpm"
-NODE_VERSION = "24.22.1"
+NODE_VERSION = (ROOT / "packaging/node-version").read_text(encoding="utf-8").strip()
 NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
-CUA_DRIVER_VERSION = "0.38.0"
+CUA_DRIVER_VERSION = "0.87.0"
 CUA_DRIVER_DARWIN_ARM64_SHA256 = (
-    "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72"
+    "41ecbd3418a905c92624c11514ace06728181fbd5d5fde3b46d3e68d311a435a"
 )
 CUA_DRIVER_DARWIN_ARM64_ARCHIVE = "desktop-cua-driver-darwin-arm64.tar.gz"
 CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR = "desktop-cua-driver-darwin-arm64.json"
+CUA_DRIVER_WIN32_X64_SHA256 = (
+    "3318de3886c23a0724a31b163daf24260e8ccce78384299cb0e58ad6ea4bd03b"
+)
+CUA_DRIVER_WIN32_X64_ARCHIVE = "desktop-cua-driver-win32-x64.zip"
+CUA_DRIVER_WIN32_X64_DESCRIPTOR = "desktop-cua-driver-win32-x64.json"
 
 DESKTOP_SHELL_PROTOCOL_PATH = (
     ROOT / "packages/product-contracts/src/desktop-shell-protocol.json"
@@ -366,7 +371,7 @@ def download_url_to_file(url: str, dest: Path) -> None:
 def ensure_official_node_archive(
     archive_name: str, node_subdir: str, cache_dir: Path
 ) -> Path:
-    """Download and SHA-256 verify official Node.js v24.22.1 for an explicit archive name."""
+    """Download and SHA-256 verify the pinned official Node.js distribution for an explicit archive name."""
     extracted_root = cache_dir / node_subdir
     marker = extracted_root / ".verified-sha256"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -411,7 +416,7 @@ def ensure_official_node_archive(
 
 
 def ensure_official_node(platform: str, cache_dir: Path) -> Path:
-    """Download and SHA-256 verify official Node.js v24.22.1 for the target platform."""
+    """Download and SHA-256 verify the pinned official Node.js distribution for the target platform."""
     cfg = PLATFORM_CONFIG[platform]
     return ensure_official_node_archive(
         str(cfg["node_archive"]), str(cfg["node_subdir"]), cache_dir
@@ -436,9 +441,11 @@ def ensure_locked_pnpm(cache_dir: Path) -> Path:
 
 
 def ensure_official_cua_driver(
-    cache_dir: Path, explicit_archive: Path | None = None
+    cache_dir: Path,
+    explicit_archive: Path | None = None,
+    platform: str = "desktop-darwin-arm64",
 ) -> tuple[Path, str]:
-    """Download and SHA-256 verify the official signed macOS CuaDriver.app tarball."""
+    """Download and SHA-256 verify the official CuaDriver archive for macOS arm64 or Windows x64."""
     if explicit_archive is not None:
         resolved = explicit_archive.resolve()
         if not resolved.is_file() or resolved.stat().st_size <= 0:
@@ -447,13 +454,30 @@ def ensure_official_cua_driver(
             )
         return resolved, digest_file(resolved)
     cache_dir.mkdir(parents=True, exist_ok=True)
+    if platform == "desktop-win32-x64":
+        archive_path = (
+            cache_dir / f"cua-driver-rs-{CUA_DRIVER_VERSION}-windows-x86_64-cli.zip"
+        )
+        if (
+            not archive_path.is_file()
+            or digest_file(archive_path) != CUA_DRIVER_WIN32_X64_SHA256
+        ):
+            archive_path.unlink(missing_ok=True)
+            download_url_to_file("https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-x86_64-cli.zip", archive_path)  # fmt: skip
+            actual_sha = digest_file(archive_path)
+            if actual_sha != CUA_DRIVER_WIN32_X64_SHA256:
+                archive_path.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"SHA-256 mismatch for Windows CuaDriver archive: {actual_sha} != {CUA_DRIVER_WIN32_X64_SHA256}"
+                )
+        return archive_path, CUA_DRIVER_WIN32_X64_SHA256
     archive_path = cache_dir / f"cua-driver-rs-{CUA_DRIVER_VERSION}-darwin-arm64.tar.gz"
     if (
         not archive_path.is_file()
         or digest_file(archive_path) != CUA_DRIVER_DARWIN_ARM64_SHA256
     ):
         archive_path.unlink(missing_ok=True)
-        download_url_to_file("https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz", archive_path)  # fmt: skip
+        download_url_to_file("https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-arm64.tar.gz", archive_path)  # fmt: skip
         actual_sha = digest_file(archive_path)
         if actual_sha != CUA_DRIVER_DARWIN_ARM64_SHA256:
             archive_path.unlink(missing_ok=True)
@@ -790,7 +814,7 @@ def main() -> None:
     cua_driver_meta: dict[str, object] | None = None
     if args.platform == "desktop-darwin-arm64" and not args.skip_cua_driver:
         cua_src, cua_sha = ensure_official_cua_driver(
-            args.cache_dir, args.cua_driver_archive
+            args.cache_dir, args.cua_driver_archive, platform="desktop-darwin-arm64"
         )
         cua_dest = out_dir / CUA_DRIVER_DARWIN_ARM64_ARCHIVE
         if cua_src.resolve() != cua_dest.resolve():
@@ -804,6 +828,23 @@ def main() -> None:
             "app_name": "Cua Driver",
         }
         (out_dir / CUA_DRIVER_DARWIN_ARM64_DESCRIPTOR).write_bytes(
+            encoded(cua_driver_meta)
+        )
+    elif args.platform == "desktop-win32-x64" and not args.skip_cua_driver:
+        cua_src, cua_sha = ensure_official_cua_driver(
+            args.cache_dir, args.cua_driver_archive, platform="desktop-win32-x64"
+        )
+        cua_dest = out_dir / CUA_DRIVER_WIN32_X64_ARCHIVE
+        if cua_src.resolve() != cua_dest.resolve():
+            shutil.copy2(cua_src, cua_dest)
+        cua_driver_meta = {
+            "version": CUA_DRIVER_VERSION,
+            "archive": CUA_DRIVER_WIN32_X64_ARCHIVE,
+            "sha256": cua_sha,
+            "size": cua_dest.stat().st_size,
+            "app_name": "Cua Driver",
+        }
+        (out_dir / CUA_DRIVER_WIN32_X64_DESCRIPTOR).write_bytes(
             encoded(cua_driver_meta)
         )
 

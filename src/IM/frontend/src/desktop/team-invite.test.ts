@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
-import {parseTeamInviteInput, joinDesktopInvite} from "./team-invite";
+import {formatInviteInputDisplay, parseTeamInviteInput, joinDesktopInvite} from "./team-invite";
 import {setDesktopBootContextForTest} from "./desktop-context";
 
 const {switchServer, applyContext} = vi.hoisted(() => ({switchServer: vi.fn(), applyContext: vi.fn()}));
@@ -78,11 +78,46 @@ describe("parseTeamInviteInput optional agent query param", () => {
         "https://current.example.com",
       ),
     ).toThrow("invalid_team_invite");
+    expect(
+      parseTeamInviteInput(
+        "http://10.44.222.88:8011/register?invite=TEAM-99&team=%E7%A0%94%E5%8F%91%E5%B0%8F%E5%88%86%E9%98%9F",
+        "https://current.example.com",
+      ),
+    ).toEqual({
+      origin: "http://10.44.222.88:8011",
+      code: "TEAM-99",
+      teamName: "研发小分队",
+      url: "http://10.44.222.88:8011/register?invite=TEAM-99",
+      crossOrigin: true,
+    });
     expect(() =>
       parseTeamInviteInput(
         "https://team.example.com/register?invite=crw_8f2a&agent=a1&extra=1",
         "https://current.example.com",
       ),
     ).toThrow("invalid_team_invite");
+  });
+
+  it("decodes Unicode team names for display without breaking special characters or enabling parameter injection", () => {
+    const encodedSpecial =
+      "http://10.44.222.88:8011/register?invite=TEAM-99&team=R%26D%20%E5%9B%A2%E9%98%9F%20%231%20%2B%20Ops";
+    const formatted = formatInviteInputDisplay(encodedSpecial);
+    expect(formatted).toContain("团队");
+    expect(parseTeamInviteInput(formatted, origin)).toMatchObject({
+      origin: "http://10.44.222.88:8011",
+      code: "TEAM-99",
+      teamName: "R&D 团队 #1 + Ops",
+      crossOrigin: true,
+    });
+
+    const injected = "https://team.example.com/register?invite=CODE&team=Hi%26agent=target-agent";
+    const safeFormatted = formatInviteInputDisplay(injected);
+    const parsedInjected = parseTeamInviteInput(safeFormatted, origin);
+    expect(parsedInjected.agentId).toBeUndefined();
+    expect(parsedInjected.teamName).toBe("Hi&agent=target-agent");
+
+    const withCreds = "https://user:secret@team.example.com/register?invite=CODE&team=%E5%9B%A2%E9%98%9F";
+    expect(formatInviteInputDisplay(withCreds)).toBe(withCreds);
+    expect(() => parseTeamInviteInput(formatInviteInputDisplay(withCreds), origin)).toThrow("invalid_team_invite");
   });
 });

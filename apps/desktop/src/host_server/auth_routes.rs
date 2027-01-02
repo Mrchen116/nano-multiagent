@@ -94,6 +94,31 @@ pub(super) async fn handle_im_auth_pair_redeem(
     forward_im_auth_establish(state, headers, desktop_http::AUTH_PAIR_REDEEM, body).await
 }
 
+pub(super) async fn handle_im_auth_oauth_exchange(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid OAuth exchange payload");
+    };
+    let valid_client = parsed.get("client").and_then(Value::as_str) == Some("desktop");
+    let valid_code = parsed
+        .get("code")
+        .and_then(Value::as_str)
+        .is_some_and(|c| !c.trim().is_empty());
+    if !valid_client || !valid_code {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Desktop OAuth exchange requires client='desktop' and a non-empty code",
+        );
+    }
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_OAUTH_EXCHANGE, body).await
+}
+
 pub(super) async fn handle_im_auth_refresh(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,

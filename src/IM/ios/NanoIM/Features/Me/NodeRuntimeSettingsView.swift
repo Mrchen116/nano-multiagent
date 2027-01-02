@@ -117,7 +117,7 @@ struct NodeRuntimeSettingsView: View {
                                 }
                             }
                         }
-                        .tint(NanoTheme.accent)
+                        .tint(NanoTheme.toggleOn)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .disabled(saving)

@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { workHttp, type WorkProgress, type WorkRetrySummary, type WorkStopTarget } from "@nano/product-contracts/im-work-http";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { retryReason, useWaitDuration } from "../../agent-wait";
@@ -72,8 +72,31 @@ export function TurnStop({target, agentId, name, stoppedInHistory, close, refres
   target: WorkStopTarget; agentId: string; name: string; stoppedInHistory: boolean; close(): void; refresh(): void;
 }) {
   const zh = useTranslation().i18n.language.startsWith("zh");
-  const [operation_id] = useState(randomUuid);
+  const [operation_id, setOperationId] = useState(randomUuid);
   const [state, setState] = useState<"confirm" | "stopping" | "pending" | "stopped" | "ended" | "stale">("confirm");
+  const mountedRef = useRef(true);
+  const activeAgentIdRef = useRef(agentId);
+  const requestSeqRef = useRef(0);
+  const refreshRef = useRef(refresh);
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
+  useEffect(() => {
+    const changed = activeAgentIdRef.current !== agentId;
+    activeAgentIdRef.current = agentId;
+    requestSeqRef.current += 1;
+    if (changed) {
+      setState("confirm");
+      setOperationId(randomUuid());
+    }
+  }, [agentId]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, []);
   const labels = {
     stopping: zh ? "正在停止…" : "Stopping…",
     stopped: zh ? "本轮已停止" : "Turn stopped",
@@ -82,14 +105,21 @@ export function TurnStop({target, agentId, name, stoppedInHistory, close, refres
     pending: zh ? "停止结果待确认" : "Stop result unconfirmed",
   };
   const submit = async () => {
+    const reqAgentId = agentId;
+    const reqSeq = ++requestSeqRef.current;
     setState("stopping");
-    const request = workHttp.stop.request({params:{agent_id:agentId},body:{operation_id,target}});
+    const request = workHttp.stop.request({params:{agent_id:reqAgentId},body:{operation_id,target}});
+    let nextState: "pending" | "stopped" | "ended" | "stale" = "pending";
     try {
-      setState((await workRequest(request)).status);
+      nextState = (await workRequest(request)).status;
     } catch {
-      setState("pending");
+      nextState = "pending";
     }
-    refresh();
+    if (!mountedRef.current || activeAgentIdRef.current !== reqAgentId || requestSeqRef.current !== reqSeq) {
+      return;
+    }
+    setState(nextState);
+    refreshRef.current();
   };
   if (state === "stopped" && stoppedInHistory) return null;
   if (state !== "confirm") return <p role="status" className="im-work-callout">

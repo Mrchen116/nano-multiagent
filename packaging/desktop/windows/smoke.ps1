@@ -1,5 +1,5 @@
 # Exercise Crewden-Desktop-Setup-x64.exe per-user installation, seed extraction,
-# bundled official Node 24.22.1, and DSH readiness with stripped PATH.
+# bundled official Node 24.22.3, and DSH readiness with stripped PATH.
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '../../..')
 
@@ -16,6 +16,12 @@ if ($actualSha -ne $manifest.installer.sha256) {
     throw 'Installer SHA-256 does not match manifest.desktop-win32-x64.json'
 }
 
+$legacyShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Crewden Desktop.lnk'
+$legacyDesktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Crewden Desktop.lnk'
+New-Item -ItemType Directory -Force (Split-Path $legacyShortcut), (Split-Path $legacyDesktopShortcut) | Out-Null
+Set-Content -LiteralPath $legacyShortcut -Value 'legacy'
+Set-Content -LiteralPath $legacyDesktopShortcut -Value 'legacy'
+
 $proc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
     throw "Crewden-Desktop-Setup-x64.exe failed with exit code $($proc.ExitCode)"
@@ -25,13 +31,16 @@ $installedExe = Join-Path $env:LOCALAPPDATA 'CrewdenDesktop\bin\CrewdenDesktop.e
 if (!(Test-Path $installedExe)) {
     throw "Installed binary missing at $installedExe"
 }
-$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Crewden Desktop.lnk'
+$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Crewden.lnk'
 if (!(Test-Path $shortcut)) {
     throw "Start Menu shortcut missing at $shortcut"
 }
-$desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Crewden Desktop.lnk'
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Crewden.lnk'
 if (!(Test-Path $desktopShortcut)) {
     throw "Default Desktop shortcut missing at $desktopShortcut"
+}
+if ((Test-Path $legacyShortcut) -or (Test-Path $legacyDesktopShortcut)) {
+    throw 'Legacy Crewden Desktop shortcuts were not removed during upgrade'
 }
 Remove-Item -LiteralPath $desktopShortcut -Force
 $noIconProc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/MERGETASKS="!desktopicon"' -Wait -PassThru
@@ -101,7 +110,7 @@ try {
     if (!(Test-Path $bundledNode)) { throw "Unpacked bundled node.exe missing at $bundledNode" }
 
     $nodeVer = (& $bundledNode -v).Trim()
-    if ($nodeVer -ne 'v24.22.1') { throw "Expected bundled Node v24.22.1, got $nodeVer" }
+    if ($nodeVer -ne 'v24.22.3') { throw "Expected bundled Node v24.22.3, got $nodeVer" }
 
     & $bundledNode "$versionRoot\apps\node\lib\cli.js" --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Bundled Node CLI failed --help' }

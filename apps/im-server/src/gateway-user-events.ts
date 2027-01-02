@@ -190,6 +190,17 @@ export class UserEvents {
           )
         : undefined;
     const targetObserverOwnerIds = targetConversation ? new Set(directAgentOwners(db, targetConversation)) : undefined;
+    const targetHistoricalReaderIds =
+      targetConversation && uniqueRecipientUserIds.length
+        ? new Set(
+            all(
+              db,
+              'SELECT user_id FROM conversation_historical_readers WHERE conversation_id=? AND user_id IN (SELECT value FROM json_each(?))',
+              targetConversation.id,
+              JSON.stringify(uniqueRecipientUserIds),
+            ).map((r) => String(r.user_id)),
+          )
+        : undefined;
 
     const eligibleBrowsers: Browser[] = [];
     for (const b of recipients) {
@@ -222,6 +233,7 @@ export class UserEvents {
           const readable =
             targetParticipantIds!.has(b.userId) ||
             targetObserverOwnerIds!.has(b.userId) ||
+            targetHistoricalReaderIds!.has(b.userId) ||
             (targetConversation.type === 'group' && targetConversation.visibility === 'public');
           if (!readable || !canAccessSpace(viewer, targetConversation.space_id)) continue;
         }

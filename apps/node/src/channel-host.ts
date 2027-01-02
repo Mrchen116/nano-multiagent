@@ -38,13 +38,14 @@ interface ChannelOptions {
   eventInbox: EventInboxStore;
   readonly product: SingleThread;
   readonly globalProduct: GlobalAgent;
+  fetchAttachmentBytes?: (url: string, agentId: string) => Promise<{ data: Buffer; mediaType: string; fileName?: string }>;
   admitted<T>(action: () => Promise<T>): Promise<T>;
   reportError(error: unknown): void;
 }
 
 /** Bind managed channels and event sources to the same delivery, credentials and retirement state. */
 export function createChannelHost(options: ChannelOptions) {
-  const { home, env, config, agents, store, channelKey, deletionLedger, eventInbox, admitted, reportError } = options;
+  const { home, env, config, agents, store, channelKey, deletionLedger, eventInbox, fetchAttachmentBytes, admitted, reportError } = options;
   const { relay, im } = options.connection;
   const wechatStateRoot = join(home, 'wechat-state');
   const external = new ExternalChannels(join(home, 'external.sqlite3'), {
@@ -58,6 +59,7 @@ export function createChannelHost(options: ChannelOptions) {
     personalAgent: (id) => !!agents.find((agent) => agent.agentId === id)?.personal,
     globalAgent: (id) => agents.some((agent) => agent.agentId === id && agent.mode === 'global' && !agent.personal),
     personalDelivery: (delivery) => options.globalProduct.externalDelivery(delivery),
+    ...(fetchAttachmentBytes ? { fetchAttachmentBytes } : {}),
     onError: (error) => reportError(error),
     runtimeFooter: (provider) =>
       (provider === 'wechat'
@@ -84,6 +86,7 @@ export function createChannelHost(options: ChannelOptions) {
     retired: (id) => !!deletionLedger.read(id),
     onError: reportError,
     remove: (agentId, provider) => external.remove(agentId, provider),
+    onRevoke: (): Promise<void> => wechatLogin.stop(),
     purgeChannel: async ({ channelId, provider }) => {
       if (provider === 'wechat') await purgeWeChatChannelState(wechatStateRoot, channelId);
     },
@@ -127,7 +130,8 @@ export function createChannelHost(options: ChannelOptions) {
           metadata: callbacks.metadata,
           status: (state) => {
             callbacks.status(state);
-            process.stderr.write(`Feishu ${channel.agent_id}: ${state}\n`);
+            const summary = typeof state === 'string' ? state : `${state.state}:${state.code ?? state.diagnosticsState ?? ''}`;
+            process.stderr.write(`Feishu ${channel.agent_id}: ${summary}\n`);
           },
         },
       );

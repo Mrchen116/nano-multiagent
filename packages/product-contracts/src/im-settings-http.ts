@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {AGENT_LIFECYCLE_DESIRED_STATES, AGENT_LIFECYCLE_OBSERVED_STATES, type AgentLifecycleSnapshot} from './agent-lifecycle.js';
-import {agentDeletionStates, type AgentDeletionView} from './agent-deletion.js';
+import {agentDeletionFailureStages, agentDeletionStates, type AgentDeletionView} from './agent-deletion.js';
 import {nodeCommands} from './node-rpc.js';
 import {imJsonOperation} from './im-json-operation.js';
 import {identityUser} from './im-identity-http.js';
@@ -25,9 +25,9 @@ const lifecycle = z.object({
 }) satisfies z.ZodType<AgentLifecycleSnapshot>;
 const requestId = z.object({request_id:text.min(1).max(200)});
 const deletion = z.object({
-  agent_id:text, eligible:z.boolean(), reason:text.optional(), revision:z.int(), profile_version:z.int(),
+  agent_id:text, eligible:z.boolean(), requires_stop:z.boolean().optional(), has_pending_config:z.boolean().optional(), reason:text.optional(), revision:z.int(), profile_version:z.int(),
   workspace:nodeCommands['agent.deletion.preview'].result.shape.workspace,
-  operation:z.object({operation_id:text,state:z.enum(agentDeletionStates),error_detail:text.optional(),delete_workspace:z.boolean()}).optional(),
+  operation:z.object({operation_id:text,state:z.enum(agentDeletionStates),failure_stage:z.enum(agentDeletionFailureStages).optional(),purged:z.boolean().optional(),error_detail:text.optional(),delete_workspace:z.boolean()}).optional(),
 }) satisfies z.ZodType<AgentDeletionView>;
 const deleteAgent = requestId.extend({expected_revision:z.int(),expected_profile_version:z.int(),workspace_witness:text.optional()});
 export type AgentDeletionRequest = z.input<typeof deleteAgent>;
@@ -43,4 +43,5 @@ export const settingsHttp = {
   deletion:imJsonOperation(`${agent}/deletion`,'GET',deletion),
   deleteAgent:imJsonOperation(`${agent}/deletion`,'POST',deletion,deleteAgent),
   retryDeletion:imJsonOperation(`${agent}/deletion/retry`,'POST',deletion,z.object({operation_id:text})),
+  dismissDeletion:imJsonOperation(`${agent}/deletion`,'DELETE',deletion),
 };

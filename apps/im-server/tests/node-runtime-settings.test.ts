@@ -225,6 +225,9 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
 
     ctx.gateway.request = vi.fn(async (_node, action, payload: any) => {
       if (action === 'node.acp_workers.upsert') {
+        if (payload.runtime_id === 'acp:probe-fail') {
+          return { error_code: 'acp_worker_probe_failed', message: 'ACP v1 握手失败：未找到命令' };
+        }
         return { worker_runtimes: [...sampleRuntimes, customItem], catalog_item: customItem };
       }
       if (action === 'node.acp_workers.delete') {
@@ -247,6 +250,20 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
         payload: { display_name: 'Bad', command: 'foo', args: [] },
       });
       expect(badSlug.statusCode).toBe(422);
+
+      // Probe failure before write -> 422 acp_worker_probe_failed (not 502)
+      const probeFail = await app.inject({
+        method: 'PUT',
+        url: '/im/v1/nodes/n/acp-workers/acp:probe-fail',
+        payload: { display_name: 'Broken', command: 'broken-acp', args: [] },
+      });
+      expect(probeFail.statusCode).toBe(422);
+      expect(probeFail.json()).toMatchObject({
+        detail: {
+          code: 'acp_worker_probe_failed',
+          message: 'ACP v1 握手失败：未找到命令',
+        },
+      });
 
       // Valid upsert -> 200
       const upserted = await app.inject({

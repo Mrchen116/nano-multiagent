@@ -1,4 +1,4 @@
-.team-join-mark { display:grid; place-items:center; width:36px; height:36px; flex:none; border-radius:10px; background:var(--im-accent-soft); color:var(--im-accent); font-size:13px; font-weight:650; }
+.team-join-mark { display:grid; place-items:center; width:36px; height:36px; flex:none; border-radius:10px; background:var(--im-tint); color:var(--im-action); font-size:13px; font-weight:650; }
 .team-join-mark--agent { width:40px; height:40px; border-radius:12px; font-size:15px; }
 .team-join-invite-banner { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
 .team-join-invite-banner--agent {
@@ -7,9 +7,9 @@
   align-items:stretch;
   gap:12px;
   padding:14px 16px;
-  border:1px solid var(--im-accent-border,#e2d8ff);
+  border:1px solid var(--im-tint-border);
   border-radius:14px;
-  background:linear-gradient(180deg, #faf8ff 0%, #ffffff 100%);
+  background:linear-gradient(180deg, var(--im-tint-surface) 0%, #ffffff 100%);
 }
 .team-join-invite-meta {
   display:flex;
@@ -17,7 +17,7 @@
   justify-content:space-between;
   gap:10px;
   padding-bottom:10px;
-  border-bottom:1px solid rgba(107, 76, 230, 0.12);
+  border-bottom:1px solid var(--im-tint-border);
   font-size:12px;
   color:var(--im-text-muted);
 }
@@ -25,8 +25,8 @@
   flex:none;
   padding:2px 8px;
   border-radius:999px;
-  background:#f1ebff;
-  color:#5f3dc4;
+  background:var(--im-tint);
+  color:var(--im-text);
   font-size:11px;
   font-weight:600;
   white-space:nowrap;
@@ -35,7 +35,7 @@
 .team-join-agent-body > div { min-width:0; overflow-wrap:anywhere; }
 .team-join-agent-body strong { display:block; font-size:15px; font-weight:650; color:var(--im-text); line-height:1.35; }
 .team-join-agent-body small { display:block; margin-top:3px; font-size:12.5px; color:var(--im-text-muted); line-height:1.45; }
-.team-join-invite-banner .team-join-mark { background:#e2d8ff; color:#57408c; }
+.team-join-invite-banner .team-join-mark { background:var(--im-tint-strong); color:var(--im-text); }
 .team-join-invite-banner > div { min-width:0; overflow-wrap:anywhere; }
 .team-join-invite-banner strong { font-weight:600; }
 .team-join-invite-banner small { display:block; color:var(--home-muted); font-size:12px; }
@@ -52,10 +52,59 @@
 .team-join-paste { display:grid; gap:10px; }
 .team-join-paste > label { font-size:13px; font-weight:600; }
 .team-join-paste > input { box-sizing:border-box; width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid var(--im-border-strong); border-radius:9px; font:inherit; font-size:14px; background:var(--im-surface); }
-.team-join-target { padding:14px; border:1px solid var(--im-accent-border); border-radius:10px; background:var(--im-accent-soft); }
-.team-join-target p { margin:0 0 8px; font-size:13px; line-height:1.6; color:var(--im-text-muted); }
-.team-join-target strong { display:block; overflow-wrap:anywhere; margin-bottom:10px; }
-.team-join-target-actions { display:flex; justify-content:flex-end; gap:8px; }
+.team-join-target { padding:12px 14px; border:1px solid var(--im-tint-border); border-radius:10px; background:var(--im-tint); }
+.team-join-target p { margin:0 0 6px; font-size:12.5px; line-height:1.5; color:var(--im-text-muted); }
+.team-join-target strong { display:block; font-size:14.5px; color:var(--im-text); overflow-wrap:anywhere; margin-bottom:2px; }
+.team-join-target-host { display:block; margin-bottom:8px; font-family:var(--im-font-mono, ui-monospace, Menlo, monospace); font-size:11.5px; color:var(--im-text-muted); overflow-wrap:anywhere; }
+.team-join-target-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
 @media (max-width:767px) { .team-join-status { flex-wrap:wrap; gap:10px; } .team-join-status-meta { min-width:130px; } }
 
 .team-join-pill.is-active { background:var(--im-success-soft); color:var(--im-success-text); }
+.team-join-optional-invite { display:grid; gap:8px; }
+.team-join-optional-toggle {
+  justify-self:start;
+  border:0;
+  padding:2px 0;
+  background:transparent;
+  color:var(--im-action);
+  font:inherit;
+  font-size:12.5px;
+  font-weight:500;
+  cursor:pointer;
+}
+.team-join-optional-toggle:hover:not(:disabled) { text-decoration:underline; text-underline-offset:4px; }
+.team-join-optional-toggle:disabled { opacity:0.55; cursor:default; }
+.team-join-optional-box {
+  display:grid;
+  gap:8px;
+  padding:12px 14px;
+  border:1px solid #e4dbf0;
+  border-radius:10px;
+  background:#faf8ff;
+}
+.team-join-optional-box input {
+  box-sizing:border-box;
+  width:100%;
+  min-width:0;
+  min-height:40px;
+  padding:8px 12px;
+  border:1px solid #d6cbe3;
+  border-radius:8px;
+  background:#fff;
+  color:var(--im-text);
+  font:inherit;
+  font-size:13.5px;
+  line-height:1.45;
+  outline:none;
+}
+.team-join-optional-box input:hover:not(:disabled) { border-color:#9b82bd; }
+.team-join-optional-box input:focus,
+.team-join-optional-box input:focus-visible { border-color:var(--im-focus); box-shadow:0 0 0 3px rgb(169 150 232 / 0.22); outline:none; }
+.team-join-optional-box input[aria-invalid='true'] { border-color:var(--im-danger); }
+.team-join-paste > input { outline:none; }
+.team-join-paste > input:focus,
+.team-join-paste > input:focus-visible { border-color:var(--im-focus); box-shadow:0 0 0 3px rgb(169 150 232 / 0.22); outline:none; }
+.team-join-optional-clear { font-size:12px; }
+.team-join-optional-status { margin:0; font-size:12.5px; line-height:1.5; color:var(--im-text-muted); }
+.team-join-optional-status.is-valid { color:#266b52; font-weight:500; }
+.team-join-fallback-link { text-align:center; margin-top:4px; font-size:13px; }

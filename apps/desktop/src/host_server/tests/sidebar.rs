@@ -148,6 +148,58 @@ async fn sidebar_http_and_ws_routes_enforce_capability_epoch_and_port_guards() {
         }
     }
 
+    // 6b. Existing healthy tab ignores omitted/false force_navigate (preserves SPA) but honors force_navigate: true.
+    let passive_res: Value = desktop_http::SIDEBAR_BROWSER_OPEN
+        .request(
+            &client,
+            &host_origin,
+            &json!({
+                "context_epoch": epoch,
+                "tab_id": "web-7",
+                "conversation_id": "conv-1",
+                "url": "https://ignored-without-force.example/",
+                "bounds": { "x": 0, "y": 0, "width": 400, "height": 600 },
+            }),
+        )
+        .header("Cookie", &cap_cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(passive_res["ok"], json!(true));
+    assert_eq!(
+        host.state.sidebar_browser.tab_url("web-7").as_deref(),
+        Some("https://example.com/page-7")
+    );
+
+    let forced_res: Value = desktop_http::SIDEBAR_BROWSER_OPEN
+        .request(
+            &client,
+            &host_origin,
+            &json!({
+                "context_epoch": epoch,
+                "tab_id": "web-7",
+                "conversation_id": "conv-1",
+                "url": "https://forced-next.example/path",
+                "bounds": { "x": 0, "y": 0, "width": 400, "height": 600 },
+                "force_navigate": true,
+            }),
+        )
+        .header("Cookie", &cap_cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(forced_res["ok"], json!(true));
+    assert_eq!(
+        host.state.sidebar_browser.tab_url("web-7").as_deref(),
+        Some("https://forced-next.example/path")
+    );
+
     // 7. Snapshot bytes route serves stored PNG with no-store and 404 on mismatched seq.
     let seq = host.state.sidebar_browser.store_snapshot("web-7", vec![137, 80, 78, 71]);
     let snap_res = client

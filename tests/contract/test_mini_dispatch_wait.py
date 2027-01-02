@@ -10,6 +10,8 @@ import pytest
 @pytest.mark.parametrize(
     "lane,events,result,elapsed",
     [
+        ("desktop", "5:claimed", "deferred", 5),
+        ("archive", "5:standby", "deferred", 5),
         ("desktop", "", "hosted", 50),
         ("desktop", "5:standby 100:offer", "standby", 100),
         ("archive", "5:standby", "hosted", 215),
@@ -54,12 +56,18 @@ timeout() {
          {"creator":{"id":45305047},"context":"Mini dispatch 24/2/merge/ios","description":"pass"},'"${history}"'{}]'
 }
 """
+    if result == "deferred":
+        clock = clock.replace(
+            'history="{',
+            r'history="{\"target_url\":\"https://github.com/org/repo/actions/runs/24/job/34\",',
+        )
     script = Path(".github/scripts/mini-wait.sh").read_text()
     p = subprocess.run(
         ["bash", "-c", clock + script, "test", lane],
         env=dict(
             os.environ,
             events=events,
+            MINI_ASYNC="true",
             lane=lane,
             HEAD_SHA="head",
             GITHUB_REPOSITORY="org/repo",

@@ -9,13 +9,18 @@ import {
   resetComposerStores,
   type ComposerSnapshot,
 } from "./composer-draft-store";
+import type { ChatComposerHandle } from "./composer-focus-registry";
 import type { DraftMention } from "./composer-mentions";
 import {
   appendTaskLinkToDraft,
-  reconcileDraftTaskLinks,
-  tryAtomicTaskLinkDeletion,
   type DraftTaskLink,
 } from "./composer-task-links";
+import {
+  insertComposerText,
+  readComposerSnapshot,
+  requireComposerEditor,
+  setComposerCaretOffset,
+} from "./composer-test-helpers";
 import { reconstructWireContent, trimDraftWithEntities } from "./mention-parser";
 
 function TaskLinkComposerHarness({
@@ -33,7 +38,7 @@ function TaskLinkComposerHarness({
   onOpenTaskLink?: (url: string) => void;
   onSubmitSpy?: (wire: string, displayDraft: string, taskLinks: DraftTaskLink[]) => void;
 }) {
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<ChatComposerHandle | null>(null);
   const [draft, setDraft] = useState(initialDraft);
   const [draftMentions, setDraftMentions] = useState<DraftMention[]>(initialMentions);
   const [draftTaskLinks, setDraftTaskLinks] = useState<DraftTaskLink[]>(initialTaskLinks);
@@ -82,7 +87,7 @@ function TaskLinkComposerHarness({
   );
 }
 
-describe("composer task links", () => {
+describe("composer task links (Tiptap TaskLinkNode)", () => {
   it("renders clean clickable task title in direct and group chats without raw markdown", () => {
     const seeded = appendTaskLinkToDraft("", [], [], {
       label: "让 PA 私聊里更新后的结果容易找对",
@@ -97,15 +102,15 @@ describe("composer task links", () => {
       />,
     );
 
-    const textarea = screen.getByRole("textbox");
-    expect(textarea).toHaveValue("让 PA 私聊里更新后的结果容易找对");
+    const textbox = screen.getByRole("textbox");
+    expect(readComposerSnapshot(textbox).draft).toBe("让 PA 私聊里更新后的结果容易找对");
     const linkEl = document.querySelector(".chat-composer-task-link");
     expect(linkEl).not.toBeNull();
     expect(linkEl).toHaveTextContent("让 PA 私聊里更新后的结果容易找对");
     expect(linkEl?.getAttribute("data-task-link-url")).toBe("/tasks/tg_0d957d3f?scope=n1&node=n1");
   });
 
-  it("atomically deletes the entire task link on one Backspace at span.end without touching adjacent prose", () => {
+  it("atomically deletes the entire task link on one Backspace without touching adjacent prose", () => {
     const taskLink: DraftTaskLink = {
       label: "重构同步链",
       url: "/tasks/tg_1?scope=n1&node=n1",
@@ -119,48 +124,43 @@ describe("composer task links", () => {
       />,
     );
 
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.setSelectionRange(8, 8);
-    fireEvent.select(textarea);
-    fireEvent.keyDown(textarea, { key: "Backspace" });
+    const textbox = screen.getByRole("textbox");
+    const editor = requireComposerEditor(textbox);
+    setComposerCaretOffset(textbox, 8);
+    act(() => {
+      editor.commands.keyboardShortcut("Backspace");
+    });
 
-    expect(textarea).toHaveValue("先看  这啥意思");
+    expect(readComposerSnapshot(textbox).draft).toBe("先看  这啥意思");
     expect(document.querySelector(".chat-composer-task-link")).toBeNull();
   });
 
-  it("atomically deletes via native beforeinput and mobile soft-keyboard single-char tail deletion fallback", () => {
+  it("preserves TaskLinkNode when typing CJK IME text before or after it", () => {
     const taskLink: DraftTaskLink = {
       label: "验证任务",
       url: "/tasks/tg_2?scope=n1&node=n1",
-      start: 2,
-      end: 6,
+      start: 0,
+      end: 4,
     };
+    render(<TaskLinkComposerHarness initialDraft="验证任务 " initialTaskLinks={[taskLink]} />);
+    const textbox = screen.getByRole("textbox");
+    const editor = requireComposerEditor(textbox);
 
-    // Pure helper fallback for mobile soft keyboard deleting last char of link.
-    const reconciled = reconcileDraftTaskLinks("看 验证任务 吧", "看 验证任 吧", [taskLink], 5);
-    expect(reconciled.expandedAtomic).toBe(true);
-    expect(reconciled.draft).toBe("看  吧");
-    expect(reconciled.taskLinks).toEqual([]);
-    expect(reconciled.cursor).toBe(2);
-
-    // Native beforeinput deleteContentBackward in component.
-    render(<TaskLinkComposerHarness initialDraft="看 验证任务 吧" initialTaskLinks={[taskLink]} />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.setSelectionRange(6, 6);
-    const event = new InputEvent("beforeinput", {
-      inputType: "deleteContentBackward",
-      cancelable: true,
-      bubbles: true,
-    });
     act(() => {
-      textarea.dispatchEvent(event);
+      const pos = editor.state.selection.from;
+      editor.view.dispatch(editor.state.tr.insertText("a", pos, pos));
+      editor.view.dispatch(editor.state.tr.insertText("a'g", pos, pos + 1));
+      editor.view.dispatch(editor.state.tr.insertText("这啥意思", pos, pos + 3));
     });
-    expect(event.defaultPrevented).toBe(true);
-    expect(textarea).toHaveValue("看  吧");
-    expect(document.querySelector(".chat-composer-task-link")).toBeNull();
+
+    const snap = readComposerSnapshot(textbox);
+    expect(snap.draft).toBe("验证任务 这啥意思");
+    expect(snap.draftTaskLinks).toEqual([
+      { label: "验证任务", url: "/tasks/tg_2?scope=n1&node=n1", start: 0, end: 4 },
+    ]);
   });
 
-  it("opens the linked task when clicking the title rect and ignores clicks on empty space", () => {
+  it("opens the linked task when clicking the TaskLinkNode and ignores clicks on plain prose or double-click", () => {
     const onOpenTaskLink = vi.fn();
     const taskLink: DraftTaskLink = {
       label: "需求评审",
@@ -176,30 +176,22 @@ describe("composer task links", () => {
       />,
     );
 
-    const mirror = document.querySelector(".chat-composer-highlight-mirror") as HTMLElement;
-    const span = document.querySelector(".chat-composer-task-link") as HTMLElement;
-    mirror.getBoundingClientRect = () => new DOMRect(0, 0, 320, 80);
-    span.getClientRects = () => [new DOMRect(12, 8, 64, 22)] as unknown as DOMRectList;
+    const textbox = screen.getByRole("textbox");
+    const linkSpan = document.querySelector(".chat-composer-task-link") as HTMLElement;
+    expect(linkSpan).not.toBeNull();
 
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.setSelectionRange(2, 2);
-
-    // Clicking inside the link rect navigates.
-    fireEvent.pointerDown(textarea, { clientX: 30, clientY: 16, button: 0 });
-    fireEvent.click(textarea, { clientX: 30, clientY: 16, button: 0, detail: 1 });
+    // Clicking inside the TaskLinkNode triggers onOpenTaskLink
+    fireEvent.click(linkSpan, { button: 0, detail: 1 });
     expect(onOpenTaskLink).toHaveBeenCalledTimes(1);
     expect(onOpenTaskLink).toHaveBeenCalledWith("/tasks/tg_click?scope=n1&node=n2");
 
-    // Clicking empty space to the right of the link does NOT navigate.
+    // Clicking plain text paragraph does NOT navigate
     onOpenTaskLink.mockClear();
-    textarea.setSelectionRange(4, 4);
-    fireEvent.pointerDown(textarea, { clientX: 160, clientY: 16, button: 0 });
-    fireEvent.click(textarea, { clientX: 160, clientY: 16, button: 0, detail: 1 });
+    fireEvent.click(textbox.querySelector("p")!, { button: 0, detail: 1 });
     expect(onOpenTaskLink).not.toHaveBeenCalled();
 
-    // Double-click (detail === 2) does NOT navigate.
-    fireEvent.pointerDown(textarea, { clientX: 30, clientY: 16, button: 0 });
-    fireEvent.click(textarea, { clientX: 30, clientY: 16, button: 0, detail: 2 });
+    // Double-click does NOT navigate
+    fireEvent.click(linkSpan, { button: 0, detail: 2 });
     expect(onOpenTaskLink).not.toHaveBeenCalled();
   });
 
@@ -222,18 +214,19 @@ describe("composer task links", () => {
       />,
     );
 
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox");
+    const editor = requireComposerEditor(textbox);
     // Caret at end of task link containing `@Alice` and `/new` must NOT open mention or slash pickers.
-    textarea.setSelectionRange(taskLink.end, taskLink.end);
-    fireEvent.select(textarea);
+    setComposerCaretOffset(textbox, taskLink.end);
     expect(screen.queryByRole("listbox")).toBeNull();
 
-    // Backspace immediately after `@Alice` deletes `@Alice` atomically and shifts the task link left.
-    textarea.setSelectionRange(6, 6);
-    fireEvent.select(textarea);
-    fireEvent.keyDown(textarea, { key: "Backspace" });
+    // Backspace immediately after `@Alice` deletes `@Alice` atomically and keeps the task link intact.
+    setComposerCaretOffset(textbox, 6);
+    act(() => {
+      editor.commands.keyboardShortcut("Backspace");
+    });
 
-    expect(textarea).toHaveValue(" 评审 @Alice /new 方案");
+    expect(readComposerSnapshot(textbox).draft).toBe(" 评审 @Alice /new 方案");
     const linkEl = document.querySelector(".chat-composer-task-link");
     expect(linkEl).toHaveTextContent("评审 @Alice /new 方案");
   });
@@ -279,7 +272,6 @@ describe("composer task links", () => {
       draftTaskLinks: seeded.taskLinks,
     });
 
-    // Simulate reload by inspecting persisted localStorage payload directly.
     const key = `crewden:composer-drafts::${window.location.origin}::u-persist`;
     const raw = window.localStorage.getItem(key);
     expect(raw).not.toBeNull();
@@ -291,7 +283,7 @@ describe("composer task links", () => {
     resetComposerStores();
   });
 
-  it("renders inline task tag chrome (icon + muted label + title) without leaking decoration into wire Markdown", () => {
+  it("renders inline task tag chrome without invisible placeholder in DOM and without leaking decoration into wire Markdown", () => {
     const onSubmitSpy = vi.fn();
     const seeded = appendTaskLinkToDraft("", [], [], {
       label: "整理发布说明",
@@ -310,11 +302,13 @@ describe("composer task links", () => {
 
     const linkEl = document.querySelector(".chat-composer-task-link");
     expect(linkEl).not.toBeNull();
-    expect(linkEl?.querySelector(".chat-composer-task-link-icon")).not.toBeNull();
+    expect(linkEl?.querySelector(".chat-composer-task-link-icon-inline")).not.toBeNull();
     expect(linkEl?.querySelector(".chat-composer-task-link-prefix")).toHaveTextContent("任务 ·");
     expect(linkEl?.querySelector(".chat-composer-task-link-title")).toHaveTextContent("整理发布说明");
+    // Editor DOM never contains invisible placeholder chars
+    expect(linkEl?.textContent).not.toContain("\u2003");
+    expect(linkEl?.textContent).not.toContain("\u2060");
 
-    // Trimming preserves leading icon-slot inside span, and wire serialization emits ONLY `[title](url)`.
     fireEvent.submit(screen.getByRole("textbox").closest("form")!);
     expect(onSubmitSpy).toHaveBeenCalledWith(
       "[整理发布说明](/tasks/tg_tag?scope=n1&node=n1) 帮我看下",
@@ -331,29 +325,24 @@ describe("composer task links", () => {
     );
   });
 
-  it("supports forward Delete at span.start and ArrowLeft/ArrowRight atomic jumping", () => {
+  it("supports forward Delete at start of TaskLinkNode and preserves surrounding prose", () => {
     const taskLink: DraftTaskLink = {
       label: "目标卡",
       url: "/tasks/tg_nav?scope=n1&node=n1",
       start: 2,
       end: 5,
     };
-    const forward = tryAtomicTaskLinkDeletion("前 目标卡 后", [], [taskLink], 2, 2, "forward");
-    expect(forward).toEqual({
-      draft: "前  后",
-      mentions: [],
-      taskLinks: [],
-      cursor: 2,
-    });
 
     render(<TaskLinkComposerHarness initialDraft="前 目标卡 后" initialTaskLinks={[taskLink]} />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    textarea.setSelectionRange(5, 5);
-    fireEvent.select(textarea);
-    fireEvent.keyDown(textarea, { key: "ArrowLeft" });
-    expect(textarea.selectionStart).toBe(2);
-
-    fireEvent.keyDown(textarea, { key: "ArrowRight" });
-    expect(textarea.selectionStart).toBe(5);
+    const textbox = screen.getByRole("textbox");
+    const editor = requireComposerEditor(textbox);
+    setComposerCaretOffset(textbox, 2);
+    act(() => {
+      editor.commands.keyboardShortcut("Delete");
+    });
+    expect(readComposerSnapshot(textbox).draft).toBe("前  后");
+    expect(document.querySelector(".chat-composer-task-link")).toBeNull();
+    insertComposerText(textbox, "新字");
+    expect(readComposerSnapshot(textbox).draft).toBe("前 新字 后");
   });
 });

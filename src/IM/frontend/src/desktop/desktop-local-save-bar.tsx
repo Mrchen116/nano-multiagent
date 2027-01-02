@@ -1,9 +1,12 @@
+import { useEffect, useState } from "react";
 import type { DesktopLocalNodeState } from "./use-desktop-local-node";
 
 export interface DesktopLocalSaveBarProps {
   local: DesktopLocalNodeState;
   writeLocked: boolean;
 }
+
+const SLOW_HOT_APPLY_NOTICE_MS = 4_000;
 
 /** Sticky contextual save bar for Desktop local node (hot-apply vs env-var restart vs active-task confirm). */
 export function DesktopLocalSaveBar({ local, writeLocked }: DesktopLocalSaveBarProps) {
@@ -26,19 +29,78 @@ export function DesktopLocalSaveBar({ local, writeLocked }: DesktopLocalSaveBarP
     syncDraftFromInspect,
   } = local;
 
-  if (!inspect || writeLocked) return null;
-  if (!dirty && !saveError && confirmBusyCount === null && !saveNotice) return null;
+  const [slowPending, setSlowPending] = useState(false);
+  const [pendingMode, setPendingMode] = useState<"restart" | "hot" | "offline" | null>(null);
 
-  const isWarning = confirmBusyCount !== null || (dirty && requiresRestart);
+  const livePendingMode: "restart" | "hot" | "offline" =
+    requiresRestart || confirmBusyCount !== null ? "restart" : running ? "hot" : "offline";
+
+  useEffect(() => {
+    if (!configMutation.isPending) {
+      setPendingMode(null);
+      return;
+    }
+    // Latch the mode when saving starts so a 10s inspect poll flipping running=false mid-restart does not flicker copy.
+    setPendingMode((prev) => prev ?? livePendingMode);
+  }, [configMutation.isPending, livePendingMode]);
+
+  const effectivePendingMode = configMutation.isPending ? (pendingMode ?? livePendingMode) : null;
+
+  useEffect(() => {
+    if (effectivePendingMode !== "hot") {
+      setSlowPending(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowPending(true), SLOW_HOT_APPLY_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [effectivePendingMode]);
+
+  if (!inspect || writeLocked) return null;
+  if (!dirty && !saveError && confirmBusyCount === null && !saveNotice && !configMutation.isPending) return null;
+
+  const showError = !configMutation.isPending && Boolean(saveError);
+  const activeSlowPending = effectivePendingMode === "hot" && slowPending;
+  const isWarning = confirmBusyCount !== null || (dirty && requiresRestart) || effectivePendingMode === "restart" || activeSlowPending;
 
   return (
     <div
-      className={`nodes-save-bar${saveError ? " error" : isWarning ? " warn" : !dirty && saveNotice ? " saved" : ""}`}
-      role={saveError || confirmBusyCount !== null ? "alert" : "status"}
+      className={`nodes-save-bar${showError ? " error" : isWarning ? " warn" : !dirty && saveNotice ? " saved" : ""}`}
+      role={showError || confirmBusyCount !== null ? "alert" : "status"}
       data-testid="desktop-local-save-bar"
     >
       <div className="nodes-save-bar-msg">
-        {confirmBusyCount !== null ? (
+        {configMutation.isPending ? (
+          effectivePendingMode === "restart" ? (
+            <>
+              <strong>{text("正在重启本机服务：", "Restarting local service: ")}</strong>
+              {text(
+                "正在保存设置并重启本机服务以生效（约 30–60 秒），请稍候…",
+                "Saving settings and restarting the local service (~30–60s), please wait…",
+              )}
+            </>
+          ) : activeSlowPending ? (
+            <>
+              <strong>{text("正在等待本机服务响应：", "Waiting for local service: ")}</strong>
+              {text(
+                "热更新耗时较长或正在回退重启本机服务（约 1 分钟），请稍候…",
+                "Hot-apply is taking longer than expected or restarting the local service (~1 min), please wait…",
+              )}
+            </>
+          ) : effectivePendingMode === "hot" ? (
+            <>
+              <strong>{text("免重启热更新中：", "Applying without restart: ")}</strong>
+              {text(
+                "正在将修改即时应用到运行中的本机服务…",
+                "Applying changes to the running local service…",
+              )}
+            </>
+          ) : (
+            <>
+              <strong>{text("正在保存设置：", "Saving settings: ")}</strong>
+              {text("正在写入本机配置…", "Writing local node configuration…")}
+            </>
+          )
+        ) : confirmBusyCount !== null ? (
           <>
             <strong>{text("存在运行中的本机任务：", "Active local tasks running: ")}</strong>
             {text(
@@ -46,7 +108,7 @@ export function DesktopLocalSaveBar({ local, writeLocked }: DesktopLocalSaveBarP
               `${confirmBusyCount} task(s) are currently running on this node. Confirm immediate restart or wait until they finish.`,
             )}
           </>
-        ) : saveError ? (
+        ) : showError ? (
           <>
             <strong>{text("配置未生效：", "Settings not applied: ")}</strong>
             {saveError}
@@ -114,7 +176,7 @@ export function DesktopLocalSaveBar({ local, writeLocked }: DesktopLocalSaveBarP
                 : text("确认立即保存并重启", "Confirm restart now")}
             </button>
           </>
-        ) : dirty || saveError ? (
+        ) : dirty || saveError || configMutation.isPending ? (
           <>
             <button
               type="button"
@@ -147,7 +209,11 @@ export function DesktopLocalSaveBar({ local, writeLocked }: DesktopLocalSaveBarP
               }}
             >
               {configMutation.isPending
-                ? text("正在保存…", "Saving…")
+                ? effectivePendingMode === "restart"
+                  ? text("正在重启…", "Restarting…")
+                  : activeSlowPending
+                    ? text("正在应用/重启…", "Applying/Restarting…")
+                    : text("正在保存…", "Saving…")
                 : requiresRestart
                   ? text("保存并重启生效", "Save & restart to apply")
                   : text("保存设置", "Save settings")}

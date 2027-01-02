@@ -1,6 +1,6 @@
 # IM - Gateway Relay Specification
 
-> 对齐: bugfix-1005
+> 对齐: feat-1252
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -366,6 +366,10 @@ IM 接收 Gateway 的自进化 system notification 时，校验来源 AgentProfi
 - **THEN** 各目标独立接收和恢复，晚到或重复确认不使已有终态回退，不阻断其他目标。
 
 ### Requirement: 实时请求确认与工作同步具有独立恢复边界
+
+#### Scenario: 节点凭据保护能力与注册连接一致
+- **WHEN** 已绑定节点上线，主人查询该节点的凭据提交方式
+- **THEN** IM 按当前归属、密钥登记、有效在线连接和兼容策略返回目标。旧节点在兼容期允许原操作，严格模式拒绝旧协议的敏感写入，不影响无密读取、清单恢复和已有身份管理。
 
 #### Scenario: 业务请求确认迟到
 - **WHEN** 某请求超时后收到迟到确认，或同类其他请求正在进行

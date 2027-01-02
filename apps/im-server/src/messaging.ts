@@ -43,9 +43,12 @@ import {
   findSticker,
   formatStickerPreview,
   interactiveResponse,
+  isLegacyPermissionFallbackContent,
   modelInteractiveContent,
   normalizeAttachmentUrlPath,
+  presentPermissionRequest,
   type AgentPublication,
+  type ChatPermission,
   type AttachmentAnnotationAnchor,
   type AttachmentAnnotationBatchItem,
   type AttachmentAnnotationBatchItemInput,
@@ -97,6 +100,14 @@ import {
   type ImContext,
 } from "./context.js";
 import { conversationAccess, conversationRowAccess, qualifiedUser, readableConversationIds } from "./conversation-access.js";
+import {
+  assertCanHardDeleteDirectConversation,
+  hiddenConversationSet,
+  hideConversationInTx,
+  isActiveOrPendingPersonalConversation,
+  isConversationHidden,
+  unhideConversationReadersInTx,
+} from "./conversation-hidden.js";
 import { searchMessages } from './message-search.js';
 import { extractAnnotationSearchText, summarizeBatchAnnotations } from './annotation-text.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
@@ -235,7 +246,8 @@ export class Messaging {
       agentWait:(root,session,turn,viewer)=>ctx.gateway.work?.agentWait(root,session,turn,viewer),
       messageWait:(id,hasRelay)=>hasRelay === false && this.ctx.updates ? null : this.ctx.updates?.messageWait(id),
       sanitizePreview:(text)=>this.ctx.publicUrl?.trim() ? sanitizeMessagePreviewLinks(text, allowedBrowserOrigins(this.ctx.publicUrl)) : text,
-      publish:(frame,enabled)=>this.publishEvent(frame,enabled)});
+      publish:(frame,enabled)=>this.publishEvent(frame,enabled),
+      publishUnhidden:(conversationId,userIds)=>this.publishUnhidden(conversationId,userIds)});
   }
   private publishEvent(frame:MessageEventFrame,publish:boolean):void {
     if(!publish)return;
@@ -259,6 +271,48 @@ export class Messaging {
   publishCommitted(frame:MessageEventFrame):void {
     this.ctx.usageFacts?.message(frame);
     this.ctx.gateway.broadcast('conversation-readers',frame);
+    if (frame.message_id) {
+      const unhidden = this.records.takeDeferredUnhidden(frame.message_id);
+      if (unhidden) this.publishUnhidden(unhidden.conversationId, unhidden.userIds);
+    }
+  }
+  /** Broadcast a post-commit `conversation.unhidden` notice only to awakened human viewers. */
+  publishUnhidden(conversationId: string, userIds: readonly string[]): void {
+    const unique = [...new Set(userIds.filter(Boolean))];
+    if (!unique.length) return;
+    this.ctx.gateway.broadcast(unique, {
+      op: "event",
+      event_type: "conversation.unhidden",
+      conversation_id: conversationId,
+      data: { conversation_id: conversationId },
+    });
+  }
+  /** Hide a conversation from the caller's personal list without altering membership or history. */
+  hideConversation(principal: Row, id: string): void {
+    this.prepareHideConversation(principal, id)();
+  }
+  prepareHideConversation(principal: Row, id: string) {
+    if (principal.kind === "gateway" || !isHumanAccount(this.db, principal)) {
+      fail(403, { code: "human_viewer_required", message: "Human viewer required" });
+    }
+    this.access(principal, id, undefined, "read");
+    if (isActiveOrPendingPersonalConversation(this.db, id)) {
+      fail(403, {
+        code: "personal_assistant_chat_protected",
+        message: "Active or pending Personal Assistant chat cannot be removed from list.",
+      });
+    }
+    return () => {
+      transaction(this.db, () => {
+        hideConversationInTx(this.db, id, principal.id);
+      });
+      this.ctx.gateway.broadcast([principal.id], {
+        op: "event",
+        event_type: "conversation.hidden",
+        conversation_id: id,
+        data: { conversation_id: id },
+      });
+    };
   }
   get db() {
     return this.ctx.db;
@@ -426,7 +480,7 @@ export class Messaging {
     if (!visible.length) return [];
     const ids = JSON.stringify(visible.map(({c}) => c.id));
     const previews = new Map(all(this.db, `
-      SELECT c.id, m.content, m.sticker_json, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
+      SELECT c.id, m.content, m.permission_request_json, m.sticker_json, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
         u.display_name AS account_display_name, i.message_id AS card_id, i.preview_title,
         CASE WHEN i.message_id IS NOT NULL THEN json_extract(m.attachments_json, '$[0].file_name') END AS card_attachment_name,
         r.revision, ap.node_id,
@@ -443,8 +497,11 @@ export class Messaging {
         sum(unread_count) AS thread_unread_sum FROM thread_follows
       WHERE conversation_id IN (SELECT value FROM json_each(?)) AND user_id=? AND unread_count>0
       GROUP BY conversation_id`, ids, readerId).map(row => [row.conversation_id, row]));
+    const hidden = hiddenConversationSet(this.db, visible.map(({c}) => c.id), userId);
+    const viewerLocaleRaw = String(one(this.db, 'SELECT locale FROM users WHERE id=?', readerId)?.locale ?? '').toLowerCase();
+    const viewerLocale: 'zh' | 'en' = viewerLocaleRaw.startsWith('en') ? 'en' : 'zh';
     const rows = visible.map(({c,access}) => this.conversationRow(c, access, membersByChat.get(c.id) ?? [],
-      previews.get(c.id)!, unread.get(c.id), userId, readerId));
+      previews.get(c.id)!, unread.get(c.id), userId, readerId, hidden.has(c.id), viewerLocale));
     const directory = readerId === userId ? mentionDirectory(this.db, userId, rows) : undefined;
     const origins = allowedBrowserOrigins(this.ctx.publicUrl);
     return rows.map(({chat, content}) => {
@@ -454,11 +511,25 @@ export class Messaging {
   }
 
   private conversationRow(c: Row, access: Row, members: Row[], lastMessage: Row,
-    unread: Row | undefined, userId: string, readerId: string) {
+    unread: Row | undefined, userId: string, readerId: string, isHidden = false, viewerLocale: 'zh' | 'en' = 'zh') {
     // Stored previews can end inside a mention tag. Resolve from the full message
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
-    const content = lastMessage?.content?.trim() ?? "";
+    const rawContent = lastMessage?.content?.trim() ?? "";
+    const permissionPreview = (() => {
+      if (!lastMessage?.permission_request_json) return null;
+      try {
+        const perms = JSON.parse(String(lastMessage.permission_request_json)) as ChatPermission[];
+        if (!Array.isArray(perms) || perms.length === 0) return null;
+        if (perms.some(p => Boolean(p.worker)) || isLegacyPermissionFallbackContent(rawContent, perms)) {
+          return presentPermissionRequest(perms[0]!, viewerLocale).previewText;
+        }
+      } catch {
+        // Ignore malformed permission_request_json.
+      }
+      return null;
+    })();
+    const content = permissionPreview ?? rawContent;
     const lastSticker = lastMessage?.sticker_json
       ? (() => { try { return JSON.parse(lastMessage.sticker_json) as MessageSticker; } catch { return null; } })()
       : null;
@@ -489,7 +560,7 @@ export class Messaging {
       ),
       title: conversationName(c, members, readerId),
       visibility:c.visibility, dissolved_at:c.dissolved_at,
-      is_member:access.is_member,is_observer:access.is_observer,can_write:access.can_write,write_blocked_reason:access.write_blocked_reason ?? null,can_join:access.can_join,can_change_visibility:access.can_change_visibility,
+      is_member:access.is_member,is_observer:access.is_observer,is_hidden:isHidden,can_write:access.can_write,write_blocked_reason:access.write_blocked_reason ?? null,can_join:access.can_join,can_change_visibility:access.can_change_visibility,
       execution_cleanup_revision: lastMessage.revision ?? 0,
       participants: members.map((u) => this.actor(u,u)),
       participant_ids: members.map((u) => u.id),
@@ -519,17 +590,21 @@ export class Messaging {
     };
     return {chat, content};
   }
-  conversations(userId: string, scope = "joined"): Row[] {
+  conversations(userId: string, scope = "joined", options?: { includeHidden?: boolean }): Row[] {
     if (!["joined","public"].includes(scope)) fail(400,"invalid scope");
     const user = qualifiedUser(this.db,userId);
     if (!user) fail(403,"account access required");
+    const filterHidden = scope === "joined" && !options?.includeHidden && !user.username.startsWith("agent:");
     const rows = scope === "public" ? all(this.db,"SELECT * FROM conversations WHERE space_id='company:default' AND type='group' AND visibility='public' AND dissolved_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC")
       : all(this.db, `SELECT c.* FROM conversations c
       LEFT JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=?
-      WHERE c.dissolved_at IS NULL AND (p.user_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_historical_readers h WHERE h.conversation_id=c.id AND h.user_id=?) OR (c.type='direct' AND EXISTS (
+      WHERE c.dissolved_at IS NULL
+        ${filterHidden ? "AND NOT EXISTS (SELECT 1 FROM conversation_user_hidden h WHERE h.conversation_id=c.id AND h.user_id=?)" : ""}
+        AND (p.user_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_historical_readers h WHERE h.conversation_id=c.id AND h.user_id=?) OR (c.type='direct' AND EXISTS (
         SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
         JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7) WHERE cp.conversation_id=c.id AND (a.owner_id=? OR EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id AND b.owner_user_id=?)))))
-      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,userId,userId,userId,userId);
+      ORDER BY COALESCE(p.is_pinned,0) DESC,COALESCE(c.last_message_at,c.created_at) DESC`,
+        ...(filterHidden ? [userId, userId, userId, userId, userId] : [userId, userId, userId, userId]));
     if (!rows.length) return [];
     const ids = rows.map(c => c.id);
     const members = this.listMembers(ids);
@@ -608,6 +683,10 @@ export class Messaging {
     return result;
   }
   createConversation(p: Row, b: Row, force = false, inheritedSpace?: string): Row {
+    return this.prepareCreateConversation(p, b, force).execute();
+  }
+  /** Authorize against live profiles before creating a chat or unhiding an existing direct. */
+  prepareCreateConversation(p: Row, b: Row, force = false, onCreateInTx?: (id:string)=>void): {existingId?: string; execute: () => Row} {
     if (!chatHttp.createConversation.body.shape.title.safeParse(b.title).success
         || !chatHttp.createConversation.body.shape.type.safeParse(b.type).success) fail(422, "title and valid type required");
     const trimmedTitle = typeof b.title === "string" ? b.title.trim() : "";
@@ -625,7 +704,7 @@ export class Messaging {
       fail(403,"An Agent can add only itself, not other Agents");
     if(b.type==='direct' && ids.filter(id=>id!==p.id).length===1) {
       const canonical=one(this.db,"SELECT b.* FROM personal_agent_bindings b JOIN users u ON u.username='agent:'||b.agent_id WHERE b.owner_user_id=? AND u.id=? AND b.status='active'",p.id,ids.find(id=>id!==p.id)!);
-      if(canonical)return this.conversation(canonical.conversation_id,p.id);
+      if (canonical) return {existingId: canonical.conversation_id, execute: () => this.conversation(canonical.conversation_id, p.id)};
     }
     const fullIds = ids.includes(p.id) ? [...ids] : [p.id, ...ids];
     const memberRows = fullIds.map(id => one(this.db, `SELECT u.id,u.username,u.owner_id AS user_owner_id,ap.agent_id,ap.owner_id,ap.owner_id AS agent_owner_id,ap.space_id,ap.collaboration_scope,ap.work_mode,ap.profile_version,ap.is_stale
@@ -668,42 +747,51 @@ export class Messaging {
     const key = b.type === "direct" && !force ? `${space}|${pairKey}` : null;
     if (key) {
       const existing = one(this.db,"SELECT id FROM conversations WHERE direct_key=?",key);
-      if (existing && conversationAccess(this.db,existing.id,p.id)) return this.conversation(existing.id,p.id);
+      if (existing && conversationAccess(this.db,existing.id,p.id)) {
+        return {existingId: existing.id, execute: () => {
+          const unhidden = unhideConversationReadersInTx(this.db, existing.id, [p.id]);
+          if (unhidden.length) this.publishUnhidden(existing.id, unhidden);
+          return this.conversation(existing.id,p.id);
+        }};
+      }
     }
-    const id = chatId("c_");
-    const publishContacts = b.type === 'group' && hasProjectAgent
-      ? captureContactChanges(this.ctx, {agentIds:profiles.filter(row => row.collaboration_scope === 'project').map(row => row.agent_id)}) : undefined;
-    const effectiveVisibility = b.type === "group" && !hasPrivateAgent && !hasProjectAgent ? b.visibility ?? (allSameOwner ? "private" : "public") : "private";
-    transaction(this.db, () => {
-      this.db
-        .prepare(
-          "INSERT INTO conversations(id,title,title_is_custom,type,owner_id,creator_id,direct_key,created_at,space_id,visibility) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        )
-        .run(id, trimmedTitle, titleIsCustom, b.type, p.owner_id, p.id, key, now(), space, effectiveVisibility);
-      for (const uid of orderedIds)
+    return {execute: () => {
+      const id = chatId("c_");
+      const publishContacts = b.type === 'group' && hasProjectAgent
+        ? captureContactChanges(this.ctx, {agentIds:profiles.filter(row => row.collaboration_scope === 'project').map(row => row.agent_id)}) : undefined;
+      const effectiveVisibility = b.type === "group" && !hasPrivateAgent && !hasProjectAgent ? b.visibility ?? (allSameOwner ? "private" : "public") : "private";
+      transaction(this.db, () => {
         this.db
-          .prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)")
-          .run(id, uid);
-      const profiles = orderedIds
-        .map((uid) =>
-          one(
-            this.db,
-            "SELECT ap.agent_id,ap.profile_version FROM agent_profiles ap JOIN users u ON u.username='agent:'||ap.agent_id WHERE u.id=?",
-            uid,
-          ),
-        )
-        .filter(Boolean);
-      if (profiles.length === 1)
-        this.db
-          .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
-          .run(profiles[0]!.agent_id, profiles[0]!.profile_version, id);
-    });
-    publishContacts?.();
-    this.membership(id, orderedIds);
-    if (b.type === "group" && effectiveVisibility === "private" && hasProjectAgent) {
-      broadcastRestoredProjectDirects(this.db, id, this);
-    }
-    return this.conversation(id, p.id);
+          .prepare(
+            "INSERT INTO conversations(id,title,title_is_custom,type,owner_id,creator_id,direct_key,created_at,space_id,visibility) VALUES(?,?,?,?,?,?,?,?,?,?)",
+          )
+          .run(id, trimmedTitle, titleIsCustom, b.type, p.owner_id, p.id, key, now(), space, effectiveVisibility);
+        for (const uid of orderedIds)
+          this.db
+            .prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)")
+            .run(id, uid);
+        const profiles = orderedIds
+          .map((uid) =>
+            one(
+              this.db,
+              "SELECT ap.agent_id,ap.profile_version FROM agent_profiles ap JOIN users u ON u.username='agent:'||ap.agent_id WHERE u.id=?",
+              uid,
+            ),
+          )
+          .filter(Boolean);
+        if (profiles.length === 1)
+          this.db
+            .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
+            .run(profiles[0]!.agent_id, profiles[0]!.profile_version, id);
+        onCreateInTx?.(id);
+      });
+      publishContacts?.();
+      this.membership(id, orderedIds);
+      if (b.type === "group" && effectiveVisibility === "private" && hasProjectAgent) {
+        broadcastRestoredProjectDirects(this.db, id, this);
+      }
+      return this.conversation(id, p.id);
+    }};
   }
   membership(id: string, recipients: string[]) {
     this.ctx.gateway.broadcast(recipients, {
@@ -1773,13 +1861,284 @@ export class Messaging {
       this.ctx.usageFacts?.message({event_type:e.event_type,message_id:m.id,data:m,created_at:e.created_at});
       const data = JSON.parse(e.payload_json);
       this.ctx.gateway.broadcast('conversation-readers',{op:"event",event_id:e.event_id,conversation_id:m.conversation_id,message_id:m.id,event_type:e.event_type,delivery_status:e.delivery_status,created_at:e.created_at,data:{...data,...this.message(m.id),message_id:m.id,event_id:e.event_id}});
+      const unhidden = this.records.takeDeferredUnhidden(m.id);
+      if (unhidden) this.publishUnhidden(unhidden.conversationId, unhidden.userIds);
       this.wakePersonalEvent(e.event_id);
       if (!options.deferDelivery) delivered = this.deliverRelays(this.records.queuedRelays(m.id)) || delivered;
     }
     return delivered;
   }
   /** Join only the caller, without changing invitation authority for other Agents. */
+  prepareUpdateConversation(p: Row, id: string, b: Row) {
+    const ctx = this.ctx, db = this.db;
+    const prefsOnly = b.title === undefined && b.visibility === undefined;
+    const c = this.access(p, id, undefined, prefsOnly ? "read" : "write");
+    if (prefsOnly && (!c.is_member || c.dissolved_at)) fail(404, "conversation_id not found");
+    if (b.visibility !== undefined) {
+      if (!chatHttp.updateConversation.body.shape.visibility.safeParse(b.visibility).success) fail(400,"invalid visibility");
+      if (b.visibility === "public" && groupHasPrivateAgent(db, id)) {
+        fail(409, { code: "private_agent_in_group", message: "Groups containing a private assistant cannot be made public." });
+      }
+      if (b.visibility === "public" && groupHasProjectAgent(db, id)) {
+        fail(409, { code: "project_agent_requires_private_group", message: "Groups containing a project assistant cannot be made public." });
+      }
+      if (!c.can_change_visibility) fail(403,"Only a joined company administrator can change visibility");
+    }
+    if (b.title !== undefined && !b.title.trim()) fail(400, "title must be non-empty");
+    return () => {
+      if (b.title !== undefined) {
+        db.prepare("UPDATE conversations SET title=?,title_is_custom=1 WHERE id=?").run(
+          b.title.trim(),
+          id,
+        );
+      }
+      if (b.visibility !== undefined) {
+        const withdrawals=transaction(db,()=>{
+          const before=captureTaskContextAccess(db,{conversationIds:[id]});
+          db.prepare("UPDATE conversations SET visibility=? WHERE id=?").run(b.visibility,id);
+          return revokeLostTaskContextAccess(db,before,p.id,m=>this.queueTaskNotice(m));
+        });
+        this.publishMessages(withdrawals);
+        this.wakePersonalForConversation(id);
+      }
+      const prefChanged = b.is_pinned !== undefined || b.is_muted !== undefined;
+      for (const key of ["is_pinned", "is_muted"])
+        if (b[key] !== undefined)
+          db.prepare(
+            `UPDATE conversation_participants SET ${key}=? WHERE conversation_id=? AND user_id=?`,
+          ).run(b[key] ? 1 : 0, id, p.id);
+      if (b.visibility !== undefined) this.membership(id, this.members(id).map(u => u.id));
+      const updated = this.conversation(id, p.id);
+      if (b.title !== undefined && b.visibility === undefined) {
+        ctx.gateway.broadcast('conversation-readers', {
+          op: 'event',
+          event_type: 'conversation.updated',
+          conversation_id: id,
+          data: { conversation_id: id, title: updated.title },
+        });
+      }
+      if (prefChanged) {
+        ctx.gateway.broadcast([p.id], {
+          op: "event",
+          event_type: "conversation.preference_updated",
+          conversation_id: id,
+          data: {
+            conversation_id: id,
+            unread_count: updated.unread_count,
+            main_unread_count: updated.main_unread_count,
+            unread_thread_count: updated.unread_thread_count,
+            is_muted: updated.is_muted,
+            is_pinned: updated.is_pinned,
+          },
+        });
+      }
+      return updated;
+    };
+  }
+
+  updateConversation(p: Row, id: string, b: Row): Row {
+    return this.prepareUpdateConversation(p, id, b)();
+  }
+
+  prepareDeleteConversation(p: Row, id: string) {
+    const db = this.db;
+    const readable = this.access(p, id, undefined, "read");
+    if (readable.type === "direct" && readable.is_member) {
+      assertCanHardDeleteDirectConversation(db, readable, p);
+    }
+    const c = readable.type === "direct" && readable.is_member && ["agent_private", "agent_project_restricted"].includes(String(readable.write_blocked_reason))
+      ? readable
+      : this.access(p, id, undefined, "write");
+    if (c.type === "group" && c.creator_id !== p.id) fail(403, "only creator can delete group");
+    return () => {
+      const recipients = this.members(id).map((u) => u.id);
+      if (c.type === "group") this.dissolveConversation(p.id,id);
+      else {
+        this.deleteDirectConversation(p.id,id);
+        this.membership(id, recipients);
+      }
+    };
+  }
+
+  prepareAddParticipants(p: Row, id: string, reqBody: Row) {
+    const ctx = this.ctx, db = this.db;
+    const c = this.access(p, id, undefined, "write");
+    if (c.type !== "group") fail(400, "group required");
+    const ids = this.resolveParticipants(p, reqBody.participants ?? [], [], true);
+    if (!ids.length) fail(400, "participants required");
+    const currentMembers = all(db, `SELECT u.id,u.username,u.owner_id AS user_owner_id,ap.agent_id,ap.owner_id AS agent_owner_id,ap.node_id,ap.collaboration_scope,ap.work_mode,ap.is_stale
+      FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
+      LEFT JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id AND ap.is_stale=0
+      WHERE cp.conversation_id=?`, id);
+    const currentMemberIds = new Set(currentMembers.map(m => String(m.id)));
+    const incomingMembers = ids.map(uid => one(db, `SELECT u.id,u.username,u.owner_id AS user_owner_id,ap.agent_id,ap.owner_id AS agent_owner_id,ap.collaboration_scope,ap.work_mode,ap.is_stale
+      FROM users u LEFT JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id AND ap.is_stale=0
+      WHERE u.id=?`, uid)).filter(Boolean) as Row[];
+    const newlyAddedMembers = incomingMembers.filter(m => !currentMemberIds.has(String(m.id)));
+    const existingPrivateOwners = [...new Set(currentMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "owner_only").map(m => m.agent_owner_id))];
+    if (existingPrivateOwners.length > 0) {
+      const allowedOwner = existingPrivateOwners[0]!;
+      if (incomingMembers.some(m => (m.agent_id ? m.agent_owner_id : m.user_owner_id) !== allowedOwner)) {
+        fail(409, { code: "private_agent_in_group", message: "Cannot add external members to a group containing a private assistant." });
+      }
+    }
+    const incomingPrivateAgents = incomingMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "owner_only");
+    if (incomingPrivateAgents.length > 0) {
+      const privateOwner = incomingPrivateAgents[0]!.agent_owner_id;
+      const hasExternal = c.visibility === "public"
+        || [...currentMembers, ...incomingMembers].some(m => (m.agent_id ? m.agent_owner_id : m.user_owner_id) !== privateOwner);
+      if (hasExternal) {
+        fail(409, { code: "private_agent_group_external_members", message: "Private assistants cannot be added to public groups or groups with external members." });
+      }
+    }
+    const incomingProjectAgents = incomingMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "project");
+    if (incomingProjectAgents.length > 0 && c.visibility === "public") {
+      fail(409, { code: "project_agent_requires_private_group", message: "Project assistants can only be added to private groups." });
+    }
+    const existingProjectAgents = currentMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "project");
+    for (const projAgent of existingProjectAgents) {
+      const addsExternalHuman = newlyAddedMembers.some(
+        m => !m.agent_id && !String(m.username).startsWith("agent:") && m.user_owner_id !== projAgent.agent_owner_id,
+      );
+      if (addsExternalHuman && p.owner_id !== projAgent.agent_owner_id) {
+        fail(403, {
+          code: "project_agent_owner_required",
+          message: "Only the project assistant owner can add external members to a private group containing it.",
+        });
+      }
+    }
+    if (c.visibility === "private" && newlyAddedMembers.length > 0) {
+      const finalMembers = [...currentMembers, ...newlyAddedMembers];
+      assertProjectAgentCrossGroupShare(db, p.owner_id, id, finalMembers, reqBody.confirm_project_context_share === true);
+    }
+    const allOwnerExclusive = c.visibility !== "public"
+      && [...currentMembers, ...incomingMembers].every(m => (m.agent_id ? m.agent_owner_id : m.user_owner_id) === p.owner_id);
+    for (const m of incomingMembers) {
+      const allowedInSpace = m.agent_id
+        ? (allOwnerExclusive || canActorAccess(db, m.id, c.space_id))
+        : canActorAccess(db, m.id, c.space_id);
+      if (!allowedInSpace) fail(404, "participant not found");
+    }
+    const projects = [...existingProjectAgents, ...incomingProjectAgents];
+    return () => {
+      const publishContacts = projects.length && newlyAddedMembers.length
+        ? captureContactChanges(ctx, {agentIds: projects.map(m => m.agent_id)}) : undefined;
+      const internalAgentsBefore = currentMembers.filter(m => m.agent_id && isOwnerInternalConversation(db, id, m.agent_owner_id));
+      const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
+      for (const uid of ids)
+        db.prepare(
+          "INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)",
+        ).run(id, uid);
+      publishContacts?.();
+      for (const agentMember of internalAgentsBefore) {
+        if (!isOwnerInternalConversation(db, id, agentMember.agent_owner_id) && agentMember.node_id) {
+          ctx.gateway.send(agentMember.node_id, {
+            type: "agent.conversation.externalized",
+            payload: { agent_id: agentMember.agent_id, conversation_id: id },
+          });
+        }
+      }
+      this.membership(
+        id,
+        this.members(id).map((u) => u.id),
+      );
+      publishDynamicTitles();
+      if (c.visibility === "private" && newlyAddedMembers.length > 0 && (existingProjectAgents.length > 0 || incomingProjectAgents.length > 0)) {
+        broadcastRestoredProjectDirects(db, id, this);
+      }
+      return this.conversation(id, p.id);
+    };
+  }
+
+  prepareRemoveParticipant(p: Row, id: string, uid: string) {
+    const ctx = this.ctx, db = this.db;
+    const c = this.access(p, id, undefined, "write");
+    if (c.type !== "group" || uid === c.creator_id) fail(403, "creator cannot be removed");
+    return () => {
+      const recipients = this.members(id).map((u) => u.id);
+      const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
+      const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
+      const publishContacts = projectContactChanges(ctx, id);
+      const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
+      let removedPendingReceipts = 0;
+      const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
+        db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
+        db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
+        removedPendingReceipts = Number(db.prepare(`
+          DELETE FROM message_receipts
+          WHERE recipient_id=? AND status=0
+            AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)
+        `).run(uid, id).changes);
+      }, notice => this.queueTaskNotice(notice));
+      if (removedPendingReceipts > 0) this.event(id, null, 'message.receipts_changed', {});
+      publishContacts?.();
+      this.publishMessages(notices);
+      for (const [agentId, effects] of projectEffects) {
+        publishCollaborationScopeTransitionEffects(ctx, agentId, `participant-removed:${id}:${uid}:${agentId}`, effects);
+      }
+      this.wakePersonalForConversation(id);
+      ctx.gateway?.trajectory?.check();
+      this.membership(id, recipients);
+      publishDynamicTitles();
+    };
+  }
+
+  prepareThreadTitle(p: Row, id: string, root: string, input: unknown) {
+    const ctx = this.ctx, db = this.db;
+    if (p.kind === 'gateway') fail(403, 'Human viewer required');
+    this.access(p, id, undefined, 'write');
+    const payload = chatRelayHttp.updateThreadTitle.bodySchema.safeParse(input);
+    if (!payload.success) fail(400, 'invalid thread title');
+    threadRootOrFail(db, id, root);
+    return () => {
+      return chatRelayHttp.updateThreadTitle.response.parse(
+        setManualThreadTitle(ctx, id, root, payload.data.title),
+      );
+    };
+  }
+
+  prepareThreadFollow(p: Row, id: string, root: string, input: unknown) {
+    const ctx = this.ctx, db = this.db;
+    if (p.kind==='gateway') fail(403, 'Human viewer required');
+    this.access(p, id, undefined, 'write');
+    threadRootOrFail(db, id, root);
+    const chat = one(db, 'SELECT type FROM conversations WHERE id=?', id);
+    const payload = chatRelayHttp.follow.bodySchema.safeParse(input);
+    if (!payload.success) fail(400, 'following must be a boolean');
+    const follow = payload.data.following;
+    if (!follow && chat?.type === 'direct') fail(422, 'direct_chat_thread_unfollow_not_supported');
+    return () => {
+      const cleared = transaction(db, () => {
+        db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
+          ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
+        return follow ? 0 : clearThreadUnread(db, id, root, p.id);
+      });
+      if (!follow && cleared > 0) {
+        const updated = this.conversation(id, p.id);
+        ctx.gateway.broadcast([p.id], {
+          op: "event",
+          event_type: "conversation.read",
+          conversation_id: id,
+          data: {
+            conversation_id: id,
+            unread_count: updated.unread_count,
+            main_unread_count: updated.main_unread_count,
+            unread_thread_count: updated.unread_thread_count,
+            is_muted: updated.is_muted,
+            is_pinned: updated.is_pinned,
+            thread_root_message_id: root,
+            thread_unread_count: 0,
+          },
+        });
+      }
+      return chatRelayHttp.follow.response.parse({following:follow});
+    };
+  }
+
   joinConversation(userId: string, id: string): Row {
+    return this.prepareJoinConversation(userId, id)();
+  }
+  prepareJoinConversation(userId: string, id: string) {
     const actor = one(this.db, "SELECT username FROM users WHERE id=?", userId);
     if (actor?.username.startsWith("agent:")) {
       const profile = one(this.db, "SELECT collaboration_scope FROM agent_profiles WHERE agent_id=?", actor.username.slice(6));
@@ -1790,16 +2149,21 @@ export class Messaging {
     const c = conversationAccess(this.db,id,userId);
     if (!c || c.type !== "group" || c.visibility !== "public") fail(404,"conversation_id not found");
     if (c.dissolved_at) fail(409,{code:"conversation_dissolved",message:"This conversation has been dissolved"});
-    const publishDynamicTitles = captureDynamicGroupTitles(this.ctx, { conversationIds: [id] });
-    this.db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)").run(id,userId);
-    this.membership(id,this.members(id).map(u=>u.id));
-    publishDynamicTitles();
-    return this.conversation(id,userId);
+    return () => {
+      const publishDynamicTitles = captureDynamicGroupTitles(this.ctx, { conversationIds: [id] });
+      this.db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)").run(id,userId);
+      this.membership(id,this.members(id).map(u=>u.id));
+      publishDynamicTitles();
+      return this.conversation(id,userId);
+    };
   }
   /** Delete Direct history while retaining the new minimal withdrawal originals. */
   deleteDirectConversation(userId:string,id:string):void {
     const c=conversationAccess(this.db,id,userId);
     if(!c || (!c.can_write && !(c.is_member && ['agent_private','agent_project_restricted'].includes(String(c.write_blocked_reason)))) || c.type!=='direct')fail(404,'conversation_id not found');
+    const caller = one(this.db, 'SELECT * FROM users WHERE id=?', userId);
+    if (!caller) fail(404, 'conversation_id not found');
+    assertCanHardDeleteDirectConversation(this.db, c, caller);
     let orphanedThumbnails: string[] = [];
     transaction(this.db,()=>{
       const candidateStorages = all(this.db, 'SELECT DISTINCT storage_name FROM message_images WHERE conversation_id=?', id).map(r => String(r.storage_name));
@@ -2010,13 +2374,21 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       return {row, message, chat, content: message.content};
     });
     const directory = mentionDirectory(db, user.id, hits);
+    const searchLocaleRaw = String(one(db, 'SELECT locale FROM users WHERE id=?', user.id)?.locale ?? '').toLowerCase();
+    const searchLocale: 'zh' | 'en' = searchLocaleRaw.startsWith('en') ? 'en' : 'zh';
     const messages = hits.map(({row, message, chat}) => {
-      const readable = readableMentions(message.content, chat.participants, directory);
+      const perms = message.permission_requests ?? [];
+      const permissionReadable =
+        perms.length > 0 &&
+        (perms.some(p => Boolean(p.worker)) || isLegacyPermissionFallbackContent(message.content, perms))
+          ? presentPermissionRequest(perms[0]!, searchLocale).previewText
+          : null;
+      const readable = permissionReadable ?? readableMentions(message.content, chat.participants, directory);
       const stickerLabel = !readable && message.sticker ? formatStickerPreview(message.sticker, 'zh') : '';
       const annotationText = extractAnnotationSearchText(message.attachment_annotations ?? message.attachment_annotation);
-      const content = !findSnippetMatch(message.content, highlightTerms) && annotationText && findSnippetMatch(annotationText, highlightTerms)
+      const content = !findSnippetMatch(readable, highlightTerms) && annotationText && findSnippetMatch(annotationText, highlightTerms)
         ? (readable ? `${readable} · ${annotationText}` : annotationText)
-        : !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
+        : !findSnippetMatch(readable, highlightTerms) && row.interactive_search_text
           ? String(row.interactive_search_text)
           : (readable || stickerLabel || annotationText);
       const hit = findSnippetMatch(content, highlightTerms);
@@ -2096,205 +2468,25 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const p=ctx.identity.authenticateRequest(req);
     return attachHumanAvatars(db, s.joinConversation(p.id,params(req).conversation_id));
   } });
-  app.route({ ...chatRoute('updateConversation'), handler: (req) => {
-    const p = ctx.identity.authenticateRequest(req),
-      id = params(req).conversation_id,
-      b = body(req);
-    const prefsOnly = b.title === undefined && b.visibility === undefined;
-    const c = s.access(p, id, undefined, prefsOnly ? "read" : "write");
-    if (prefsOnly && (!c.is_member || c.dissolved_at)) fail(404, "conversation_id not found");
-    if (b.visibility !== undefined) {
-      if (!chatHttp.updateConversation.body.shape.visibility.safeParse(b.visibility).success) fail(400,"invalid visibility");
-      if (b.visibility === "public" && groupHasPrivateAgent(db, id)) {
-        fail(409, { code: "private_agent_in_group", message: "Groups containing a private assistant cannot be made public." });
-      }
-      if (b.visibility === "public" && groupHasProjectAgent(db, id)) {
-        fail(409, { code: "project_agent_requires_private_group", message: "Groups containing a project assistant cannot be made public." });
-      }
-      if (!c.can_change_visibility) fail(403,"Only a joined company administrator can change visibility");
-    }
-    if (b.title !== undefined) {
-      if (!b.title.trim()) fail(400, "title must be non-empty");
-      db.prepare("UPDATE conversations SET title=?,title_is_custom=1 WHERE id=?").run(
-        b.title.trim(),
-        id,
-      );
-    }
-    if (b.visibility !== undefined) {
-      const withdrawals=transaction(db,()=>{
-        const before=captureTaskContextAccess(db,{conversationIds:[id]});
-        db.prepare("UPDATE conversations SET visibility=? WHERE id=?").run(b.visibility,id);
-        return revokeLostTaskContextAccess(db,before,p.id,m=>s.queueTaskNotice(m));
-      });
-      s.publishMessages(withdrawals);
-      s.wakePersonalForConversation(id);
-    }
-    const prefChanged = b.is_pinned !== undefined || b.is_muted !== undefined;
-    for (const key of ["is_pinned", "is_muted"])
-      if (b[key] !== undefined)
-        db.prepare(
-          `UPDATE conversation_participants SET ${key}=? WHERE conversation_id=? AND user_id=?`,
-        ).run(b[key] ? 1 : 0, id, p.id);
-    if (b.visibility !== undefined) s.membership(id, s.members(id).map(u => u.id));
-    const updated = s.conversation(id, p.id);
-    if (b.title !== undefined && b.visibility === undefined) {
-      ctx.gateway.broadcast('conversation-readers', {
-        op: 'event',
-        event_type: 'conversation.updated',
-        conversation_id: id,
-        data: { conversation_id: id, title: updated.title },
-      });
-    }
-    if (prefChanged) {
-      ctx.gateway.broadcast([p.id], {
-        op: "event",
-        event_type: "conversation.preference_updated",
-        conversation_id: id,
-        data: {
-          conversation_id: id,
-          unread_count: updated.unread_count,
-          main_unread_count: updated.main_unread_count,
-          unread_thread_count: updated.unread_thread_count,
-          is_muted: updated.is_muted,
-          is_pinned: updated.is_pinned,
-        },
-      });
-    }
-    return attachHumanAvatars(db, updated);
-  } });
-  app.route({ ...chatRoute('deleteConversation'), handler: (req, reply) => {
-    const p = ctx.identity.authenticateRequest(req),
-      id = params(req).conversation_id;
-    const readable = s.access(p, id, undefined, "read");
-    const c = readable.type === "direct" && readable.is_member && ["agent_private", "agent_project_restricted"].includes(String(readable.write_blocked_reason))
-      ? readable
-      : s.access(p, id, undefined, "write");
-    if (c.type === "group" && c.creator_id !== p.id) fail(403, "only creator can delete group");
-    const recipients = s.members(id).map((u) => u.id);
-    if (c.type === "group") s.dissolveConversation(p.id,id);
-    else s.deleteDirectConversation(p.id,id);
-    s.membership(id, recipients);
+  app.route({ ...chatRoute('updateConversation'), handler: req =>
+    attachHumanAvatars(db, s.updateConversation(ctx.identity.authenticateRequest(req), params(req).conversation_id, body(req)))
+  });
+  app.route({ ...chatRoute('hideConversation'), handler: (req, reply) => {
+    const p = s.principal(req);
+    s.hideConversation(p, params(req).conversation_id);
     reply.code(204).send();
   } });
-  app.route({ ...chatRoute('addParticipants'), handler: (req) => {
-    const p = ctx.identity.authenticateRequest(req),
-      id = params(req).conversation_id,
-      reqBody = body(req),
-      c = s.access(p, id, undefined, "write");
-    if (c.type !== "group") fail(400, "group required");
-    const ids = s.resolveParticipants(p, reqBody.participants ?? [], [], true);
-    if (!ids.length) fail(400, "participants required");
-    const currentMembers = all(db, `SELECT u.id,u.username,u.owner_id AS user_owner_id,ap.agent_id,ap.owner_id AS agent_owner_id,ap.node_id,ap.collaboration_scope,ap.work_mode,ap.is_stale
-      FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
-      LEFT JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id AND ap.is_stale=0
-      WHERE cp.conversation_id=?`, id);
-    const currentMemberIds = new Set(currentMembers.map(m => String(m.id)));
-    const incomingMembers = ids.map(uid => one(db, `SELECT u.id,u.username,u.owner_id AS user_owner_id,ap.agent_id,ap.owner_id AS agent_owner_id,ap.collaboration_scope,ap.work_mode,ap.is_stale
-      FROM users u LEFT JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id AND ap.is_stale=0
-      WHERE u.id=?`, uid)).filter(Boolean) as Row[];
-    const newlyAddedMembers = incomingMembers.filter(m => !currentMemberIds.has(String(m.id)));
-    const existingPrivateOwners = [...new Set(currentMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "owner_only").map(m => m.agent_owner_id))];
-    if (existingPrivateOwners.length > 0) {
-      const allowedOwner = existingPrivateOwners[0]!;
-      if (incomingMembers.some(m => (m.agent_id ? m.agent_owner_id : m.user_owner_id) !== allowedOwner)) {
-        fail(409, { code: "private_agent_in_group", message: "Cannot add external members to a group containing a private assistant." });
-      }
-    }
-    const incomingPrivateAgents = incomingMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "owner_only");
-    if (incomingPrivateAgents.length > 0) {
-      const privateOwner = incomingPrivateAgents[0]!.agent_owner_id;
-      const hasExternal = c.visibility === "public"
-        || [...currentMembers, ...incomingMembers].some(m => (m.agent_id ? m.agent_owner_id : m.user_owner_id) !== privateOwner);
-      if (hasExternal) {
-        fail(409, { code: "private_agent_group_external_members", message: "Private assistants cannot be added to public groups or groups with external members." });
-      }
-    }
-    const incomingProjectAgents = incomingMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "project");
-    if (incomingProjectAgents.length > 0 && c.visibility === "public") {
-      fail(409, { code: "project_agent_requires_private_group", message: "Project assistants can only be added to private groups." });
-    }
-    const existingProjectAgents = currentMembers.filter(m => m.agent_id && (m.collaboration_scope ?? "team") === "project");
-    for (const projAgent of existingProjectAgents) {
-      const addsExternalHuman = newlyAddedMembers.some(
-        m => !m.agent_id && !String(m.username).startsWith("agent:") && m.user_owner_id !== projAgent.agent_owner_id,
-      );
-      if (addsExternalHuman && p.owner_id !== projAgent.agent_owner_id) {
-        fail(403, {
-          code: "project_agent_owner_required",
-          message: "Only the project assistant owner can add external members to a private group containing it.",
-        });
-      }
-    }
-    if (c.visibility === "private" && newlyAddedMembers.length > 0) {
-      const finalMembers = [...currentMembers, ...newlyAddedMembers];
-      assertProjectAgentCrossGroupShare(db, p.owner_id, id, finalMembers, reqBody.confirm_project_context_share === true);
-    }
-    const allOwnerExclusive = c.visibility !== "public"
-      && [...currentMembers, ...incomingMembers].every(m => (m.agent_id ? m.agent_owner_id : m.user_owner_id) === p.owner_id);
-    for (const m of incomingMembers) {
-      const allowedInSpace = m.agent_id
-        ? (allOwnerExclusive || canActorAccess(db, m.id, c.space_id))
-        : canActorAccess(db, m.id, c.space_id);
-      if (!allowedInSpace) fail(404, "participant not found");
-    }
-    const projects = [...existingProjectAgents, ...incomingProjectAgents];
-    const publishContacts = projects.length && newlyAddedMembers.length
-      ? captureContactChanges(ctx, {agentIds: projects.map(m => m.agent_id)}) : undefined;
-    const internalAgentsBefore = currentMembers.filter(m => m.agent_id && isOwnerInternalConversation(db, id, m.agent_owner_id));
-    const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
-    for (const uid of ids)
-      db.prepare(
-        "INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)",
-      ).run(id, uid);
-    publishContacts?.();
-    for (const agentMember of internalAgentsBefore) {
-      if (!isOwnerInternalConversation(db, id, agentMember.agent_owner_id) && agentMember.node_id) {
-        ctx.gateway.send(agentMember.node_id, {
-          type: "agent.conversation.externalized",
-          payload: { agent_id: agentMember.agent_id, conversation_id: id },
-        });
-      }
-    }
-    s.membership(
-      id,
-      s.members(id).map((u) => u.id),
-    );
-    publishDynamicTitles();
-    if (c.visibility === "private" && newlyAddedMembers.length > 0 && (existingProjectAgents.length > 0 || incomingProjectAgents.length > 0)) {
-      broadcastRestoredProjectDirects(db, id, s);
-    }
-    return attachHumanAvatars(db, s.conversation(id, p.id));
+  app.route({ ...chatRoute('deleteConversation'), handler: (req, reply) => {
+    s.prepareDeleteConversation(ctx.identity.authenticateRequest(req), params(req).conversation_id)();
+    reply.code(204).send();
+  } });
+  app.route({ ...chatRoute('addParticipants'), handler: req => {
+    const add = s.prepareAddParticipants(ctx.identity.authenticateRequest(req), params(req).conversation_id, body(req));
+    return attachHumanAvatars(db, add());
   } });
   app.route({ ...chatRoute('removeParticipant'), handler: (req, reply) => {
-    const p = ctx.identity.authenticateRequest(req),
-      { conversation_id: id, user_id: uid } = params(req),
-      c = s.access(p, id, undefined, "write");
-    if (c.type !== "group" || uid === c.creator_id) fail(403, "creator cannot be removed");
-    const recipients = s.members(id).map((u) => u.id);
-    const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
-    const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
-    const publishContacts = projectContactChanges(ctx, id);
-    const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
-    let removedPendingReceipts = 0;
-    const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
-      db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
-      db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
-      removedPendingReceipts = Number(db.prepare(`
-        DELETE FROM message_receipts
-        WHERE recipient_id=? AND status=0
-          AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)
-      `).run(uid, id).changes);
-    }, notice => s.queueTaskNotice(notice));
-    if (removedPendingReceipts > 0) s.event(id, null, 'message.receipts_changed', {});
-    publishContacts?.();
-    s.publishMessages(notices);
-    for (const [agentId, effects] of projectEffects) {
-      publishCollaborationScopeTransitionEffects(ctx, agentId, `participant-removed:${id}:${uid}:${agentId}`, effects);
-    }
-    s.wakePersonalForConversation(id);
-    ctx.gateway?.trajectory?.check();
-    s.membership(id, recipients);
-    publishDynamicTitles();
+    const p = ctx.identity.authenticateRequest(req), {conversation_id, user_id} = params(req);
+    s.prepareRemoveParticipant(p, conversation_id, user_id)();
     reply.code(204).send();
   } });
   app.route({ ...chatRoute('markConversationRead'), handler: (req) => {
@@ -2421,6 +2613,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         access: conversation.is_member ? 'member' : conversation.is_observer ? 'observer' : 'visitor',
         dissolved_at: conversation.dissolved_at ?? null,
         execution_cleanup_revision: executionCleanupRevision(ctx, id),
+        is_hidden: isConversationHidden(db, id, principal.id),
         items: readHistoryItems(db, id, input.data.message_ids, req.headers['x-crewden-history-author'] === '1'),
       };
     }, 'read');
@@ -2518,50 +2711,11 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     };
     return chatRelayHttp.thread.response.parse(p.kind === 'gateway' ? res : attachHumanAvatars(db,res));
   } });
-  app.route({ ...chatRelayHttp.updateThreadTitle.route, handler: (req) => {
-    const p = s.principal(req), id = params(req).conversation_id, root = params(req).root_id;
-    if (p.kind === 'gateway') fail(403, 'Human viewer required');
-    s.access(p, id, undefined, 'write');
-    const payload = chatRelayHttp.updateThreadTitle.bodySchema.safeParse(req.body);
-    if (!payload.success) fail(400, 'invalid thread title');
-    return chatRelayHttp.updateThreadTitle.response.parse(
-      setManualThreadTitle(ctx, id, root, payload.data.title),
-    );
+  app.route({ ...chatRelayHttp.updateThreadTitle.route, handler: req => {
+    return s.prepareThreadTitle(s.principal(req), params(req).conversation_id, params(req).root_id, req.body)();
   } });
-  app.route({ ...chatRelayHttp.follow.route, handler: (req) => {
-    const p = s.principal(req), id = params(req).conversation_id, root = params(req).root_id;
-    if (p.kind==='gateway') fail(403, 'Human viewer required');
-    s.access(p, id, undefined, 'write');
-    threadRootOrFail(db, id, root);
-    const chat = one(db, 'SELECT type FROM conversations WHERE id=?', id);
-    const payload = chatRelayHttp.follow.bodySchema.safeParse(req.body);
-    if (!payload.success) fail(400, 'following must be a boolean');
-    const follow = payload.data.following;
-    if (!follow && chat?.type === 'direct') fail(422, 'direct_chat_thread_unfollow_not_supported');
-    const cleared = transaction(db, () => {
-      db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
-        ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
-      return follow ? 0 : clearThreadUnread(db, id, root, p.id);
-    });
-    if (!follow && cleared > 0) {
-      const updated = s.conversation(id, p.id);
-      ctx.gateway.broadcast([p.id], {
-        op: "event",
-        event_type: "conversation.read",
-        conversation_id: id,
-        data: {
-          conversation_id: id,
-          unread_count: updated.unread_count,
-          main_unread_count: updated.main_unread_count,
-          unread_thread_count: updated.unread_thread_count,
-          is_muted: updated.is_muted,
-          is_pinned: updated.is_pinned,
-          thread_root_message_id: root,
-          thread_unread_count: 0,
-        },
-      });
-    }
-    return chatRelayHttp.follow.response.parse({following:follow});
+  app.route({ ...chatRelayHttp.follow.route, handler: req => {
+    return s.prepareThreadFollow(s.principal(req), params(req).conversation_id, params(req).root_id, req.body)();
   } });
   app.route({ ...chatRelayHttp.unreadThreads.route, handler: req => {
     const p = s.principal(req), id = params(req).conversation_id;

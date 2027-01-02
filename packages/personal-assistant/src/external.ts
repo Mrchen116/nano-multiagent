@@ -1,14 +1,17 @@
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, isAbsolute } from 'node:path';
-import type { FeishuConfiguration, FeishuMessage, ProtocolFrame, WeChatInboundMessage } from '@nano/channels';
-import { RelayDeliveryError } from '@nano/channels';
+import { basename, extname, isAbsolute } from 'node:path';
+import type { FeishuConfiguration, FeishuMessage, FeishuOutboundFile, ProtocolFrame, WeChatInboundMessage } from '@nano/channels';
+import { FeishuFileValidationError, FeishuPermissionError, RelayDeliveryError } from '@nano/channels';
 import {
   decodeAgentPublication,
   decodeChatStream,
   formatLocalTime,
+  isRasterImageMime,
+  nativeAttachmentMimeType,
   type ChatAttachment,
   type ChatStreamFact,
   type RelayInput,
@@ -37,13 +40,32 @@ interface Connection {
     operationId: string,
     card?: Record<string, unknown>,
     images?: { data: Buffer; mediaType: string }[],
+    files?: FeishuOutboundFile[],
   ): Promise<string>;
   setTyping?(chatId: string, active: boolean): Promise<void> | void;
   reaction(messageId: string, reactionId?: string, emoji?: string): Promise<string | undefined>;
   quotedSender?(chatId: string, messageId: string): Promise<string | undefined>;
   image(messageId: string, key: string): Promise<{ data: Buffer; mediaType: string }>;
+  file?(messageId: string, key: string): Promise<{ data: Buffer; mediaType: string }>;
   updateCard(messageId: string, card: Record<string, unknown>): Promise<void>;
 }
+
+export interface VerifiedExternalAttachment {
+  url: string;
+  sha256?: string;
+  content_type: string;
+  file_name: string;
+  isImage: boolean;
+  /** Set only when IM server classified destination as owner_private after a local owner_recipient miss. */
+  ownerPrivateFallback?: boolean;
+}
+
+export interface ApprovedPublication {
+  content:string;
+  transport:{kind:string;destination:{app_id?:string;bot_id?:string;chat_id:string;source_id:string}};
+  attachment_snapshots: Array<VerifiedExternalAttachment & {image?:boolean}>;
+}
+type DispatchOptions={bypassPersonalReview?:boolean;approved?:ApprovedPublication};
 
 export interface ExternalDelivery {
   provider: ExternalProvider;
@@ -55,11 +77,15 @@ export interface ExternalDelivery {
   chatId: string;
   text: string;
   card?: Record<string, unknown>;
-  attachments?: ChatAttachment[];
+  attachments?: Array<ChatAttachment & { local_path?: string }>;
   taskCards?: TaskCardRef[];
   operationId: string;
   incidentRef?: string;
-  dispatch(text: string, card?: Record<string, unknown>): Promise<string>;
+  dispatch(
+    text: string,
+    card?: Record<string, unknown>,
+    verifiedAttachments?: VerifiedExternalAttachment[],
+  ): Promise<string>;
 }
 
 export type ResolvedExternalAttachment =
@@ -75,10 +101,11 @@ interface Options {
   personalAgent?(agentId: string): boolean;
   globalAgent?(agentId: string): boolean;
   personalDelivery?(delivery: ExternalDelivery): Promise<string | undefined>;
+  fetchAttachmentBytes?(url: string, agentId: string): Promise<{ data: Buffer; mediaType: string; fileName?: string }>;
   collaborationScope?(agentId: string): 'team' | 'project' | 'owner_only' | undefined;
   ownerOnly?(agentId: string): boolean;
   attention?(input: RelayInput): boolean;
-  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> };
   im(path: string, options?: RequestInit): Promise<unknown>;
   receive(input: RelayInput): Promise<void>;
   permission(payload: Record<string, unknown>): Promise<void>;
@@ -106,7 +133,7 @@ export class ExternalChannels {
   private readonly retry = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retryDelay = new Map<string, number>();
   private stopping = false;
-  private readonly dispatches = new Map<string, Promise<void>>();
+  private readonly dispatches = new Map<string, Promise<ChatAttachment[] | undefined>>();
   private flushing?: Promise<void>;
   private flushAgain = false;
 
@@ -118,8 +145,10 @@ export class ExternalChannels {
       ...options,
       relay: {
         get ready() { return relay.ready; },
-        request: (type, payload) =>
-          relay.request(type, type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload)),
+        request: (type, payload, requestOptions) => {
+          const admitted = type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload);
+          return requestOptions ? relay.request(type, admitted, requestOptions) : relay.request(type, admitted);
+        },
       },
       im: (path, request) => {
         const identity = options.store.lifecycle.current();
@@ -157,6 +186,7 @@ export class ExternalChannels {
         ? (...args) => { this.options.store.lifecycle.assert(agentId); return connection.quotedSender!(...args); }
         : undefined,
       image: (...args) => { this.options.store.lifecycle.assert(agentId); return connection.image(...args); },
+      ...(connection.file ? { file: (...args: Parameters<NonNullable<Connection['file']>>) => { this.options.store.lifecycle.assert(agentId); return connection.file!(...args); } } : {}),
       updateCard: (...args) => { this.options.store.lifecycle.assert(agentId); return connection.updateCard(...args); },
     });
   }
@@ -285,7 +315,12 @@ export class ExternalChannels {
         if (part.type === 'image') {
           return { type: 'image', key: part.key, ...('fileName' in part && part.fileName ? { fileName: part.fileName } : {}) };
         }
-        return { type: 'file', key: part.key, fileName: part.fileName, mediaType: part.mediaType };
+        return {
+          type: 'file',
+          key: part.key,
+          fileName: part.fileName,
+          ...('mediaType' in part && part.mediaType ? { mediaType: part.mediaType } : {}),
+        };
       }),
     };
 
@@ -471,21 +506,91 @@ export class ExternalChannels {
       void Promise.resolve(connection.setTyping(chat.chatId, true)).catch(this.options.onError);
     }
 
-    // Persist actual image bytes before admitting the input so restart never changes its content.
+    // Refresh scope_skipped before downloading any external media so skipped messages never leak errors or waste bandwidth.
+    if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
+    const scopeSkipped = Boolean(row.input.metadata.scope_skipped);
+    const contextOnly = Boolean(row.message.contextOnly);
+    const backgroundGroupMessage = Boolean(
+      contextOnly || (row.message.isGroup && row.input.metadata.addressed_to_agent === false),
+    );
+    let skippedOrDegradedMedia = false;
+
+    // Persist actual image/file bytes before admitting the input so restart never changes its content.
     for (const part of row.message.parts) {
       if (part.type === 'image') {
         const url = `${id}:${part.key}`;
-        if (!this.state.imageMeta(url, chat.agentId)) {
+        if (this.state.imageMeta(url, chat.agentId)) continue;
+        if (scopeSkipped) {
+          skippedOrDegradedMedia = true;
+          continue;
+        }
+        try {
           const image = await connection.image(row.message.messageId, part.key);
           this.state.saveImage(url, chat.agentId, image.data, image.mediaType, part.fileName, id);
+        } catch (error) {
+          const deterministicMessage = formatDeterministicInboundMediaError(error, 'image', part.fileName);
+          if (!deterministicMessage) throw error;
+          if (backgroundGroupMessage) {
+            // Historical or unmentioned group images that fail deterministically degrade quietly without spamming the group or dropping text context.
+            skippedOrDegradedMedia = true;
+            this.options.onError(error);
+            continue;
+          }
+          await this.reportInboundMediaFailure(row, chat, deterministicMessage);
+          return;
+        }
+      } else if (part.type === 'file') {
+        const url = `${id}:${part.key}`;
+        if (this.state.imageMeta(url, chat.agentId)) continue;
+        if (scopeSkipped || contextOnly || !connection.file) {
+          skippedOrDegradedMedia = true;
+          continue;
+        }
+        try {
+          const downloaded = await connection.file(row.message.messageId, part.key);
+          let resolvedMime = downloaded.mediaType && downloaded.mediaType !== 'application/octet-stream'
+            ? downloaded.mediaType
+            : nativeAttachmentMimeType(extname(part.fileName));
+          if (isRasterImageMime(resolvedMime) && (downloaded.data.length > 10 * 1024 * 1024 || !inspectRasterImageBuffer(downloaded.data))) {
+            resolvedMime = 'application/octet-stream';
+          }
+          this.state.saveImage(url, chat.agentId, downloaded.data, resolvedMime, part.fileName, id);
+        } catch (error) {
+          const deterministicMessage = formatDeterministicInboundMediaError(error, 'file', part.fileName);
+          if (!deterministicMessage) throw error;
+          if (backgroundGroupMessage) {
+            // Unmentioned group files that fail deterministically degrade quietly without spamming the group.
+            skippedOrDegradedMedia = true;
+            this.options.onError(error);
+            continue;
+          }
+          await this.reportInboundMediaFailure(row, chat, deterministicMessage);
+          return;
         }
       }
     }
-    for (const attachment of row.input.message.attachments) {
-      attachment.content_type = this.state.imageMeta(attachment.url, chat.agentId)!.mediaType;
+    row.input.message.attachments = row.input.message.attachments.filter(attachment => {
+      const meta = this.state.imageMeta(attachment.url, chat.agentId);
+      if (!meta) return false;
+      attachment.content_type = meta.mediaType;
+      return true;
+    });
+    const retainedAttachmentUrls = new Set(row.input.message.attachments.map(attachment => attachment.url));
+    if (Array.isArray(row.input.metadata.content_parts)) {
+      const retainedParts = (row.input.metadata.content_parts as Array<{ type: string; text?: string; url?: string }>)
+        .filter(part => part.type === 'text' || (typeof part.url === 'string' && retainedAttachmentUrls.has(part.url)));
+      if (retainedParts.length) {
+        row.input.metadata.content_parts = retainedParts;
+      } else {
+        delete row.input.metadata.content_parts;
+      }
     }
     this.options.store.lifecycle.assert(chat.agentId);
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
+    if (skippedOrDegradedMedia && !row.input.message.content.trim() && row.input.message.attachments.length === 0) {
+      // No text or downloadable attachment survived skip/degradation; mirror a readable placeholder without waking PA or feeding an empty turn.
+      row.input.metadata.scope_skipped = true;
+    }
     this.state.updateInput(id, row.message, row.input);
 
     if (this.options.personalAgent?.(chat.agentId)) {
@@ -589,6 +694,105 @@ export class ExternalChannels {
     return { url, content_type: detected.mime, file_name: name };
   }
 
+  /** Stages a validated local generic file (`1B..25 MiB`, or raster image `<= 10 MiB` & `<= 4096x4096`) for external delivery and later IM shadow upload. */
+  async stageOutboundFile(input: {
+    agentId: string;
+    conversationId: string;
+    operationId: string;
+    index: number;
+    path: string;
+    lifecycleRevision: number;
+    signal: AbortSignal;
+  }): Promise<ChatAttachment> {
+    if (!isAbsolute(input.path)) throw new Error('Use an absolute local file path');
+    this.options.store.lifecycle.assert(input.agentId, input.lifecycleRevision);
+    const url = `external:out:${input.operationId}:file:${input.index}`;
+    const name = basename(input.path);
+    const existing = this.state.imageMeta(url, input.agentId);
+    if (existing) {
+      return { url, content_type: existing.mediaType, file_name: existing.fileName ?? name };
+    }
+
+    const mime = nativeAttachmentMimeType(extname(name));
+    const isImage = isRasterImageMime(mime);
+    const maxBytes = isImage ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
+    const file = await open(input.path, constants.O_RDONLY | constants.O_NONBLOCK);
+    let bytes: Buffer;
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || !stat.size || stat.size > maxBytes) {
+        const limitMb = Math.round(maxBytes / (1024 * 1024));
+        throw new Error(`Use a non-empty regular ${isImage ? 'image ' : ''}file up to ${limitMb} MiB`);
+      }
+      const scratch = Buffer.allocUnsafe(stat.size + 1);
+      const { bytesRead } = await file.read(scratch, 0, scratch.length, 0);
+      if (bytesRead !== stat.size) throw new Error('The file changed while reading it');
+      bytes = scratch.subarray(0, bytesRead);
+    } finally {
+      await file.close();
+    }
+
+    let finalMime = mime;
+    if (isImage) {
+      const detected = inspectRasterImageBuffer(bytes);
+      if (!detected) {
+        throw new Error('Image file content does not match its declared raster image type');
+      }
+      if (detected.width > 4096 || detected.height > 4096) {
+        throw new Error('Outbound external image dimensions must not exceed 4096x4096');
+      }
+      finalMime = detected.mime;
+    }
+
+    this.state.saveImage(url, input.agentId, bytes, finalMime, name);
+    return { url, content_type: finalMime, file_name: name };
+  }
+
+  private async reportInboundMediaFailure(row: ExternalInbound, chat: ExternalChat, reason: string): Promise<void> {
+    const noticeOp = `inbound-file-error:${row.id}`;
+    const revision = row.input.lifecycle_revision ?? 1;
+    // Strip undownloaded media attachments and record a human-readable inbound placeholder so the shadow history stays coherent.
+    const fileNames = row.message.parts
+      .filter((part): part is Extract<typeof part, { type: 'file' }> => part.type === 'file')
+      .map(part => part.fileName);
+    const hasImages = row.message.parts.some(part => part.type === 'image');
+    row.input.message.attachments = [];
+    if (!row.input.message.content.trim()) {
+      row.input.message.content = fileNames.length
+        ? fileNames.map(name => `[文件: ${name}]`).join(' ')
+        : hasImages
+          ? '[图片]'
+          : '[附件]';
+    }
+    // Gateway terminally handled this failed inbound message; mark scope_skipped so IM shadow mirroring never extra-wakes PA.
+    row.input.metadata.scope_skipped = true;
+    this.state.deleteInboundStagingImages(row.id);
+    this.state.updateInput(row.id, row.message, row.input);
+    this.state.accept(row.id);
+
+    const output = this.state.prepare(chat.id, noticeOp, row.id, revision);
+    try {
+      // Gateway-authored deterministic inbound failure notices contain no owner private data and must not be dropped by PA review or pending shadowId sync.
+      await this.publish(output, reason, undefined, undefined, undefined, { bypassPersonalReview: true });
+    } catch (error) {
+      this.options.onError(error);
+    }
+    // Mirror the deterministic failure notice as a non-waking `inbound_media_rejected` system notice so neither
+    // ordinary-Agent shadows nor PA group/non-owner shadows wake PA or fail `personal_reviewed_delivery_required`.
+    this.state.frame(output.id, {
+      lifecycle_revision: revision,
+      kind: 'system_notice',
+      conversation_id: chat.id,
+      agent_id: chat.agentId,
+      idempotency_key: output.operationId,
+      text: reason,
+      system_notice: { kind: 'inbound_media_rejected', source_agent_id: chat.agentId },
+    });
+    await this.removeReaction(row.id);
+    await this.stopTyping(chat);
+    void this.flush().catch(this.options.onError);
+  }
+
   restrictToOwner(agentId: string): void {
     this.restrictionEpoch.set(agentId, (this.restrictionEpoch.get(agentId) ?? 0) + 1);
     this.state.restrictToOwner(agentId);
@@ -632,8 +836,8 @@ export class ExternalChannels {
     return task;
   }
 
-  async request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> {
-    if (type === 'node.delivery_receipt') return this.requestAdmitted(type, payload);
+  async request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> {
+    if (type === 'node.delivery_receipt') return this.requestAdmitted(type, payload, options);
     const output = this.state.output(String(payload.message_id));
     const agentId = output
       ? this.state.chat(output.chatId)!.agentId
@@ -642,12 +846,12 @@ export class ExternalChannels {
         : typeof payload.from_session_id === 'string'
           ? payload.from_session_id.split('|')[0]
           : this.options.store.lifecycle.current()?.agentId;
-    if (!agentId) return this.requestAdmitted(type, payload);
+    if (!agentId) return this.requestAdmitted(type, payload, options);
     const revision = output?.lifecycle_revision ?? (typeof payload.lifecycle_revision === 'number' ? payload.lifecycle_revision : undefined);
-    return this.options.store.lifecycle.run(agentId, revision, () => this.requestAdmitted(type, this.options.store.executionPayload(payload)));
+    return this.options.store.lifecycle.run(agentId, revision, () => this.requestAdmitted(type, this.options.store.executionPayload(payload), options));
   }
 
-  private async requestAdmitted(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> {
+  private async requestAdmitted(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> {
     if (type === 'node.delivery_receipt' && typeof payload.external_source_message_id === 'string') {
       const status = String(payload.delivery_status);
       const source = typeof payload.agent_id === 'string' ? this.state.inboundByMirror(payload.external_source_message_id, payload.agent_id) : undefined;
@@ -787,23 +991,27 @@ export class ExternalChannels {
       const target = String(publication.to).replace(/^conversation:/, '');
       const chat = this.state.chat(target);
       if (chat) {
-        if (publication.reply_to_message_id !== undefined) throw new Error('Quoted replies require a Nano IM destination');
+        if (publication.reply_to_message_id !== undefined) throw new Error('Quoted replies require a Crewden IM destination');
         const agentId = String(publication.from_session_id).split('|')[0];
         if (chat.agentId !== agentId) throw new Error('External target belongs to another Agent');
         this.assertOutboundScopeAllowed(agentId, chat);
         const replyMode = publication.internal_shadow_only ? undefined : 'explicit';
         const output = this.state.prepare(chat.id, String(publication.from_session_id), replyMode, Number(publication.lifecycle_revision ?? 1));
         this.state.frame(output.id, { lifecycle_revision: output.lifecycle_revision, kind: 'turn_start', conversation_id: chat.id, agent_id: agentId, idempotency_key: output.operationId });
+        const rawAttachments = Array.isArray(payload.attachments)
+          ? (payload.attachments as Array<ChatAttachment & { local_path?: string }>)
+          : publication.attachments;
+        const sanitizedAttachments = publication.attachments?.length ? stripLocalPaths(publication.attachments) : undefined;
         const complete: CompletedMessage = {
           lifecycle_revision: output.lifecycle_revision,
           kind: 'message_completed',
           message_id: output.id,
           final_content: publication.text,
-          ...(publication.attachments?.length ? { attachments: publication.attachments } : {}),
+          ...(sanitizedAttachments?.length ? { attachments: sanitizedAttachments } : {}),
           pa_incident_ref: publication.pa_incident_ref,
           delivery_status: 'completed',
         };
-        await this.finish(output, complete, publication.task_cards);
+        await this.finish(output, complete, publication.task_cards, rawAttachments);
         if (publication.internal_shadow_only) {
           await this.flush();
           const settled = this.state.output(output.id)!;
@@ -824,7 +1032,9 @@ export class ExternalChannels {
       }
       return this.options.relay.request(type, { ...publication });
     }
-    if (type !== 'node.streaming_delta') return this.options.relay.request(type, payload);
+    if (type !== 'node.streaming_delta') return options
+      ? this.options.relay.request(type, payload, options)
+      : this.options.relay.request(type, payload);
     const stream = decodeChatStream(payload);
     if (stream.kind === 'run_terminal_reconcile' || stream.kind === 'worker_permission_request') return this.forwardStream(stream);
     if (stream.kind === 'turn_start') {
@@ -923,25 +1133,82 @@ export class ExternalChannels {
     }
   }
 
-  private async finish(output: ExternalOutput, payload: CompletedMessage, taskCards?: TaskCardRef[]): Promise<void> {
+  /** Resolve only known, synchronized provider chats under the current agent account. */
+  approvalDestination(agentId:string,target:string){
+    const chat=this.state.chat(target);
+    if(!chat)return;
+    if(chat.agentId!==agentId||chat.isGroup||!chat.shadowId)throw new RelayDeliveryError('External destination unavailable','not-sent');
+    this.assertOutboundScopeAllowed(agentId,chat);
+    const kind=chatProvider(chat);
+    return {conversation_id:chat.shadowId,transport:{kind,destination:{
+      ...(kind==='wechat'?{bot_id:chat.appId}:{app_id:chat.appId}),source_id:chat.sourceId,chat_id:chat.chatId}}};
+  }
+
+  /** Resume a frozen delivery using the existing output and verified attachment path. */
+  async resumeApproved(agentId:string,target:string,proposal:string,revision:number,approved:ApprovedPublication){
+    const current=this.approvalDestination(agentId,target);
+    const chat=this.state.chat(target),{kind,destination}=approved.transport;
+    if(!current||!chat||chat.shadowId!==target||current.transport.kind!==kind||chat.appId!==(destination.app_id??destination.bot_id)||
+        chat.sourceId!==destination.source_id||chat.chatId!==destination.chat_id)
+      throw new RelayDeliveryError('External destination changed','not-sent');
+    const output=this.state.prepare(chat.id,agentId+'|approved|'+proposal,'explicit',revision);
+    if(output.state!=='prepared')throw new RelayDeliveryError('Delivery already claimed','unknown');
+    this.state.frame(output.id,{lifecycle_revision:revision,kind:'turn_start',conversation_id:chat.id,agent_id:agentId,idempotency_key:output.operationId});
+    await this.finish(output,{lifecycle_revision:revision,kind:'message_completed',message_id:output.id,final_content:approved.content,delivery_status:'completed'},undefined,undefined,{approved});
+    const settled=this.state.output(output.id);
+    if(!settled?.platformId)throw new RelayDeliveryError('Provider receipt unavailable','unknown');
+    return settled.platformId;
+  }
+
+  private async finish(
+    output: ExternalOutput,
+    payload: CompletedMessage,
+    taskCards?: TaskCardRef[],
+    rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
+    options?: DispatchOptions,
+  ): Promise<void> {
     const chat = this.state.chat(output.chatId)!;
     const provider = chatProvider(chat);
-    const shadowPayload = this.extractInlineDataImages(output, chat.agentId, payload);
+    const sanitizedPayload: CompletedMessage = payload.attachments?.length
+      ? { ...payload, attachments: stripLocalPaths(payload.attachments) }
+      : payload;
+    let shadowPayload = this.extractInlineDataImages(output, chat.agentId, sanitizedPayload);
     // Feishu renders inline Markdown data:image/ directly inside a single post/card via renderFeishuImages(),
     // preserving interleaved text-image order; WeChat lacks inline image posts and sends standalone attachments.
     const keepInlineImagesForPlatform = provider === 'feishu' && !this.options.personalAgent?.(chat.agentId);
     const platformPayload: CompletedMessage = keepInlineImagesForPlatform
-      ? { ...shadowPayload, final_content: payload.final_content, attachments: payload.attachments }
+      ? { ...shadowPayload, final_content: sanitizedPayload.final_content, attachments: sanitizedPayload.attachments }
       : shadowPayload;
     try {
+      let stagedShadowAttachments: ChatAttachment[] | undefined;
       if (output.reply && (String(platformPayload.final_content ?? '').trim() || platformPayload.attachments?.length || taskCards?.length)) {
-        await this.publish(output, String(platformPayload.final_content ?? ''), platformPayload, taskCards);
+        stagedShadowAttachments = await this.publish(
+          output,
+          String(platformPayload.final_content ?? ''),
+          platformPayload,
+          taskCards,
+          rawDeliveryAttachments,
+          options,
+        );
+      }
+      if (stagedShadowAttachments?.length) {
+        shadowPayload = { ...shadowPayload, attachments: stripLocalPaths(stagedShadowAttachments) };
       }
       const completedFrame = this.state.frame(output.id, shadowPayload);
       this.pruneSettledOutboundAttachments(output.id, chat.agentId, shadowPayload.attachments, completedFrame.mirrored);
       await this.stopTyping(chat);
     } catch (error) {
       await this.stopTyping(chat);
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+        this.state.discardUnmirroredOutput(output.id);
+        for (const att of shadowPayload.attachments ?? []) {
+          if (att.url?.startsWith('external:out:')) {
+            this.state.deleteOutboundStagingImage(att.url, chat.agentId);
+          }
+        }
+        if (output.reply) await this.removeReaction(output.reply);
+        throw error;
+      }
       if (error instanceof RelayDeliveryError && error.delivery === 'unknown') {
         const providerLabel = provider === 'wechat' ? '微信' : '飞书';
         const failedFrame = this.state.frame(output.id, {
@@ -1003,24 +1270,42 @@ export class ExternalChannels {
     };
   }
 
-  private async publish(output: ExternalOutput, text: string, metadata?: CompletedMessage, taskCards?: TaskCardRef[]): Promise<void> {
+  private async publish(
+    output: ExternalOutput,
+    text: string,
+    metadata?: CompletedMessage,
+    taskCards?: TaskCardRef[],
+    rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
+    options?: DispatchOptions,
+  ): Promise<ChatAttachment[] | undefined> {
     const agentId = this.state.chat(output.chatId)!.agentId;
-    return this.options.store.lifecycle.run(agentId, output.lifecycle_revision, () => this.publishAdmitted(output, text, metadata, taskCards));
+    return this.options.store.lifecycle.run(agentId, output.lifecycle_revision, () =>
+      this.publishAdmitted(output, text, metadata, taskCards, rawDeliveryAttachments, options),
+    );
   }
 
-  private async publishAdmitted(output: ExternalOutput, text: string, metadata?: CompletedMessage, taskCards?: TaskCardRef[]): Promise<void> {
+  private async publishAdmitted(
+    output: ExternalOutput,
+    text: string,
+    metadata?: CompletedMessage,
+    taskCards?: TaskCardRef[],
+    rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
+    options?: DispatchOptions,
+  ): Promise<ChatAttachment[] | undefined> {
     const active = this.dispatches.get(output.id);
     if (active) return active;
-    const task = (async () => {
+    const task = (async (): Promise<ChatAttachment[] | undefined> => {
       const current = this.state.output(output.id)!;
-      if (current.state === 'confirmed') return;
+      if (current.state === 'confirmed') return undefined;
       if (current.state === 'unknown') {
         throw new RelayDeliveryError('External send outcome is unknown; it will not be automatically repeated', 'unknown');
       }
       const chat = this.state.chat(output.chatId)!;
       const provider = chatProvider(chat);
       const connection = this.connections.get(connKey(provider, chat.agentId));
-      if (!connection || connection.config.appId !== chat.appId) throw new Error('External app is unavailable');
+      if (!connection || connection.config.appId !== chat.appId) {
+        throw new RelayDeliveryError('External app is unavailable', 'not-sent', 'external_app_unavailable');
+      }
 
       const useFooter = this.footerEnabled(provider) && !!metadata;
       const card = useFooter && connection.supportsCards !== false && metadata ? runtimeCard(text, metadata) : undefined;
@@ -1028,17 +1313,81 @@ export class ExternalChannels {
         ? appendPlainRuntimeFooter(text, metadata)
         : text;
 
-      const outboundImages: { data: Buffer; mediaType: string }[] = [];
+      const stagedImages: { data: Buffer; mediaType: string }[] = [];
+      const stagedFiles: FeishuOutboundFile[] = [];
       for (const att of metadata?.attachments ?? []) {
         const attUrl = att.url;
         if (attUrl?.startsWith('external:')) {
-          const img = this.state.image(attUrl, chat.agentId);
-          if (img) outboundImages.push({ data: img.data, mediaType: img.mediaType });
+          const blob = this.state.image(attUrl, chat.agentId);
+          if (!blob) continue;
+          if (isOutboundFileStagingUrl(attUrl)) {
+            stagedFiles.push({
+              data: blob.data,
+              mediaType: blob.mediaType,
+              fileName: att.file_name || blob.fileName || 'attachment.bin',
+            });
+          } else {
+            stagedImages.push({ data: blob.data, mediaType: blob.mediaType });
+          }
         }
       }
 
-      const dispatch = async (body: string, frozenCard?: Record<string, unknown>) => {
+      let resolvedShadowAttachments: ChatAttachment[] | undefined;
+      const dispatch = async (
+        body: string,
+        frozenCard?: Record<string, unknown>,
+        verifiedAttachments?: VerifiedExternalAttachment[],
+      ) => {
         this.options.store.lifecycle.assert(chat.agentId, output.lifecycle_revision);
+        let dispatchImages = stagedImages;
+        let dispatchFiles = stagedFiles;
+        const verifiedStagingUrls: string[] = [];
+        const cleanupVerifiedStaging = () => {
+          for (const url of verifiedStagingUrls) {
+            this.state.deleteOutboundStagingImage(url, chat.agentId);
+          }
+          verifiedStagingUrls.length = 0;
+        };
+        if (verifiedAttachments?.length) {
+          if (!this.options.fetchAttachmentBytes) {
+            throw new RelayDeliveryError('Attachment byte fetcher is unavailable for reviewed external delivery', 'not-sent', 'attachment_fetch_unavailable');
+          }
+          dispatchImages = [];
+          dispatchFiles = [];
+          const shadowCopies: ChatAttachment[] = [];
+          try {
+            for (const [index, snap] of verifiedAttachments.entries()) {
+              const fetched = await this.options.fetchAttachmentBytes(snap.url, chat.agentId);
+              if (!snap.ownerPrivateFallback) {
+                if (!snap.sha256) {
+                  throw new RelayDeliveryError('Reviewed attachment snapshot missing sha256', 'not-sent', 'attachment_snapshot_changed');
+                }
+                const actualSha = createHash('sha256').update(fetched.data).digest('hex');
+                if (actualSha !== snap.sha256) {
+                  throw new RelayDeliveryError('Reviewed attachment bytes changed before external dispatch', 'not-sent', 'attachment_snapshot_changed');
+                }
+              }
+              const fileName = snap.file_name || fetched.fileName || (snap.isImage ? 'image.png' : 'attachment.bin');
+              const mediaType = snap.content_type || fetched.mediaType || 'application/octet-stream';
+              // Persist verified bytes into ExternalStore before sending so crash recovery mirrors cleanly to shadowId without local_path.
+              const stagingUrl = snap.isImage
+                ? `external:out:${output.operationId}:verified:${index}`
+                : `external:out:${output.operationId}:file:verified:${index}`;
+              this.state.saveImage(stagingUrl, chat.agentId, fetched.data, mediaType, fileName);
+              verifiedStagingUrls.push(stagingUrl);
+              shadowCopies.push({ url: stagingUrl, content_type: mediaType, file_name: fileName });
+              if (snap.isImage) {
+                dispatchImages.push({ data: fetched.data, mediaType });
+              } else {
+                dispatchFiles.push({ data: fetched.data, mediaType, fileName });
+              }
+            }
+          } catch (error) {
+            cleanupVerifiedStaging();
+            throw error;
+          }
+          resolvedShadowAttachments = shadowCopies;
+        }
         this.state.settle(output.id, 'sending');
         try {
           const id = await connection.send(
@@ -1046,17 +1395,26 @@ export class ExternalChannels {
             body,
             output.operationId,
             frozenCard,
-            outboundImages.length ? outboundImages : undefined,
+            dispatchImages.length ? dispatchImages : undefined,
+            dispatchFiles.length ? dispatchFiles : undefined,
           );
           this.state.settle(output.id, 'confirmed', id);
           return id;
-        } catch {
+        } catch (error) {
+          if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+            cleanupVerifiedStaging();
+            throw error;
+          }
           this.state.settle(output.id, 'unknown');
           throw new RelayDeliveryError('External send outcome is unknown; it will not be automatically repeated', 'unknown');
         }
       };
-      if (this.options.personalAgent?.(chat.agentId)) {
+      if(options?.approved){
+        const {content,attachment_snapshots}=options.approved;
+        await dispatch(content,undefined,attachment_snapshots.map(s=>({...s,isImage:s.image===true})));
+      }else if (this.options.personalAgent?.(chat.agentId) && !options?.bypassPersonalReview) {
         if (!this.options.personalDelivery) throw new Error('Personal delivery adapter unavailable');
+        const deliveryAttachments = rawDeliveryAttachments?.length ? rawDeliveryAttachments : metadata?.attachments;
         const id = await this.options.personalDelivery({
           provider,
           agentId: chat.agentId,
@@ -1067,7 +1425,7 @@ export class ExternalChannels {
           chatId: chat.chatId,
           text: bodyWithFooter,
           card,
-          ...(metadata?.attachments?.length ? { attachments: metadata.attachments } : {}),
+          ...(deliveryAttachments?.length ? { attachments: deliveryAttachments } : {}),
           ...(taskCards?.length ? { taskCards } : {}),
           operationId: output.operationId,
           incidentRef: typeof metadata?.pa_incident_ref === 'string' ? metadata.pa_incident_ref : undefined,
@@ -1078,6 +1436,7 @@ export class ExternalChannels {
       } else {
         await dispatch(bodyWithFooter, card);
       }
+      return resolvedShadowAttachments;
     })().finally(() => this.dispatches.delete(output.id));
     this.dispatches.set(output.id, task);
     return task;
@@ -1225,28 +1584,64 @@ export class ExternalChannels {
                 const originalAttachments = streamBody.kind === 'message_completed' ? streamBody.attachments : undefined;
                 if (streamBody.kind === 'message_completed' && streamBody.attachments?.length) {
                   const uploadedAttachments: ChatAttachment[] = [];
-                  for (const att of streamBody.attachments) {
+                  for (const [attIdx, att] of streamBody.attachments.entries()) {
                     const attUrl = att.url;
                     if (!attUrl) continue;
                     if (!attUrl.startsWith('external:')) {
-                      uploadedAttachments.push(att);
+                      const nativeMatch = /^\/im\/v1\/conversations\/([^/]+)\/(images|attachments)\/([\w-]+)$/.exec(attUrl);
+                      if (nativeMatch && nativeMatch[1] !== chat.shadowId && this.options.fetchAttachmentBytes) {
+                        const fetched = await this.options.fetchAttachmentBytes(attUrl, chat.agentId);
+                        const fileName = att.file_name || fetched.fileName || (nativeMatch[2] === 'images' ? 'image.png' : 'attachment.bin');
+                        const isFileUpload = nativeMatch[2] === 'attachments' || !isRasterImageMime(fetched.mediaType);
+                        const upload = isFileUpload
+                          ? mediaHttp.uploadFile.request({
+                              params: { conversation_id: chat.shadowId! },
+                              contentType: fetched.mediaType,
+                              body: new Uint8Array(fetched.data),
+                              query: { agent_id: chat.agentId, file_name: fileName, file: '1', lifecycle_revision: this.options.store.lifecycle.current()?.revision },
+                              idempotencyKey: `shadow-copy:${output.operationId}:${attIdx}`,
+                            })
+                          : mediaHttp.uploadImage.request({
+                              params: { conversation_id: chat.shadowId! },
+                              contentType: fetched.mediaType,
+                              body: new Uint8Array(fetched.data),
+                              query: { agent_id: chat.agentId, file_name: fileName, screenshot: '1', lifecycle_revision: this.options.store.lifecycle.current()?.revision },
+                              idempotencyKey: `shadow-copy:${output.operationId}:${attIdx}`,
+                            });
+                        const uploaded = upload.decode(await this.options.im(upload.path, upload.init));
+                        uploadedAttachments.push(stripLocalPath(uploaded));
+                      } else {
+                        uploadedAttachments.push(stripLocalPath(att));
+                      }
                       continue;
                     }
                     const meta = this.state.imageMeta(attUrl, chat.agentId);
                     if (!meta) continue;
                     if (meta.uploaded) {
-                      uploadedAttachments.push(JSON.parse(meta.uploaded) as ChatAttachment);
+                      uploadedAttachments.push(stripLocalPath(JSON.parse(meta.uploaded) as ChatAttachment));
                     } else {
                       const blob = this.state.image(attUrl, chat.agentId);
                       if (!blob) continue;
-                      const fileName = att.file_name || blob.fileName || 'image.png';
-                      const upload = mediaHttp.uploadImage.request({
-                        params:{conversation_id:chat.shadowId!}, contentType:blob.mediaType, body:new Uint8Array(blob.data),
-                        query:{agent_id:chat.agentId, file_name:fileName, screenshot:'1', lifecycle_revision:this.options.store.lifecycle.current()?.revision}, idempotencyKey:`shadow-out:${attUrl}`,
-                      });
-                      const uploaded = upload.decode(await this.options.im(upload.path,upload.init));
+                      const isFileUpload = isOutboundFileStagingUrl(attUrl) || !isRasterImageMime(blob.mediaType);
+                      const fileName = att.file_name || blob.fileName || (isFileUpload ? 'attachment.bin' : 'image.png');
+                      const upload = isFileUpload
+                        ? mediaHttp.uploadFile.request({
+                            params: { conversation_id: chat.shadowId! },
+                            contentType: blob.mediaType,
+                            body: new Uint8Array(blob.data),
+                            query: { agent_id: chat.agentId, file_name: fileName, file: '1', lifecycle_revision: this.options.store.lifecycle.current()?.revision },
+                            idempotencyKey: `shadow-out:${attUrl}`,
+                          })
+                        : mediaHttp.uploadImage.request({
+                            params: { conversation_id: chat.shadowId! },
+                            contentType: blob.mediaType,
+                            body: new Uint8Array(blob.data),
+                            query: { agent_id: chat.agentId, file_name: fileName, screenshot: '1', lifecycle_revision: this.options.store.lifecycle.current()?.revision },
+                            idempotencyKey: `shadow-out:${attUrl}`,
+                          });
+                      const uploaded = upload.decode(await this.options.im(upload.path, upload.init));
                       this.state.uploaded(attUrl, uploaded);
-                      uploadedAttachments.push(uploaded);
+                      uploadedAttachments.push(stripLocalPath(uploaded));
                     }
                   }
                   streamBody = {
@@ -1320,8 +1715,8 @@ export class ExternalChannels {
     }
     const content = provider === 'wechat'
       ? row.input.message.content
-      : (row.message.parts.length > 1
-        ? row.message.parts.map(part => part.type === 'text' ? part.text : '[图片]').join('')
+      : (row.message.parts.length > 1 || (!row.input.message.content.trim() && attachments.length === 0)
+        ? summarizeExternalMediaPlaceholders(row.message.parts)
         : row.input.message.content);
     const route = this.options.personalAgent?.(chat.agentId) ? chatRelayHttp.externalIncoming : chatRelayHttp.gatewayMessage;
     const op = route.request({params:{conversation_id:chat.shadowId!},query:{agent_id:chat.agentId},body:{
@@ -1553,6 +1948,45 @@ function parseWeChatApprovalCommand(text: string): { decision: 'allow_once' | 'd
   if (denyMatch) {
     const reason = denyMatch[1]?.trim();
     return { decision: 'deny', ...(reason ? { reason } : {}) };
+  }
+  return undefined;
+}
+
+function isOutboundFileStagingUrl(url: string): boolean {
+  return url.startsWith('external:out:') && url.includes(':file:');
+}
+
+function stripLocalPath(att: ChatAttachment & { local_path?: string }): ChatAttachment {
+  const { local_path: _localPath, ...clean } = att;
+  return clean;
+}
+
+function stripLocalPaths(attachments: ReadonlyArray<ChatAttachment & { local_path?: string }>): ChatAttachment[] {
+  return attachments.map(stripLocalPath);
+}
+
+function summarizeExternalMediaPlaceholders(parts: ExternalStoredMessage['parts']): string {
+  return parts
+    .map(part => (part.type === 'text' ? part.text : part.type === 'file' ? `[文件: ${part.fileName}]` : '[图片]'))
+    .join('');
+}
+
+function formatDeterministicInboundMediaError(error: unknown, kind: 'image' | 'file', fileName?: string): string | undefined {
+  if (error instanceof FeishuPermissionError) {
+    const label = kind === 'file' ? `文件「${fileName ?? '文件'}」` : '图片';
+    return `无法接收${label}：飞书应用缺少 ${error.scope}（获取与上传图片或文件资源）权限，请在飞书开放平台开通并重新发布应用后再试。`;
+  }
+  if (error instanceof FeishuFileValidationError) {
+    if (error.code === 'feishu_file_empty') {
+      return `无法接收文件「${fileName ?? '文件'}」：文件内容为空（0 字节），无法处理。`;
+    }
+    if (error.code === 'feishu_file_too_large') {
+      return `无法接收文件「${fileName ?? '文件'}」：文件大小超过 25 MiB 上限，请压缩或拆分后重新发送。`;
+    }
+    if (error.code === 'feishu_image_empty') {
+      return '无法接收图片：图片内容为空（0 字节），无法处理。';
+    }
+    return '无法接收图片：图片大小超过 20 MiB 上限，请压缩后重新发送。';
   }
   return undefined;
 }

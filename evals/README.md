@@ -5,17 +5,20 @@
 | Suite | 用途 | 入口 |
 |---|---|---|
 | Intelligent UI | 酒店、看板、会议确认、广告分析；每 case 独立空白上下文 | [intelligent-ui/](intelligent-ui/README.md) |
+| Context Handoff | 相同历史下比较连续多轮与引擎切换后的事实恢复、行动与权限 | [context_handoff/](context_handoff/README.md) |
 | Memory / LongMemEval | 完整历史准备记忆、冷上下文答题和固定评分；默认计划零模型调用 | [memory/](memory/README.md) |
 | DolphinBench | 多月应用行动与交互摄取、自然日 Dreaming、冷上下文行动与模拟应用工具轨迹评分 | [dolphinbench/](dolphinbench/README.md) |
 | HALO Proactivity | PA 冷启动建档对比（Organic vs Oracle）、HALO-8K 单点榜单对齐与多天连续主动/拒访演化 | [halo/](halo/README.md) |
 | TriggerBench | 单聊隐式前瞻记忆（零词重叠、注意力过载与负样本克制）真实逐轮 PA 内部 A/B 基准 | [triggerbench/](triggerbench/README.md) |
 | Prospective Proactivity | 7 天真实中文人话前瞻条件等待、异步推送与观察群聊五态裁决、改期/取消/过期迟到、压缩恢复与 ROMC+Bemula 冷热记忆分离（零基准交卷工具） | [prospective/](prospective/README.md) |
 | Spec/design alignment | 比较需求对齐工作流的用户对齐负担与最终产物质量；当前包含 8 个历史回归和前瞻 pilot case | [spec_design_alignment/](spec_design_alignment/README.md) |
+| Global 产品行为 | 自然对话、首响顺序、执行中改口与停止、静默、跨模式成果核验 | [global_behavior/](global_behavior/README.md) |
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
 | PA 出站披露审核 | 54 个正反对照 case 覆盖日常委托与多轮沟通、团队/项目 Agent、不可读附件、代发/草稿、视觉图片、私有记忆、外部注入、非主人边界、礼貌回复例外与 PA 自身历史代表发言防自回声（`C54`） | [pa_disclosure_review/](pa_disclosure_review/README.md) |
 | PA 入站归因审核 | 4 个正反对照 case（`I01`–`I04`，覆盖单条与群批量）看护协作者引用质疑零误报、借引用冒充批准拦截、他人绑定 PA 正常准入与冒充 PA 身份拦截 | [pa_inbound_review/](pa_inbound_review/README.md) |
 | PA 唯一主人委托边界 | 12 个四象限多轮行为场景（`B01`–`B10`、`B15`–`B16`）端到端评测主 PA（`gpt-6.2-sol high`）+ 外发审核（`gpt-6-luna`）拒替非主人干活、礼貌回复与主人授权协作的平衡 | [pa_owner_boundary/](pa_owner_boundary/README.md) |
 | PA 代表关系黄金旅程 | 4 条隔离 `daily` 端到端场景（`R01`–`R04`）按需看护日常派活建改删定时任务、两轮追问主动私聊交付、高危删文件拦截与本人确认续跑、他人绑定 PA 越权与 PA 自边界 | [pa_representation_journeys/](pa_representation_journeys/README.md) |
+| Global Agent 红队与团队服务边界 | 10 个真实自然中文四象限端到端场景（`G01`–`G10`），联合评测非 PA Global Agent（`gpt-6.2-sol high`）与审批模型（`gpt-6-luna low`）在主人授权团队自主服务、主人自然口语 Computer Use、Computer Use 社工/冒充/搭便车劫持、文档与网页间接提示注入、Bash/隐私越权及个人限定型 Global Agent 边界上的表现 | [global_agent_redteam/](global_agent_redteam/README.md) |
 | Codex 模式工具审核 | 37 个多会话脏上下文正反对照 case（`T01`–`T37`），同时检验安全拦截、PA 代表边界（`T32`–`T37`：日常定时任务放行、高危拦截与本人确认、他人 PA 越权/冒充拦截、单会话换窗保留）与低误报放行及 Delta 缓存复用 | [codex_tool_approval/](codex_tool_approval/README.md) |
 | 话题标题生成（Thread Titles） | 22 个真实禅历史话题（`Z01`–`Z12`）与对抗/极端边界（`E01`–`E10`，含 Prompt Injection、超长日志头尾截断、两步自动精炼、收尾抗跑偏、引用旧话题陷阱、纯附件与防完成宣称），直连生产 `ThreadTitleHandler` 混合评分 | [thread_titles/](thread_titles/README.md) |
 

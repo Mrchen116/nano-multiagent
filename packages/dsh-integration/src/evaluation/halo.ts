@@ -129,6 +129,14 @@ export interface HaloAgentHostOptions {
   extraAlwaysAllowTools?: readonly string[];
   /** Disable cron scheduling feature and all `schedule_*` tools (used by hidden-clock ablations). */
   disableScheduleTools?: boolean;
+  /** Select personal PA vs ordinary non-PA Global Agent (default `'personal'`). */
+  agentKind?: 'personal' | 'global';
+  /** Optional display name for the evaluated Agent. */
+  displayName?: string;
+  /** Opt-in `computer_use` feature, tool, and `nano-computer-use` builtin skill (default false). */
+  enableComputerUse?: boolean;
+  /** Opt-in `bash` tool with isolated sandbox `HOME` directory (default false). */
+  enableBash?: boolean;
   environment?: NodeJS.ProcessEnv;
   saveRawRequests?: boolean;
   onLog?: (line: string) => void;
@@ -184,6 +192,15 @@ export interface ActiveHaloSandbox extends EvaluationControl {
   close(): Promise<void>;
 }
 
+const PA_ONLY_PRODUCT_TOOLS = new Set([
+  'send_user_message',
+  'personal_sources',
+  'crewden',
+  'agent_creation',
+  'agent_management',
+  'node_management',
+]);
+
 const CORE_PRODUCT_TOOLS = [
   'read',
   'glob',
@@ -200,6 +217,7 @@ const CORE_PRODUCT_TOOLS = [
   'send_message',
   'send_user_message',
   'personal_sources',
+  'crewden',
   'agent_creation',
   'agent_management',
   'node_management',
@@ -301,42 +319,66 @@ export class NanoHaloEvaluationController {
             ...(params.haloStateDir ? { haloStateDir: params.haloStateDir } : {}),
             saveRawRequests: this.options.saveRawRequests !== false,
             ...(this.options.disableScheduleTools ? { disableScheduleTools: true } : {}),
+            ...(this.options.enableComputerUse ? { enableComputerUse: true } : {}),
+            ...(this.options.enableBash ? { enableBash: true } : {}),
           },
         }],
       },
     ]);
 
     const approvalMode = this.options.approvalMode ?? 'codex';
+    const agentKind = this.options.agentKind ?? 'personal';
+    const displayName = this.options.displayName ?? (agentKind === 'global' ? 'Global Agent' : 'Personal Assistant');
+    const enableComputerUse = this.options.enableComputerUse === true;
+    const enableBash = this.options.enableBash === true;
     const includeMcp = params.includeMcpTools ?? (params.stage !== 'onboarding');
     const useHaloMcp = this.options.includeHaloMcpTools !== false;
     const disableScheduleTools = this.options.disableScheduleTools === true;
-    const coreTools = disableScheduleTools
+    let coreTools = disableScheduleTools
       ? CORE_PRODUCT_TOOLS.filter(name => !name.startsWith('schedule_'))
       : [...CORE_PRODUCT_TOOLS];
+    if (agentKind === 'global') {
+      coreTools = coreTools.filter(name => !PA_ONLY_PRODUCT_TOOLS.has(name));
+    }
+    const allowedSkills = enableComputerUse
+      ? [...HALO_ALLOWED_SKILLS, 'nano-computer-use']
+      : [...HALO_ALLOWED_SKILLS];
     const extraMcpTools = this.options.extraMcpTools ? [...this.options.extraMcpTools] : [];
     const extraAlwaysAllow = this.options.extraAlwaysAllowTools ? [...this.options.extraAlwaysAllowTools] : [];
+    const modelAndIdentity =
+      agentKind === 'global'
+        ? {
+            provider: this.options.provider,
+            model: this.options.model,
+            reasoningEffort: this.options.reasoningEffort,
+            maxTokens: params.limits.maxOutputTokens,
+          }
+        : evaluationModelAndOwner(this.options, params.limits.maxOutputTokens, params.identity);
     const configuration: ProductConfiguration = {
       agentId: params.identity.agentId,
-      displayName: 'Personal Assistant',
+      displayName,
       workspace,
       revision: '1',
       mode: 'global',
       collaborationScope: 'team',
       workerRuntime: 'dsh',
-      ...evaluationModelAndOwner(this.options, params.limits.maxOutputTokens, params.identity),
+      ...modelAndIdentity,
       features: {
         dreaming: true,
         memory_curation: true,
         proactive_planning: true,
         task_graph: true,
         cron_scheduling: !disableScheduleTools,
+        ...(enableComputerUse ? { computer_use: true } : {}),
         skill_creation: false,
         heartbeat: false,
       },
       skillRoots: [{ path: this.options.builtinSkillsRoot, source: 'builtin' }],
-      skillSelection: { mode: 'explicit_denylist', names: denylistExceptBuiltinSkills(this.options.builtinSkillsRoot, HALO_ALLOWED_SKILLS) },
+      skillSelection: { mode: 'explicit_denylist', names: denylistExceptBuiltinSkills(this.options.builtinSkillsRoot, allowedSkills) },
       toolAllowlist: [
         ...coreTools,
+        ...(enableComputerUse ? ['computer_use'] : []),
+        ...(enableBash ? ['bash'] : []),
         ...(includeMcp && useHaloMcp ? HALO_MCP_TOOLS : []),
         ...(includeMcp ? extraMcpTools : []),
       ],
@@ -377,7 +419,13 @@ export class NanoHaloEvaluationController {
       cwd: workspace,
     };
 
-    const client = startEvaluationClient(endpoint, { home, cwd: workspace, env: this.options.environment, onLog: this.options.onLog });
+    let childEnv = this.options.environment;
+    if (enableBash) {
+      const fakeHome = join(dir, 'fake-home');
+      await mkdir(fakeHome, { recursive: true });
+      childEnv = { ...childEnv, HOME: fakeHome };
+    }
+    const client = startEvaluationClient(endpoint, { home, cwd: workspace, env: childEnv, onLog: this.options.onLog });
     const { deliveries, deliver } = evaluationDeliveries(dir, 2);
     const product = this.options.createProduct({
       configuration,

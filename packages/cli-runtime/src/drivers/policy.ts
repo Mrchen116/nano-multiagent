@@ -427,6 +427,22 @@ export function resolveWorkerDispatch(
     );
   }
 
+  return resolveWorkerModelForRuntime(config, catalog, registeredDshModels, targetRuntime, request, entry);
+}
+
+/** Resolve overrides for an assigned runtime. New assignments must go through resolveWorkerDispatch. */
+export function resolveWorkerModelForRuntime(
+  config: WorkerPolicyConfigView,
+  catalog: readonly WorkerRuntimeCatalogItem[],
+  registeredDshModels: readonly RegisteredDshModelDescriptor[],
+  targetRuntime: WorkerRuntime,
+  request: { model?: string; reasoningEffort?: string },
+  entry = catalogEntryFor(targetRuntime, config, catalog, registeredDshModels),
+): WorkerDispatchDecision {
+  const reject = (code: WorkerDispatchRejection['code'], message: string): WorkerDispatchRejection => ({
+    ok: false, code, message,
+    available_workers: buildAvailableWorkersSummary(config, catalog, registeredDshModels),
+  });
   const modelPolicy = config.workerPolicy?.runtime_models?.[targetRuntime];
   const whitelist = modelPolicy?.allowed_models && modelPolicy.allowed_models.length > 0 ? modelPolicy.allowed_models : null;
   const overrideDefault = modelPolicy?.default_model ?? null;

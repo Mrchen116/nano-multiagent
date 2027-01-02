@@ -21,8 +21,11 @@ import {
   dismissDesktopUpdaterNotice,
   getDesktopUpdaterSnapshot,
   inspectDesktopLocalNode,
+  mergeDesktopLocalInspect,
   openDesktopUpdaterInstaller,
   setDesktopAutoUpdatePreference,
+  STATUS_ONLY_LOCAL_INSPECT_OPTIONS,
+  type ScopedDesktopLocalInspect,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
 
@@ -112,7 +115,11 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
 
   const localInspectQuery = useQuery({
     queryKey: ["desktop", "local-node", userId],
-    queryFn: () => inspectDesktopLocalNode(),
+    queryFn: async () => {
+      const next = await inspectDesktopLocalNode(STATUS_ONLY_LOCAL_INSPECT_OPTIONS);
+      const prev = client.getQueryData<ScopedDesktopLocalInspect>(["desktop", "local-node", userId]);
+      return mergeDesktopLocalInspect(prev, next);
+    },
     enabled: desktop && Boolean(userId && hasAccessToken),
     staleTime: 10_000,
   });

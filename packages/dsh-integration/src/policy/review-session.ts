@@ -419,9 +419,10 @@ export class ReviewSession {
     const reviewer={start:checkpoint?.events.length??0,input:'',first:true,effectiveCeiling,systemAndToolsTokens,outputReserve:outputBudget} as Reviewer;
     const sessionId=SessionId(`nano-codex-${randomUUID()}`);
     await this.recordOwner?.(plan.parent.id, sessionId);
-    const handle=await this.ctx.agents.create({sessionId,
-      meta:{cwd:plan.parent.session.header.cwd,agentPreset:'nano-codex-reviewer',...(checkpoint?{parentSession:SessionId(checkpoint.sessionId),isSeeded:true}:{})},
-      ...(checkpoint?{seed:checkpoint.events,inheritedEventCount:SessionLogOffset(checkpoint.events.length)}:{}),
+    const data=await this.ctx.sessionData.create(sessionId,
+      {cwd:plan.parent.session.header.cwd,agentPreset:'nano-codex-reviewer',...(checkpoint?{parentSession:SessionId(checkpoint.sessionId),isSeeded:true}:{})},
+      checkpoint?{seed:checkpoint.events,inheritedEventCount:SessionLogOffset(checkpoint.events.length)}:{});
+    const handle=await this.ctx.agents.createFromData(data,{
       agentOptions:{...plan.reviewer,...(effort?{reasoningEffort:effort}:{}),maxTokens:outputBudget},
       setup:(scope,agent)=>{
         setApprovalPolicy(agent.session,'never');
@@ -455,7 +456,9 @@ export class ReviewSession {
           return{...await next(),maxTokens:reviewer.outputReserve};
         },{prepend:true});
         // This hook only constrains this logical review. DSH owns backoff and request attempts.
-        scope.on('agent/request-error',async({failure},next)=>{
+        scope.on('agent/request-finish',async({reason},next)=>{
+          if(reason.kind!=='error')return next();
+          const {failure}=reason;
           const run=reviewer.run!;
           if(failure.code==='CONTEXT_WINDOW_EXCEEDED'){run.cause='context_rebuild';return;}
           if(failure.code==='IMAGE_OFFLOAD_REQUIRED'){

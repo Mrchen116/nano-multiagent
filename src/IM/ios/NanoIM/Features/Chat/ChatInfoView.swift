@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatInfoView: View {
     @Bindable var store: ChatStore
     let conversationID: String
+    var personalConversationID: String? = nil
     let openChat: (String) -> Void
     let openInbox: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +18,7 @@ struct ChatInfoView: View {
     @State private var renameError: String?
     @State private var memberError: String?
     @State private var personal: NativePersonalAgentState.Binding?
+    @State private var personalLoaded = false
     @State private var busy = false
     @State private var confirmDelete = false
     @State private var confirmExitGroup = false
@@ -76,6 +78,24 @@ struct ChatInfoView: View {
     private func canManageMembers(_ chat: Conversation) -> Bool {
         chat.type == "group" && chat.creator_id == store.user.id && chat.can_write != false && chat.is_observer != true
     }
+    static func canRemoveFromList(
+        chat: Conversation,
+        personalBindingConversationID: String?,
+        knownPersonalConversationID: String?,
+        personalLoaded: Bool
+    ) -> Bool {
+        guard chat.type != "group", chat.is_hidden != true else { return false }
+        if personalBindingConversationID == chat.id || (!personalLoaded && knownPersonalConversationID == chat.id) {
+            return false
+        }
+        // Prevent active PA remove button flicker while the personal-agent binding request is in flight.
+        if !personalLoaded
+            && chat.is_observer != true
+            && chat.participants.contains(where: { $0.role == "personal" && $0.is_deleted != true }) {
+            return false
+        }
+        return true
+    }
     var body: some View {
         ScrollView {
             if let chat {
@@ -106,17 +126,43 @@ struct ChatInfoView: View {
                                 .background(Color("GroupAvatar").opacity(0.68), in: RoundedRectangle(cornerRadius: 14))
                         }
                     }
-                    if chat.is_observer != true {
+                    if chat.is_observer != true && chat.is_member != false {
                         let preferences = store.inbox.conversations.first { $0.id == chat.id } ?? chat
                         VStack(spacing: 0) {
-                            Toggle(isOn: Binding(get: { preferences.is_pinned }, set: { mutate(["is_pinned": .bool($0)]) })) {
-                                Label(L("置顶聊天", "Pin chat"), systemImage: "pin")
-                            }.padding(.vertical, 11)
-                            Divider()
+                            if chat.is_hidden != true {
+                                Toggle(isOn: Binding(get: { preferences.is_pinned }, set: { mutate(["is_pinned": .bool($0)]) })) {
+                                    Label(L("置顶聊天", "Pin chat"), systemImage: "pin")
+                                }.tint(NanoTheme.toggleOn).padding(.vertical, 11)
+                                Divider()
+                            }
                             Toggle(isOn: Binding(get: { preferences.is_muted }, set: { mutate(["is_muted": .bool($0)]) })) {
                                 Label(L("消息免打扰", "Mute notifications"), systemImage: "bell.slash")
-                            }.padding(.vertical, 11)
-                        }.disabled((chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "")) || busy).tint(NanoTheme.accent)
+                            }.tint(NanoTheme.toggleOn).padding(.vertical, 11)
+                        }.disabled((chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "")) || busy)
+                    }
+                    if Self.canRemoveFromList(
+                        chat: chat,
+                        personalBindingConversationID: personal?.conversation_id,
+                        knownPersonalConversationID: personalConversationID,
+                        personalLoaded: personalLoaded
+                    ) {
+                        Button(role: .destructive) {
+                            Task { await hideChat() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "eye.slash")
+                                Text(store.connection.isOnline
+                                     ? L("移出列表", "Remove from list")
+                                     : L("移出列表（离线）", "Remove from list (Offline)"))
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .foregroundStyle(NanoTheme.dangerText)
+                            .background(NanoTheme.dangerText.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        .disabled(busy || !store.connection.isOnline)
+                        .accessibilityIdentifier("chat.info.removeFromList")
                     }
                     if let error { ErrorNotice(message: error) }
                 }.padding(.horizontal, 22).padding(.vertical, 16)
@@ -445,6 +491,7 @@ struct ChatInfoView: View {
                 let state: NativePersonalAgentState = try await store.client.get("/im/v1/personal-agent")
                 personal = state.binding?.conversation_id == value.id ? state.binding : nil
             } else { personal = nil }
+            personalLoaded = true
         }
         catch { self.error = error.localizedDescription }
     }
@@ -509,5 +556,15 @@ struct ChatInfoView: View {
         busy = true; defer { busy = false }
         do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)"); await store.conversationUpdates.loadConversations(); dismiss() }
         catch { self.error = error.localizedDescription }
+    }
+    private func hideChat() async {
+        guard !busy, store.connection.isOnline else { return }
+        busy = true; error = nil; defer { busy = false }
+        do {
+            try await store.conversationUpdates.hideConversation(conversationID)
+            openInbox()
+        } catch {
+            self.error = L("移出失败，请稍后重试", "Failed to remove. Try again.")
+        }
     }
 }

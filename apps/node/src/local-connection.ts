@@ -22,7 +22,7 @@ export function connectionConfigPathForOrigin(origin: string, explicitConfigPath
   if (explicitConfigPath) return resolve(explicitConfigPath);
   const url = new URL(origin);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Nano IM service');
+    throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Crewden IM service');
   }
   return connectionPath(url.origin);
 }
@@ -44,13 +44,24 @@ export async function protectConnectionDirectory(configPath: string, origin: str
   if (managed || create) await ensurePrivateDirectory(dirname(configPath), {repairManagedDirectory: managed});
 }
 
+export interface LocalInspectDeps {
+  probeDesktopWorkers?: typeof import('./local-admin.js').probeDesktopWorkers;
+  inspectDailyBrowserStatus?: typeof import('./browser-pairing.js').inspectDailyBrowserStatus;
+  readLogTail?: typeof import('./local-admin.js').readLogTail;
+}
+
 export interface LocalInspectInput {
   origin: string;
   ownerId?: string;
   configPath?: string;
   logQuery?: string;
+  includeLogs?: boolean;
+  includeBrowser?: boolean;
+  probeChrome?: boolean;
+  includeWorkers?: boolean;
   supervisionOnly?: boolean;
   browserDeps?: BrowserPairingDeps;
+  inspectDeps?: LocalInspectDeps;
 }
 
 /** Check an unbound Desktop before importing the configured Gateway's management dependencies. */

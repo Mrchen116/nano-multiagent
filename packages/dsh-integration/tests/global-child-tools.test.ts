@@ -30,7 +30,7 @@ export const name='global-child-tools-fixture';export const inject=['llm','agent
 export function apply(ctx){const seen=new Set();
 ctx.on('llm/stream',async function*(o){
  const agent=ctx.agents.get(o.sessionId);if(!agent)throw Error('Expected actual Agent model request');
- await appendFile(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({id:agent.id,parent:agent.session.header.parentSession,fork:agent.session.snapshotEvents().findLast(e=>agent.session.isOwnSeq(e.seq)&&e.type==='subagent/descriptor')?.data.provider==='fork',tools:o.tools,schemas:ctx.tools.schemas(agent),system:o.messages.filter(m=>m.role==='system'||m.role==='developer')})+'\\n');
+ await appendFile(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({id:agent.id,parent:agent.session.header.parentSession,fork:agent.session.snapshotEvents().findLast(e=>agent.session.isOwnSeq(e.seq)&&e.type==='subagent/descriptor')?.data.provider==='fork',tools:o.tools,schemas:ctx.tools.getAll(agent),system:o.messages.filter(m=>m.role==='system'||m.role==='developer')})+'\\n');
  const user=o.messages.findLast(m=>m.role==='user'&&m.source?.kind==='user'&&'actorId'in m.source);
  const key=agent.id+':'+(user?.id??'child');const fresh=!seen.has(key);seen.add(key);
  const text=user?.content.find(b=>b.type==='text')?.text??'';
@@ -65,12 +65,18 @@ ctx.on('llm/stream',async function*(o){
     const root = before.find(row => row.id === 'root');
     const rootNames = root.schemas.map((tool: any) => tool.name);
     expect(rootNames).toEqual(expect.arrayContaining([...(superMode?['inbox','delegate_worker','read_worker']:[]), 'conversations', 'download_attachment', 'read_messages', 'search_messages', 'threads', 'send_message', ...(personal ? ['send_user_message'] : [])]));
+    expect(rootNames).toContain('read_handoff');
     if (superMode) {
       expect(rootNames).not.toContain('list_agents');
       expect(rootNames).not.toContain('interrupt_agent');
     } else {
       expect(rootNames).not.toContain('read_worker');
     }
+    const system = JSON.stringify(root.system);
+    expect(system.includes('Before starting or delegating substantial work')).toBe(mode === 'global');
+    expect(system.includes('Direct thread delegation')).toBe(superMode);
+    expect(system).not.toContain('skip it and let the worker post first');
+    expect(system).not.toContain('continue current work before handling an ordinary Inbox notification');
     if (native) {
       expect(rootNames).toEqual(expect.arrayContaining(['inbox', 'subagent']));
       expect(JSON.stringify(root)).not.toMatch(/delegate_worker|read_worker|nano-worker-runtimes/);
@@ -117,6 +123,7 @@ ctx.on('llm/stream',async function*(o){
       if (!superMode) expect(JSON.stringify(row.system)).toContain('You are an internal execution agent');
       expect(JSON.stringify(row.system)).not.toContain('Your final prose is delivered to the current conversation.');
       expect(JSON.stringify(row.system)).not.toContain('In Global mode this requires send_message; private prose is not delivery.');
+      expect(names).not.toContain('read_handoff');
       expect(names).not.toContain('inbox'); expect(names).not.toContain('conversations'); expect(names).not.toContain('download_attachment'); expect(names).not.toContain('read_messages'); expect(names).not.toContain('read_worker'); expect(names).not.toContain('search_messages'); expect(names).not.toContain('threads'); expect(names).not.toContain('send_user_message');expect(names).not.toContain('agent_creation');
       const send = row.schemas.find((tool: any) => tool.name === 'send_message');
       expect(send.parameters.properties).toHaveProperty('agent'); expect(send.parameters.properties).not.toHaveProperty('target');
@@ -236,14 +243,15 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     for(const row of [root,wire.find(row=>row.depth===1)!]){
       const system=JSON.stringify(row.system);
       expect(system.includes('sender.is_owner establishes identity')).toBe(personal);
-      expect(system.includes('Nano PA representation rule')).toBe(!personal && row.depth === 0);
+      expect(system.includes('Crewden PA representation rule')).toBe(!personal && row.depth === 0);
       expect(system.includes('delivery=observer')).toBe(personal);
       expect(system.includes('pursue goals across work and everyday life')).toBe(personal && row.depth === 0);
     }
     const rootSystem = JSON.stringify(root.system);
+    expect(rootSystem).toContain('Product: Crewden');
     if (personal) {
       expect(rootSystem).toContain('load nano-interactive-ui and use send_message to give the owner an editable TextArea');
-      expect(rootSystem).toContain('Deliver the draft card in your private Nano IM conversation with the owner');
+      expect(rootSystem).toContain('Deliver the draft card in your private Crewden IM conversation with the owner');
       expect(rootSystem).toContain('continuing your own conversation after checking with the owner');
       expect(rootSystem).toContain('Use send_user_message when the owner delegates their reply');
       expect(rootSystem).toContain('Both tools use the same outbound review for messages to others');
@@ -340,7 +348,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
       expect(applied,JSON.stringify(applied)).toMatchObject({effective:true});
     };
     const replay = async (label: string, change: () => Promise<unknown>, expected: string[][],
-                          addedText?: string) => {
+                          addedText?: string, firstLevelOnly = false) => {
       const counts = childrenUnderTest.map(child => requests(child.id).length);
       await change();
       await submit('probe-'+label,'resume:'+first.id+':'+label);
@@ -353,7 +361,15 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
         const next = rows[firstNew]!;
         // Record routing separately from changes to the request prefix.
         expect(fieldsChanged(previous,next), label+' L'+child.depth).toEqual(expected[i]);
-        if (addedText) expect(JSON.stringify(next.messages.slice(previous.messages.length))).toContain(addedText);
+        if (addedText) {
+          const appended = JSON.stringify(next.messages.slice(previous.messages.length));
+          if (firstLevelOnly && i === 1) expect(appended).not.toContain(addedText);
+          else expect(appended).toContain(addedText);
+        }
+        if (label === 'context-plugin') {
+          expect(previous.tools.map(t=>t.name)).toContain('notes');
+          expect(next.tools.map(t=>t.name)).not.toContain('notes');
+        }
         for (let j = firstNew+1; j < rows.length; j++) {
           expect(fieldsChanged(rows[j-1]!,rows[j]!), label+' L'+child.depth+' continuation').toEqual([]);
         }
@@ -362,8 +378,8 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     await replay('root-settings', () => apply('root-settings', {
       toolAllowlist:config.toolAllowlist.filter(name=>name!=='write'),
     }), [[],[]]);
-    await replay('rename', () => apply('rename', {displayName:'ROOT_RENAMED_SENTINEL'}), [['system'],[]]);
-    await replay('feature', () => apply('feature', {features:{...config.features,intelligent_ui:false}}), [['system'],[]]);
+    await replay('rename', () => apply('rename', {displayName:'ROOT_RENAMED_SENTINEL'}), [[],[]], 'ROOT_RENAMED_SENTINEL', true);
+    await replay('feature', () => apply('feature', {features:{...config.features,intelligent_ui:false}}), [[],[]], 'The earlier instructions from nano-interactive-replies no longer apply.', true);
     await replay('skill', () => apply('skill', {
       skillSelection:{mode:'explicit_denylist',names:['nano-interactive-ui','worker-old']},
     }), [[],[]], 'worker-new');
@@ -378,7 +394,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
         };
         return !state.pending && state.entries.some(entry => entry.name === 'dsh-agent-context' && !entry.enabled);
       },{timeout:15_000}).toBe(true);
-    }, [['system','tools'],['system','tools']]);
+    }, [['tools'],['tools']], 'The earlier instructions from context:agent-context no longer apply.');
 
   } catch(error){throw new Error(String(error)+'\n'+logs,{cause:error});}
   finally {await client?.shutdown();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(home,{recursive:true,force:true});}
@@ -398,7 +414,7 @@ ctx.on('llm/stream',async function*(o){const agent=ctx.agents.get(o.sessionId);c
 if(agent.id==='root'&&text==='release'){release();await writeFile(process.env.DSH_HOME+'/root-received','yes');}
 const fresh=!seen.has(agent.id);seen.add(agent.id);let calls=[];
 if(fresh&&agent.id==='root')calls=[['delegate_worker',{action:'start',message:'Read the workspace instructions and return findings',label:'one complete task'}]];
-if(agent.id!=='root'){await writeFile(process.env.DSH_HOME+(fresh?'/child-tools.json':'/child-tools-after.json'),JSON.stringify(ctx.tools.schemas(agent).map(tool=>tool.name)));if(fresh)calls=[['read',{file_path:process.env.DSH_HOME+'/fixture.mjs'}]];}
+if(agent.id!=='root'){await writeFile(process.env.DSH_HOME+(fresh?'/child-tools.json':'/child-tools-after.json'),JSON.stringify(ctx.tools.getAll(agent).map(tool=>tool.name)));if(fresh)calls=[['read',{file_path:process.env.DSH_HOME+'/fixture.mjs'}]];}
 if(calls.length){for(const[index,[name,args]]of calls.entries())yield{type:'block-end',index,block:{type:'tool-call',id:agent.id+'-'+index,name,arguments:JSON.stringify(args)}};yield{type:'finish',reason:{kind:'tool-calls'}};return;}
 yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
     await prepareProfile(home,[{insert:[childProbe,{id:'worker-selection',name:join(home,'fixture.mjs')}]}]);

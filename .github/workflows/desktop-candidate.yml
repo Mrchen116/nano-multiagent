@@ -35,7 +35,7 @@ permissions:
 jobs:
   macos-arm64:
     if: github.event_name == 'workflow_dispatch' && !inputs.version || inputs.package_mac
-    runs-on: macos-15
+    runs-on: ${{ inputs.version && 'macos-15' || 'macos-26' }}
     outputs:
       mac_id: ${{ steps.mac_upload.outputs.artifact-id }}
     env:
@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version: '24.22.3'
       - uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
@@ -64,6 +64,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.event_name != 'pull_request' }}
           workspaces: apps/desktop
       - name: Use the product deployment target for native code
         run: echo "MACOSX_DEPLOYMENT_TARGET=$(jq -r '.bundle.macOS.minimumSystemVersion' apps/desktop/tauri.conf.json)" >> "$GITHUB_ENV"
@@ -83,7 +84,7 @@ jobs:
       - name: Verify and start the app copied from the candidate DMG
         if: ${{ !inputs.mini_artifact }}
         run: bash "$RUNNER_TEMP/mac-candidate.sh" verify
-      - name: Smoke-test packaged Crewden.app seed extraction and bundled Node 24.22.1
+      - name: Smoke-test packaged Crewden.app seed extraction and bundled Node 24.22.3
         if: ${{ !inputs.mini_artifact }}
         run: bash "$RUNNER_TEMP/mac-candidate.sh" lifecycle
       - uses: actions/download-artifact@v4
@@ -112,31 +113,38 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  windows-x64:
-    if: github.event_name == 'workflow_dispatch' && !inputs.version || inputs.package_win
+  windows-host:
+    if: github.event_name == 'pull_request' && inputs.package_win
     runs-on: windows-2022
-    env:
-      RELEASE_VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - &win-checkout
+        uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit || github.sha }}
           path: src
-      - uses: actions/setup-node@v4
+      - &win-node
+        uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
-      - uses: pnpm/action-setup@v4
+          node-version: '24.22.3'
+      - &win-pnpm
+        uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
           package_json_file: src/package.json
-      - uses: actions/setup-python@v5
+      - &win-python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - &win-rust
+        uses: dtolnay/rust-toolchain@stable
+      - &win-cache
+        uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+          shared-key: windows-x64
           workspaces: src/apps/desktop
-      - name: Install and build workspace and frontend
+      - &win-workspace
+        name: Install and build workspace and frontend
         working-directory: src
         shell: pwsh
         run: |
@@ -144,38 +152,64 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm.cmd --prefix src/IM/frontend ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm.cmd --prefix src/IM/frontend run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test Windows hosts and Rust, then warm the release target
+        working-directory: src
+        shell: pwsh
+        run: ./scripts/build-desktop-windows.ps1 -CompileOnly
+      - name: Reject stale installer binaries after a source change
+        working-directory: src
+        shell: pwsh
+        run: |
+          # A reused target directory must still consult Cargo after source changes.
+          Add-Content apps/desktop/src/main.rs 'compile_error!("installer freshness probe");'
+          try {
+            $env:CARGO_TERM_COLOR = 'never'
+            $probe = pwsh -NoProfile -File ./scripts/build-desktop-windows.ps1 -SkipHostTests -PrivateInstallerPath "$env:RUNNER_TEMP/private-setup.exe" 2>&1
+            if ($LASTEXITCODE -eq 0) { throw 'Packaging ignored the changed Rust source' }
+            if (!($probe -match 'error: installer freshness probe')) {
+              $probe | Write-Host
+              throw 'Rust build failed without the expected freshness diagnostic'
+            }
+          } finally {
+            git restore apps/desktop/src/main.rs
+          }
+
+  windows-x64:
+    if: github.event_name == 'workflow_dispatch' && !inputs.version || inputs.package_win
+    runs-on: windows-2022
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - *win-checkout
+      - *win-node
+      - *win-pnpm
+      - *win-python
+      - *win-rust
+      - *win-cache
+      - *win-workspace
+      - name: Check platform and UNC paths
+        working-directory: src
+        shell: pwsh
+        run: |
           pnpm exec vitest run apps/node/tests/platform-conformance.test.ts
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:CREWDEN_TEST_UNC_PARENT = '\\127.0.0.1\' + $env:RUNNER_TEMP.Replace(':', '$')
           pnpm exec vitest run apps/node/tests/desktop-local-admin.test.ts -t 'resolves workspace file URLs'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm.cmd --prefix src/IM/frontend ci
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm.cmd --prefix src/IM/frontend run build
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build private installer for overwrite regression
-        if: github.event_name == 'pull_request'
-        working-directory: src
-        shell: pwsh
-        run: |
-          ./scripts/build-desktop-windows.ps1 -SkipHostTests -DefaultImOrigin http://127.0.0.1:18712 -BaseUrl http://crewden-ci.local/releases/ -UsageReceiverUrl http://127.0.0.1:18712/im/v1/usage/ingest -UsageAllowPrivateHttp -UsageChannel internal -UsageWriteToken private-smoke
-          Move-Item dist/desktop-windows-release/Crewden-Desktop-Setup-x64.exe "$env:RUNNER_TEMP/private-setup.exe"
-          # A reused target directory must still consult Cargo after source changes.
-          Add-Content apps/desktop/src/main.rs 'compile_error!("installer freshness probe");'
-          try {
-            ./scripts/build-desktop-windows.ps1 -SkipHostTests
-            throw 'Packaging ignored the changed Rust source'
-          } catch {
-            if ($_.Exception.Message -notmatch '^cargo exited with') { throw }
-          } finally {
-            git restore apps/desktop/src/main.rs
-          }
       - name: Build Crewden-Desktop-Setup-x64.exe and locked archives
         working-directory: src
         shell: pwsh
         env: *usage
         run: |
-          ./scripts/build-desktop-windows.ps1
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            ./scripts/build-desktop-windows.ps1 -SkipHostTests -PrivateInstallerPath "$env:RUNNER_TEMP/private-setup.exe"
+          } else {
+            ./scripts/build-desktop-windows.ps1
+          }
           python packaging/desktop/verify-usage.py dist/desktop-windows-release dist/desktop-windows-build/seed-archives
       - name: Exercise silent per-user install, seed extraction, and DSH readiness
         working-directory: src

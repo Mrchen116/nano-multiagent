@@ -44,9 +44,8 @@ def check(now, require_result):
         )
         if run["status"] != "completed":
             return not require_result
-        if run["conclusion"] != "success":
-            return False
         jobs = api(f"runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
+        # Other platforms can fail independently of both Mac checks.
         return all(
             any(
                 j["name"] == f"Desktop wire contracts ({label})"

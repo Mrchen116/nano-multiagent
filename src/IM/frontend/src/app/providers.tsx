@@ -19,6 +19,7 @@ import {
   forgetComposerUser,
 } from "../features/chat/components/composer-draft-store";
 import { forgetInteractionBackground } from '../features/chat/interaction-background';
+import { resetWorkStopReceipts } from '../features/settings/agents/agent-work-controls';
 
 function AccountAvatarDirectory({ children }: PropsWithChildren) {
   const user = useAuthStore(state => state.user);
@@ -76,6 +77,7 @@ export function AppProviders({ children }: PropsWithChildren) {
       const membershipChanged = previousUserId !== null && previousMembership !== state.user?.membership_status;
       if (previousUserId !== null && (previousUserId !== nextUserId || disabledAccount || membershipChanged)) {
         clearAvatarBlobStore();
+        resetWorkStopReceipts();
         queryClient.clear();
         // Switching away from a LAN team must not revoke its queued sends.
         if (!(state.preservingWorkspace && isLanStorageKey(getDesktopStorageKey()))) {
@@ -91,6 +93,7 @@ export function AppProviders({ children }: PropsWithChildren) {
         }
       } else if (nextUserId === null && state.sessionMode === "signed_out") {
         clearAvatarBlobStore();
+        resetWorkStopReceipts();
         clearDesktopComposerDraftStorage();
         clearWebComposerDraftStorage();
       } else if (

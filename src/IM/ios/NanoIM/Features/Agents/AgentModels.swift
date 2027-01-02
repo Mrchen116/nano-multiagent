@@ -89,6 +89,10 @@ enum AgentExecutionMode: String, Codable, Sendable {
     case native, `super`
 
     var title: String { self == .native ? "Native" : "Super" }
+
+    static var superWorkerRequirement: String {
+        L("Super 需要至少一个兼容的后台引擎。请在节点设置中启用，或改用 Native。", "Super needs a compatible background engine. Enable one in node settings or switch to Native.")
+    }
 }
 
 /// Wire contracts for owner configuration and Gateway-reported capabilities.
@@ -263,22 +267,6 @@ struct AgentDraft: Equatable, Sendable {
             model_fallbacks = []
             features.removeValue(forKey: "plugin_management")
             tool_allowlist.removeAll { !Self.externalCliSupportedTools.contains($0) }
-            if execution_mode == .super, let policy = worker_policy {
-                let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
-                if allowed.isEmpty {
-                    worker_policy = nil
-                } else {
-                    let nextDefault = policy.default_runtime == "dsh"
-                        ? (allowed.contains(next) ? next : allowed[0])
-                        : policy.default_runtime
-                    let nextModels = policy.runtime_models?.filter { $0.key != "dsh" }
-                    worker_policy = AgentWorkerPolicy(
-                        allowed_runtimes: allowed,
-                        default_runtime: nextDefault,
-                        runtime_models: (nextModels?.isEmpty == false) ? nextModels : nil
-                    )
-                }
-            }
         }
     }
 
@@ -302,16 +290,7 @@ struct AgentDraft: Equatable, Sendable {
         ]
         if work_mode != "single_thread" || personal {
             body["execution_mode"] = .string(execution_mode.rawValue)
-            let effectivePolicy: AgentWorkerPolicy? = {
-                guard let policy = worker_policy else { return nil }
-                guard execution_mode == .super, isExternalCli else { return policy }
-                let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
-                guard !allowed.isEmpty else { return nil }
-                let nextDefault = policy.default_runtime == "dsh" ? (allowed.contains(main_runtime) ? main_runtime : allowed[0]) : policy.default_runtime
-                let nextModels = policy.runtime_models?.filter { $0.key != "dsh" }
-                return AgentWorkerPolicy(allowed_runtimes: allowed, default_runtime: nextDefault, runtime_models: (nextModels?.isEmpty == false) ? nextModels : nil)
-            }()
-            if let effectivePolicy, let data = try? JSONEncoder().encode(effectivePolicy), let encoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
+            if let worker_policy, let data = try? JSONEncoder().encode(worker_policy), let encoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
                 body["worker_policy"] = encoded
             } else {
                 body["worker_policy"] = .null
@@ -340,26 +319,32 @@ struct AgentDraft: Equatable, Sendable {
         return body
     }
 
+    func compatibleWorkers(_ catalog: [WorkerRuntimeCatalogItem]) -> [String] {
+        catalog.filter { $0.enabled && (main_runtime == "dsh" || $0.runtime != "dsh") }.map(\.runtime)
+    }
+
+    /// The first model edit must freeze exactly the preference shown in the summary.
+    func effectiveWorkerPolicy(catalog: [WorkerRuntimeCatalogItem]?) -> AgentWorkerPolicy? {
+        if let worker_policy { return worker_policy }
+        let enabled = compatibleWorkers(catalog ?? [])
+        guard let first = enabled.first else { return nil }
+        return AgentWorkerPolicy(allowed_runtimes: enabled, default_runtime: enabled.contains(main_runtime) ? main_runtime : first)
+    }
+
     func revokedWorkerRuntimes(capabilities: AgentCapabilities?, serverRevoked: [String] = []) -> [String] {
         guard let policy = worker_policy else { return [] }
-        let catalog = capabilities?.worker_runtimes ?? []
-        if !catalog.isEmpty {
-            var enabled = Set(catalog.filter(\.enabled).map(\.runtime))
-            if main_runtime != "dsh" {
-                enabled.remove("dsh")
-                enabled.insert(main_runtime)
-            }
+        if let catalog = capabilities?.worker_runtimes {
+            let enabled = compatibleWorkers(catalog)
             return policy.allowed_runtimes.filter { !enabled.contains($0) }
         }
-        if !serverRevoked.isEmpty {
-            let revokedSet = Set(serverRevoked)
-            return policy.allowed_runtimes.filter { revokedSet.contains($0) }
-        }
-        return []
+        return policy.allowed_runtimes.filter { serverRevoked.contains($0) || (main_runtime != "dsh" && $0 == "dsh") }
     }
 
     func workerPolicyValidationError(capabilities: AgentCapabilities?, personal: Bool = false, serverRevoked: [String] = []) -> String? {
         guard execution_mode == .super, work_mode != "single_thread" || personal else { return nil }
+        if let catalog = capabilities?.worker_runtimes, compatibleWorkers(catalog).isEmpty {
+            return AgentExecutionMode.superWorkerRequirement
+        }
         guard let policy = worker_policy else { return nil }
         if policy.allowed_runtimes.isEmpty {
             return L("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.")
@@ -368,7 +353,7 @@ struct AgentDraft: Equatable, Sendable {
         let revoked = revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevoked)
         if !revoked.isEmpty {
             let names = revoked.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: L("、", ", "))
-            return L("以下引擎已被节点停用：\(names)。请先移除已停用引擎后再保存。", "Disabled on node: \(names). Remove them before saving.")
+            return L("以下引擎已停用或与主引擎不兼容：\(names)。请先移除失效引擎后再保存。", "Disabled or incompatible: \(names). Remove them before saving.")
         }
         if !policy.allowed_runtimes.contains(policy.default_runtime) {
             return L("默认执行引擎必须在已勾选的引擎范围内。", "Default engine must be one of the enabled engines.")
@@ -457,7 +442,7 @@ struct AgentModelOption: Codable, Identifiable, Sendable {
         let model = display_name ?? name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? name
         return model + ((provider_display_name ?? provider).map { " · " + $0 } ?? "")
     }
-    struct Reasoning: Codable, Sendable { var kind: String; var `default`: String?; var levels: [String]? }
+    struct Reasoning: Codable, Sendable, Equatable { var kind: String; var `default`: String?; var levels: [String]? }
 }
 struct AgentFeature: Codable, Identifiable, Sendable {
     var key: String; var roles: [String]? = nil; var modes: [String]? = nil; var label_i18n: String; var help_i18n: String; var default_on: Bool; var available: Bool; var requires: Requirements
@@ -477,8 +462,19 @@ struct DesktopPermissions: Codable, Sendable, Equatable {
     var install_source: String? = nil
     var message: String? = nil
 
+    var isSupportedPlatform: Bool {
+        platform == "darwin" || platform == "win32"
+    }
+
     var resolvedState: String {
-        guard platform == "darwin" else { return "unsupported" }
+        guard isSupportedPlatform else { return "unsupported" }
+        if platform == "win32" {
+            if state == "needs_permissions" {
+                return available ? "ready" : "start_failed"
+            }
+            if let state, !state.isEmpty { return state }
+            return available ? "ready" : "start_failed"
+        }
         if let state, !state.isEmpty { return state }
         if available && accessibility == true && screen_recording == true { return "ready" }
         return available ? "needs_permissions" : "start_failed"
@@ -486,6 +482,14 @@ struct DesktopPermissions: Codable, Sendable, Equatable {
 
     var needsAttention: Bool {
         ["needs_permissions", "start_failed", "not_installed"].contains(resolvedState)
+    }
+
+    var needsPermissionBadge: Bool {
+        resolvedState == "needs_permissions"
+    }
+
+    var needsRecoveryBadge: Bool {
+        resolvedState == "start_failed" || resolvedState == "not_installed"
     }
 
     var displayAppName: String {

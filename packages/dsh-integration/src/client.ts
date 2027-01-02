@@ -16,6 +16,7 @@ import {load as loadYaml} from 'js-yaml';
 import {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection, type InvalidateScope} from './configuration-inspector.js';
 
+export { buildProviderPatches, isOfficialDeepSeekEndpoint, markSyncedDeepSeek, officialDeepSeek } from './provider-profiles.js';
 export { RpcError, type RpcDiagnosticData } from './rpc.js';
 export { terminateRuntimeTree } from './runtime-health.js';
 export {
@@ -25,6 +26,11 @@ export {
   resolveWorkerExecutable,
 } from './local-workers/worker-executable.js';
 export { SecretRedactionRegistry } from './credentials/redaction.js';
+export {
+  reconcileDormantDeletionOwners,
+  rollbackDormantDeletionOwner,
+  type DormantDeletionOwnersReconcileResult,
+} from './dormant-deletion-owners.js';
 
 const require = createRequire(import.meta.url);
 const integrationRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,6 +54,9 @@ export async function prepareModelProbeProfile(home: string): Promise<void> {
   // services, session restoration, tool catalog, or second conversation runtime.
   const plugins = [
     {id: 'llm', name: '@deepseek-ai/dsh-llm'},
+    {id: 'deepseek-llm-api-extensions', name: '@deepseek-ai/dsh-deepseek-llm-api-extensions'},
+    {id: 'deepseek-auth', name: '@deepseek-ai/dsh-deepseek-auth'},
+    {id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key'},
     {id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai'},
     {id: 'credentials', name: '@deepseek-ai/dsh-credentials-local'},
     {id: 'config-editor', name: '@deepseek-ai/dsh-config-editor'},
@@ -140,8 +149,8 @@ export class RuntimeClient {
       ...(watchOwner ? {NANO_CONFIGURATION_INSPECTION_OWNER_PID:String(process.pid)} : {}),
       ...(options.inspectionWorker?.startupProgress ? {NANO_INSPECTION_STARTUP_PROGRESS:'1'} : {}),
     });
-    // dsh-subprocess 0.2.2-rc.5 strips KEY_n but keeps COUNT and VALUE_n. Remove this
-    // workaround once upstream Bash handles the entire indexed Git group consistently.
+    // Keep indexed Git overrides in the native CLI environment only. Partial
+    // groups left by subprocess key filtering make even ordinary git commands fail.
     for (const key of Object.keys(bootEnv)) {
       if (/^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/.test(process.platform === 'win32' ? key.toUpperCase() : key)) delete bootEnv[key];
     }
@@ -167,8 +176,16 @@ export class RuntimeClient {
     });
     // Inspection RPC failures reject the request, so its owner can stop the whole group.
     this.rpc = RpcPeer.open('stdio', this.process.stdout, this.process.stdin, (error, source) => {
-      this.rpcDisconnect = {source, errno: (error as NodeJS.ErrnoException).code,
-        terminationRequested: !options.inspectionWorker && this.process.kill('SIGTERM')};
+      let terminationRequested = false;
+      if (!options.inspectionWorker && this.process.exitCode === null && this.process.signalCode === null) {
+        if (process.platform === 'win32' && this.process.pid) {
+          terminationRequested = true;
+          void terminateRuntimeTree(this.process.pid).catch(() => { this.process.kill('SIGTERM'); });
+        } else {
+          terminationRequested = this.process.kill('SIGTERM');
+        }
+      }
+      this.rpcDisconnect = {source, errno: (error as NodeJS.ErrnoException).code, terminationRequested};
     });
     if (this.inspector) {
       this.rpc.handle('configuration.inspect', async value => {
@@ -206,7 +223,13 @@ export class RuntimeClient {
     if (this.ownsInspector) await this.inspector?.close();
     if (this.process.exitCode === null && this.process.signalCode === null) {
       await this.rpc.request('shutdown', {}).catch(() => {});
-      this.process.kill('SIGTERM');
+      if (this.process.exitCode === null && this.process.signalCode === null) {
+        if (process.platform === 'win32' && this.process.pid) {
+          await terminateRuntimeTree(this.process.pid).catch(() => { this.process.kill('SIGTERM'); });
+        } else {
+          this.process.kill('SIGTERM');
+        }
+      }
     }
     await this.exited;
   }
@@ -384,7 +407,11 @@ export class RuntimeSupervisor {
       health?.close();
       this.ready = false;
       await markUnavailable();
-      client.process.kill('SIGTERM');
+      if (process.platform === 'win32' && client.process.pid && client.process.exitCode === null && client.process.signalCode === null) {
+        await (this.options.terminateTree ?? terminateRuntimeTree)(client.process.pid).catch(() => { client.process.kill('SIGTERM'); });
+      } else {
+        client.process.kill('SIGTERM');
+      }
       await client.exited;
       throw error;
     } finally { settleLaunch(); }

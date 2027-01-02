@@ -14,7 +14,15 @@ import {
   type WeChatWireMessage,
 } from './ilink.js';
 import { transformWeChatInboundMessage } from './inbound.js';
-import { chunkWeChatText, filterWeChatMarkdown, uploadWeChatOutboundImage } from './outbound.js';
+import {
+  chunkWeChatText,
+  filterWeChatMarkdown,
+  uploadWeChatOutboundFile,
+  uploadWeChatOutboundImage,
+  type UploadedWeChatMedia,
+  type WeChatOutboundFile,
+} from './outbound.js';
+import { RelayDeliveryError } from '../delivery-error.js';
 import { prepareWeChatState } from './state-permissions.js';
 import { WeChatQuoteStore } from './quote-store.js';
 
@@ -244,23 +252,61 @@ export class WeChatConnection {
     };
   }
 
-  /** Sends sanitized, fence-safe chunked text (and optional pre-staged images) to the bound WeChat owner. */
+  /** Sends sanitized, fence-safe chunked text (and optional pre-staged images and files) to the bound WeChat owner. */
   async send(
     chatId: string,
     text: string,
     operationId: string,
     _card?: Record<string, unknown>,
     images?: { data: Buffer; mediaType: string }[],
+    files?: WeChatOutboundFile[],
   ): Promise<string> {
     const contextToken = this.getKv('context_token');
     if (!contextToken) {
-      throw new Error('WeChat context_token unavailable: owner must send a message first');
+      throw new RelayDeliveryError(
+        'WeChat context_token unavailable: owner must send a message first',
+        'not-sent',
+        'wechat_context_token_unavailable',
+      );
     }
     const targetUser = chatId || this.wechatConfig.ownerUserId;
     const filtered = filterWeChatMarkdown(text);
     const chunks = chunkWeChatText(filtered);
-    let lastMessageId = '';
 
+    // Phase 1: encrypt and upload all images and files before dispatching any chat message.
+    const uploadedImages: UploadedWeChatMedia[] = [];
+    const uploadedFiles: Array<{ file: WeChatOutboundFile; uploaded: UploadedWeChatMedia }> = [];
+    try {
+      for (const img of images ?? []) {
+        uploadedImages.push(
+          await uploadWeChatOutboundImage({
+            data: img.data,
+            toUserId: targetUser,
+            ...this.botSession(this.abortController?.signal),
+          }),
+        );
+      }
+      for (const file of files ?? []) {
+        uploadedFiles.push({
+          file,
+          uploaded: await uploadWeChatOutboundFile({
+            data: file.data,
+            toUserId: targetUser,
+            ...this.botSession(this.abortController?.signal),
+          }),
+        });
+      }
+    } catch (error) {
+      if (error instanceof RelayDeliveryError) throw error;
+      throw new RelayDeliveryError(
+        error instanceof Error && error.message ? error.message : 'WeChat media upload failed before sending',
+        'not-sent',
+        'wechat_upload_failed',
+      );
+    }
+
+    // Phase 2: dispatch text chunks, image items, and file items with deterministic client IDs.
+    let lastMessageId = '';
     const sendItem = (clientId: string, item: WeChatMessageItem) => sendWeChatItem({
       ...this.botSession(this.abortController?.signal),
       toUserId: targetUser,
@@ -279,12 +325,7 @@ export class WeChatConnection {
       rememberSent(clientId, sent.message_id, chunk);
     }
 
-    for (const [index, img] of (images ?? []).entries()) {
-      const uploaded = await uploadWeChatOutboundImage({
-        data: img.data,
-        toUserId: targetUser,
-        ...this.botSession(this.abortController?.signal),
-      });
+    for (const [index, uploaded] of uploadedImages.entries()) {
       const clientId = this.deterministicClientId(operationId, 'image', index);
       const sent = await sendItem(clientId, {
         type: WeChatItemType.IMAGE,
@@ -298,6 +339,24 @@ export class WeChatConnection {
         },
       });
       rememberSent(clientId, sent.message_id, '[图片]');
+    }
+
+    for (const [index, { file, uploaded }] of uploadedFiles.entries()) {
+      const clientId = this.deterministicClientId(operationId, 'file', index);
+      const sent = await sendItem(clientId, {
+        type: WeChatItemType.FILE,
+        file_item: {
+          media: {
+            encrypt_query_param: uploaded.encryptQueryParam,
+            aes_key: uploaded.aesKeyBase64,
+            encrypt_type: 1,
+          },
+          file_name: file.fileName,
+          md5: uploaded.rawMd5,
+          len: String(uploaded.plaintextSize),
+        },
+      });
+      rememberSent(clientId, sent.message_id, `[文件: ${file.fileName}]`);
     }
 
     return lastMessageId || this.deterministicClientId(operationId, 'empty', 0);

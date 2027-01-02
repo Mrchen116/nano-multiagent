@@ -62,12 +62,12 @@ describe("statusOf", () => {
 });
 
 describe("AgentRow on desktop", () => {
-  it("shows display name, agent id, and the owning device label on the second line", () => {
+  it("shows display name and the owning device label without exposing raw technical agent_id", () => {
     renderRow();
 
     const row = screen.getByRole("button", { name: "Planner" });
     expect(within(row).getByText("Planner")).toBeInTheDocument();
-    expect(within(row).getByText("agent-1")).toBeInTheDocument();
+    expect(within(row).queryByText("agent-1")).not.toBeInTheDocument();
     expect(within(row).getByText("mac-mini")).toBeInTheDocument();
   });
 
@@ -94,7 +94,6 @@ describe("AgentRow on desktop", () => {
     );
     let row = screen.getByRole("button", { name: "Planner" });
     expect(within(row).getByText("Planner")).toHaveClass("text-im-text");
-    expect(within(row).getByText("agent-1")).toHaveClass("text-im-text-muted");
     expect(within(row).getByText("mac-mini")).toHaveClass("text-im-text-muted");
     unmount();
 
@@ -103,7 +102,6 @@ describe("AgentRow on desktop", () => {
     );
     row = screen.getByRole("button", { name: "Planner" });
     expect(within(row).getByText("Planner")).toHaveClass("text-im-text");
-    expect(within(row).getByText("agent-1")).toHaveClass("text-im-text-muted");
     expect(within(row).getByText("mac-mini")).toHaveClass("text-im-text-muted");
   });
 
@@ -147,8 +145,8 @@ describe("AgentRow on desktop", () => {
 
     const row = screen.getByRole("button", { name: "Planner" });
     expect(row).toHaveClass("outline", "outline-1");
-    expect(row.style.background).toBe("var(--im-accent-soft)");
-    expect(row.style.outlineColor).toBe("var(--im-accent-border)");
+    expect(row.style.background).toBe("var(--im-tint)");
+    expect(row.style.outlineColor).toBe("var(--im-tint-border)");
   });
 
   it("invokes onSelect with the agent id", async () => {

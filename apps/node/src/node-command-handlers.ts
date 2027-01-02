@@ -1,3 +1,6 @@
+import {verifyDesktopResult} from './desktop-operation.js';
+import { SecretRequests, rejectSecretEcho } from './node-secrets.js';
+import { normalizeCustomAcpWorkerProbe, normalizeCustomAcpWorkerUpsert } from '@nano/product-contracts';
 import {
   isCurrentSkillUsage,
   nodeCommands,
@@ -5,6 +8,7 @@ import {
   type NodeParams,
   type NodeReply,
 } from '@nano/product-contracts/node-rpc';
+import { GmailAuthorization } from './gmail-authorization.js';
 import { type AgentSignatures } from './agent-signatures.js';
 import { type ThreadTitleHandler } from './thread-titles.js';
 import { dispatchNodeCommand } from './node-rpc.js';
@@ -27,8 +31,8 @@ import {
   type PersonalAssistantRuntime,
   type ProactiveCoordinator,
 } from '@nano/personal-assistant';
-import { ensureDesktopDriverRunning } from '@nano/cli-runtime';
-import { type AgentConfiguration } from '@nano/product-contracts';
+import { ensureDesktopDriverRunning, isSupportedDesktopPlatform } from '@nano/cli-runtime';
+import { isAbsoluteWorkspacePath, workspacePathPlatformForRuntime, type AgentConfiguration } from '@nano/product-contracts';
 import { handleNodeAgentRoleRequest } from './agent-role.js';
 import { type WorkerCatalog } from './worker-catalog-service.js';
 
@@ -95,6 +99,11 @@ export function createNodeCommands(services: CommandServices) {
     applyNodeAcpWorkerDelete,
   } = workers;
   const config = configuration.value;
+  const gmail = new GmailAuthorization(channelKey, grant =>
+    grant.owner_id === config.node.user_id && grant.node_id === config.node.node_id
+    && relay.ready && relay.registration?.node_epoch === grant.node_epoch
+    && Date.parse(grant.expires_at) > Date.now() - relay.clockSkewMs
+    && agents.some(agent => agent.agentId === grant.agent_id && agent.mode === 'global'));
   function handleConfiguration(kind: 'create' | 'apply', input: NodeParams<'agent.create'>) {
     return operations.handle(kind, input).catch((error) => {
       reportError(error);
@@ -111,7 +120,53 @@ export function createNodeCommands(services: CommandServices) {
   function scheduleJobs(agentId: string) {
     return runtime.product.request('schedule.command', { agentId, action: 'jobs' });
   }
+  const secrets = new SecretRequests(channelKey,relay,config.node);
+  const upgrade = {error_code:'credential_upgrade_required',message:'Update your client to submit credentials.'};
   const handlers: NodeHandlers = {
+    'node.secret.challenge': () => secrets.issue(),
+    'node.setup.sealed': request => secrets.run('model',request,async values => {
+      const {input,submission} = request;
+      if (input.operation_id && input.operation_id!==submission.operation_id) throw new Error('Operation changed');
+      const login = input.action==='login' || input.action==='status';
+      if (login ? !values.reply_key : !values.api_key?.trim()) throw new Error('Missing credential');
+      const candidate=nodeCommands['node.setup.request'].input.parse({...input,...(!login && {api_key:values.api_key})});
+      const result = await modelSetup.handle(candidate,login);
+      if (!result.protected_login || !result.operation || !login) return result;
+      const {id,state} = result.operation;
+      const fields = Object.fromEntries(Object.entries(result.operation).filter(
+        ([k,v])=>['code','url','message'].includes(k) && typeof v==='string',
+      )) as Record<string,string>;
+      return {...result,operation:{id,state},reply_envelope:channelKey.sealSecret('model-reply',fields,
+        {operation_id:submission.operation_id,node_id:config.node.node_id,id},values.reply_key)};
+    }),
+    'node.browser.sealed': request => secrets.run('browser',request,async values => {
+      if (!values.token) throw new Error('Missing credential');
+      try {
+        return await handleNodeBrowserRequest(browserPairingFile(configPath,config.node),{...request.input,token:values.token});
+      } catch (err) {
+        if (err instanceof BrowserPairingRequestError) return {error:{code:err.code,message:err.message}};
+        throw err;
+      }
+    }),
+    'node.acp_workers.probe.sealed': request => secrets.run('acp-probe',request,async values=>{
+      const input = normalizeCustomAcpWorkerProbe({...request.input,env_updates:JSON.parse(values.env_updates)});
+      const probe = await probeNodeAcpWorker(input);
+      return {probe:rejectSecretEcho(probe,input.env_updates?.map(item=>item.value) ?? [])};
+    }),
+    'node.acp_workers.upsert.sealed': request => secrets.run('acp-upsert',request,async values=>{
+      const {runtime_id,...publicInput} = request.input;
+      const {input} = normalizeCustomAcpWorkerUpsert(runtime_id,{...publicInput,env_updates:JSON.parse(values.env_updates)});
+      try {
+        const result = await applyNodeAcpWorkerUpsert(runtime_id,input);
+        return rejectSecretEcho(result,input.env_updates?.map(item=>item.value) ?? []);
+      } catch (error) {
+        const code=error && typeof error==='object' && 'error_code' in error ? error.error_code : undefined;
+        if (typeof code==='string' && ['invalid_acp_worker','invalid_worker_runtimes','acp_worker_probe_failed'].includes(code)) {
+          return rejectSecretEcho({error_code:code,message:error instanceof Error ? error.message : 'Unable to save worker'},input.env_updates?.map(item=>item.value) ?? []);
+        }
+        throw error;
+      }
+    }),
     'node.runtime.verify': (input) => verification.handle(input),
     'agent.runtime.restart': (input, context) => recoverAssistant(input, context.deadlineAt),
     'agent.runtime.reconnect': (input, context) => recoverAssistant(input, context.deadlineAt),
@@ -154,6 +209,7 @@ export function createNodeCommands(services: CommandServices) {
       }
     },
     'node.acp_workers.probe': async (input) => {
+      if (channelKey.secretPolicy==='sealed-only' && input.env_updates?.some(item=>item.value!==null)) return upgrade;
       try {
         const probe = await probeNodeAcpWorker({
           runtime_id: input.runtime_id,
@@ -175,6 +231,7 @@ export function createNodeCommands(services: CommandServices) {
       }
     },
     'node.acp_workers.upsert': async (input) => {
+      if (channelKey.secretPolicy==='sealed-only' && input.env_updates?.some(item=>item.value!==null)) return upgrade;
       try {
         return await applyNodeAcpWorkerUpsert(input.runtime_id, {
           display_name: input.display_name,
@@ -214,9 +271,18 @@ export function createNodeCommands(services: CommandServices) {
     },
     'agent.prompt.preview.request': (input, context, reply) => capabilityRequests.preview(input, context, reply),
     'node.prompt.preview.request': (input, context, reply) => capabilityRequests.preview(input, context, reply),
-    'node.approval.resolve': (input) => ({
-      inherited_approval_rules: configuration.inheritedApproval(resolve(input.workspace_root)).rules,
-    }),
+    'node.approval.resolve': (input) => {
+      const workspaceRoot = input.workspace_root.trim();
+      if (!isAbsoluteWorkspacePath(workspaceRoot, workspacePathPlatformForRuntime(process.platform))) {
+        return {
+          error_code: 'workspace_path_invalid',
+          message: `Workspace path must be an absolute path on this node: ${input.workspace_root}`,
+        };
+      }
+      return {
+        inherited_approval_rules: configuration.inheritedApproval(resolve(workspaceRoot)).rules,
+      };
+    },
     'node.plugins.request': async (input) => {
       try {
         if (!config.agents.some((agent) => agent.agent_id === input.agent_id))
@@ -282,8 +348,9 @@ export function createNodeCommands(services: CommandServices) {
       return { deleted: result?.deleted === true };
     },
     'node.setup.request': (input) =>
-      modelSetup.handle(input).catch(() => ({ error_code: 'setup_invalid', message: 'Model setup is unavailable' })),
+      channelKey.secretPolicy==='sealed-only' && (input.api_key || input.action==='login') ? upgrade : modelSetup.handle(input).catch(() => ({ error_code: 'setup_invalid', message: 'Model setup is unavailable' })),
     'node.browser.request': async (input) => {
+      if (channelKey.secretPolicy==='sealed-only' && input.action==='pair') return upgrade;
       try {
         return await handleNodeBrowserRequest(browserPairingFile(configPath, config.node), input);
       } catch (err) {
@@ -291,19 +358,23 @@ export function createNodeCommands(services: CommandServices) {
         return { error_code: 'browser_unavailable', message: 'Browser pairing is unavailable' };
       }
     },
+    'node.desktop.verify': async input => ({
+      verified:input.owner_id===config.node.user_id && input.node_epoch===relay.registration?.node_epoch &&
+        await verifyDesktopResult(input,config.llm.providers.map(p=>p.name)),
+    }),
     'node.desktop_control.ensure': async (input) => {
       const platform =
         process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
           ? process.platform
           : 'other';
-      if (platform !== 'darwin') {
+      if (!isSupportedDesktopPlatform(platform)) {
         return {
           desktop_permissions: { platform, available: false, state: 'unsupported' as const },
           recovered: false,
         };
       }
       try {
-        const result = await ensureDesktopDriverRunning(AbortSignal.timeout(10_000), {
+        const result = await ensureDesktopDriverRunning(AbortSignal.timeout(12_000), {
           repair: input.repair ?? true,
           timeoutMs: 4_000,
         });
@@ -311,7 +382,7 @@ export function createNodeCommands(services: CommandServices) {
       } catch (error) {
         return {
           desktop_permissions: {
-            platform: 'darwin' as const,
+            platform,
             available: false,
             state: 'start_failed' as const,
             app_name: 'Cua Driver',
@@ -321,7 +392,13 @@ export function createNodeCommands(services: CommandServices) {
         };
       }
     },
+    'node.wechat.setup.sealed.request': async (input) => {
+      if (!channelKey.secretPolicy || input.owner_id !== config.node.user_id || input.node_id !== config.node.node_id ||
+          !agents.some(agent => agent.agentId === input.agent_id)) return {state:'failed',error_code:'wechat_setup_invalid'};
+      return wechatLogin.handleSealed(input,channelKey).catch(() => ({state:'failed' as const,error_code:'wechat_setup_failed'}));
+    },
     'node.wechat.setup.request': async (input) => {
+      if (channelKey.secretPolicy === 'sealed-only') return {state:'failed',error_code:'credential_upgrade_required'};
       if (!agents.some((agent) => agent.agentId === input.agent_id)) {
         return {
           state: 'failed' as const,
@@ -329,16 +406,17 @@ export function createNodeCommands(services: CommandServices) {
           message: 'Agent does not exist on this node',
         };
       }
-      return wechatLogin.handle(input).catch((error) => ({
+      return wechatLogin.handle(input).catch(() => ({
         state: 'failed' as const,
         error_code: 'wechat_setup_failed',
-        message: error instanceof Error ? error.message : 'WeChat QR setup failed',
+        message: 'WeChat QR setup failed',
       }));
     },
     'node.distill.prompt.request': (input) =>
       history.distill(input).catch((error) => ({ error_code: 'runtime_unavailable', message: String(error) })),
     'session.fork.request': (input) => history.fork(input),
     'agent.work.stop': (input) => tasks.stopWork(input).catch(() => ({ status: 'pending' as const })),
+    'agent.work.interrupt_turn': (input) => tasks.interruptTurn(input).catch(() => ({status:'pending' as const})),
     'agent.work.cancel': (input) => tasks.cancelActiveWork(input).catch(() => ({ status: 'pending' as const })),
     'node.work.query': async (input) => {
       if (input.owner_id !== config.node.user_id) return { ok: false as const, error: 'unauthorized' as const };
@@ -363,6 +441,9 @@ export function createNodeCommands(services: CommandServices) {
       return nodeCommands['task.execution.state'].result.parse(result);
     },
     'task.wait.validate': (input) => paRuntime.validateTaskWait(input).catch((error) => ({ error: String(error) })),
+    'node.event_source.gmail.begin': input => gmail.begin(input),
+    'node.event_source.gmail.finish': input => gmail.finish(input),
+    'node.event_source.reseal': input => managedEventSources.reseal(input),
     'node.event_source.retry': (input) => managedEventSources.retry(input.agent_id, input.source_id),
     'node.credential.handoff': async (input) => {
       if (!runtime.availableFor(input.agent_id)) {
@@ -437,8 +518,18 @@ export function createNodeCommands(services: CommandServices) {
     },
   };
   function dispatch(command: keyof NodeHandlers, payload: Record<string, unknown>): Promise<void> {
-    return dispatchNodeCommand(command, payload, handlers, config.node.node_id, (type, result) =>
-      relay.request(type, result),
+    return dispatchNodeCommand(
+      command,
+      payload,
+      handlers,
+      config.node.node_id,
+      (type, result) => relay.request(type, result),
+      {
+        clockSkewMs: relay.clockSkewMs,
+        onDiagnostic: (event) => {
+          process.stderr.write(`${JSON.stringify(event)}\n`);
+        },
+      },
     );
   }
 

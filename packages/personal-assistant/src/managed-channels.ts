@@ -1,3 +1,4 @@
+import {channelSecretAad} from '@nano/product-contracts/node-rpc';
 import {gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from '@nano/product-contracts/im-chat-http';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,7 +7,13 @@ import { ChannelKey, type ProtocolFrame } from '@nano/channels';
 export type ManagedChannelProvider = ManagedGatewayChannel['provider'];
 export type ManagedStatusReport =
   | string
-  | { state: string; code?: string; message?: string };
+  | {
+      state: string;
+      code?: string;
+      message?: string;
+      diagnosticsState?: 'ok' | 'limited' | 'unknown';
+      checks?: Record<string, unknown>[];
+    };
 
 export type ManagedChannel=ManagedGatewayChannel;
 export type ChannelManifest=GatewayChannelManifest;
@@ -33,6 +40,7 @@ interface Options {
   remove(agentId: string, provider?: ManagedChannelProvider): void;
   purgeChannel?(info: { channelId: string; agentId: string; provider: ManagedChannelProvider }): Promise<void> | void;
   retired?(agentId: string): boolean;
+  onRevoke?(): Promise<void>;
   onError(error: unknown): void;
 }
 
@@ -56,7 +64,7 @@ function expectedFingerprint(item: ManagedChannel): string | undefined {
 }
 
 function hasRequiredSecret(provider: ManagedChannelProvider, secret: Record<string, string>): boolean {
-  return provider === 'feishu' ? Boolean(secret.app_secret) : Boolean(secret.bot_token);
+  return Object.keys(secret).length === 1 && !!(provider === 'feishu' ? secret.app_secret : secret.bot_token)?.trim();
 }
 
 /** Owns encrypted desired state and a durable FIFO of generation-scoped control receipts. */
@@ -111,6 +119,28 @@ export class ManagedChannels {
     this.put('manifest', { request_id: randomUUID(), owner_id: this.options.ownerId, node_id: this.options.nodeId, manifest_revision: 0, channels: items, removals: [] });
   }
 
+  private open(owner: string, item: ManagedChannel) {
+    if (item.credential_envelope.version === 2) {
+      return this.options.key.openSecret('channel',item.credential_envelope,channelSecretAad(owner,item));
+    }
+    const {node_id,agent_id,channel_id,provider,credential_revision} = item;
+    return this.options.key.open(item.credential_envelope,{owner_id:owner,node_id,agent_id,channel_id,provider,credential_revision});
+  }
+
+  private bootstrapItems(cached?: ChannelManifest): ManagedChannel[] {
+    if (!cached) return [];
+    const decoded = this.prepare(cached);
+    if (!this.options.key.secretPolicy) {
+      if (cached.channels.some(item => item.credential_envelope.version === 2)) throw new Error('Channel recovery requires an updated team server');
+      return cached.channels;
+    }
+    // The central manifest starts its own revision history. Keep the local generation until acknowledged.
+    return cached.channels.map(item => {
+      const first = {...item,credential_revision:1};
+      return {...first,credential_envelope:this.options.key.sealSecret('channel',decoded.get(item.channel_id)!,channelSecretAad(cached.owner_id,first))};
+    });
+  }
+
   /** Opens cached credentials for a specific channel so node-side rebind flows can inspect local state. */
   openCachedChannel(
     channelId: string,
@@ -119,16 +149,10 @@ export class ManagedChannels {
   ): { channel: ManagedChannel; secret: Record<string, string> } | undefined {
     const cached = this.get<ChannelManifest>('manifest');
     const item = cached?.channels.find(c => c.channel_id === channelId && c.agent_id === agentId && c.provider === provider);
-    if (!item || !cached) return undefined;
+    if (!item || !cached || cached.owner_id !== this.options.ownerId || cached.node_id !== this.options.nodeId ||
+        item.node_id !== cached.node_id || !this.options.hasAgent(agentId) || this.options.retired?.(agentId)) return undefined;
     try {
-      const secret = this.options.key.open(item.credential_envelope, {
-        owner_id: cached.owner_id,
-        node_id: cached.node_id,
-        agent_id: item.agent_id,
-        channel_id: item.channel_id,
-        provider: item.provider,
-        credential_revision: item.credential_revision,
-      });
+      const secret = this.open(cached.owner_id,item);
       return { channel: item, secret };
     } catch {
       return undefined;
@@ -163,8 +187,8 @@ export class ManagedChannels {
       if (frame.type === 'channels.bootstrap.request') {
         if (frame.payload.node_id !== this.options.nodeId || frame.payload.owner_id !== this.options.ownerId) throw new Error('Channel bootstrap owner mismatch');
         const cached = this.get<ChannelManifest>('manifest');
-        const result = await this.options.relay.request('channels.bootstrap', { request_id: frame.payload.request_id, node_id: this.options.nodeId, items: cached?.channels ?? [] });
-        if (result.payload.manifest) await this.apply(gatewayChannelManifest.parse(result.payload.manifest));
+        const result = await this.options.relay.request('channels.bootstrap', { request_id: frame.payload.request_id, node_id: this.options.nodeId, items: this.bootstrapItems(cached) });
+        if (result.payload.manifest) await this.apply(gatewayChannelManifest.parse(result.payload.manifest),true,true);
       }
       if (frame.type === 'channel.reconcile') await this.apply(gatewayChannelManifest.parse(frame.payload));
       if (frame.type === 'channel.reconnect') {
@@ -203,14 +227,7 @@ export class ManagedChannels {
       ) {
         throw new Error('Channel manifest item invalid');
       }
-      const secret = this.options.key.open(item.credential_envelope, {
-        owner_id: manifest.owner_id,
-        node_id: manifest.node_id,
-        agent_id: item.agent_id,
-        channel_id: item.channel_id,
-        provider: item.provider,
-        credential_revision: item.credential_revision,
-      });
+      const secret = this.open(manifest.owner_id,item);
       if (!hasRequiredSecret(item.provider, secret)) throw new Error('Channel credentials missing');
       decoded.set(item.channel_id, secret);
       agentProviders.add(pairKey);
@@ -218,15 +235,45 @@ export class ManagedChannels {
     return decoded;
   }
 
-  private async apply(manifest: ChannelManifest, report = true): Promise<void> {
+  private async apply(manifest: ChannelManifest, report = true, bootstrap = false): Promise<void> {
     if (this.closed || this.revoked) return;
     const previous = this.get<ChannelManifest>('manifest');
-    if (previous && manifest.manifest_revision < previous.manifest_revision) return;
+    if (!bootstrap && previous && manifest.manifest_revision < previous.manifest_revision) return;
     if (this.options.retired) {
       manifest = { ...manifest, channels: manifest.channels.filter(item => !this.options.retired?.(item.agent_id)) };
     }
     // Validate every envelope before replacing any working connection or persisted desired state.
-    const decoded = this.prepare(manifest);
+    let decoded: Map<string, Record<string,string>>;
+    try {
+      decoded = this.prepare(manifest);
+    } catch (error) {
+      if (report && manifest.node_id === this.options.nodeId && manifest.owner_id === this.options.ownerId) {
+        // A malformed replacement cannot keep a separately disabled or removed listener authorized.
+        if (previous) {
+          const retained: ManagedChannel[] = [];
+          for (const item of previous.channels) {
+            const next = manifest.channels.find(candidate => candidate.channel_id === item.channel_id);
+            const sameTarget = next && next.node_id === item.node_id && next.agent_id === item.agent_id &&
+              next.provider === item.provider && next.provider_identity_revision === item.provider_identity_revision &&
+              (item.provider !== 'wechat' || next.config.base_url === item.config.base_url) &&
+              next.provider_identity_fingerprint === item.provider_identity_fingerprint &&
+              expectedFingerprint(next) === item.provider_identity_fingerprint;
+            if (sameTarget && next.enabled) retained.push(item);
+            else {
+              await this.drop(item.channel_id);
+              if (next) retained.push({...item,enabled:false});
+            }
+          }
+          this.put('manifest',{...previous,channels:retained});
+        }
+        this.enqueue('channel.reconcile.result', {
+          request_id:manifest.request_id, node_id:manifest.node_id, manifest_revision:manifest.manifest_revision,
+          outcome:'retryable_failed', failures:[{error_code:'channel_credentials_invalid',error_message:'Channel configuration could not be verified.'}],
+          applied_channel_ids:[], removal_outcomes:[],
+        });
+      }
+      throw error;
+    }
     this.put('manifest', manifest);
 
     for (const [id, instance] of [...this.instances.entries()]) {
@@ -334,6 +381,10 @@ export class ManagedChannels {
     const code = typeof report === 'string' ? report : (report.code ?? report.state);
     const label = instance.channel.provider === 'wechat' ? 'WeChat' : 'Feishu';
     const message = typeof report === 'string' ? `${label} ${report}` : (report.message ?? `${label} ${rawState}`);
+    const diagnosticsState = typeof report === 'string'
+      ? (rawState === 'ready' ? 'ok' : 'unknown')
+      : (report.diagnosticsState ?? (rawState === 'ready' ? 'ok' : 'unknown'));
+    const checks = typeof report === 'string' ? [] : (report.checks ?? []);
     const sequence = ++instance.sequence;
     this.enqueue('channel.status', {
       ...this.scope(instance.channel),
@@ -341,10 +392,10 @@ export class ManagedChannels {
       status_sequence: sequence,
       instance_started: sequence === 1,
       connection_state: rawState === 'ready' ? 'connected' : rawState,
-      diagnostics_state: rawState === 'ready' ? 'ok' : 'unknown',
+      diagnostics_state: diagnosticsState,
       status_code: code,
       status_message: message,
-      checks: [],
+      checks,
     });
   }
 
@@ -431,6 +482,7 @@ export class ManagedChannels {
   revoke(): Promise<void> {
     this.revoked = true;
     const task = this.chain.then(async () => {
+      await this.options.onRevoke?.();
       const cached = this.closed ? undefined : this.get<ChannelManifest>('manifest');
       for (const id of [...this.instances.keys()]) {
         await this.drop(id);

@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import '../../../i18n';
 import type { Conversation, Message } from '../chat-types';
+import { readComposerSnapshot, setComposerText } from './composer-test-helpers';
 import { MessagePane } from './message-pane';
 const conversation={id:'reply-chat',title:'Assistant',type:'direct',participants:[],participant_ids:[],created_at:'2026-01-01T00:00:00Z',is_pinned:false,is_muted:false,unread_count:0} as unknown as Conversation;
 const original:Message={id:'original',conversation_id:conversation.id,sender:{type:'agent',id:'a',display_name:'Assistant'},sender_type:'agent',sender_user_id:'agent-user',content:'第二点：先验证再交付',attachments:[],created_at:'2026-01-01T00:00:00Z',delivery_status:'completed',permission_requests:[]};
@@ -15,9 +16,9 @@ it('clears the quoted reply at 0ms on send, preserves it on the failed optimisti
   render(<MemoryRouter><MessagePane conversation={conversation} messages={[original]} mentionCandidates={[]} onSend={onSend}/></MemoryRouter>);
   fireEvent.click(screen.getByTestId('message-reply-original'));
   expect(screen.getByTestId('composer-reply')).toHaveTextContent(original.content);
-  const input=screen.getByRole('textbox');fireEvent.change(input,{target:{value:'展开这个'}});
+  const input=screen.getByRole('textbox');setComposerText(input,'展开这个');
   fireEvent.click(screen.getByRole('button',{name:'Send'}));
-  expect(input).toHaveValue('');
+  expect(readComposerSnapshot(input).draft).toBe('');
   expect(screen.queryByTestId('composer-reply')).toBeNull();
   await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(1));
   const retryBtn = await screen.findByRole('button',{name:/Retry|重试/i});
@@ -165,11 +166,11 @@ it('keeps right-aligned persisted and optimistic quoted user bubbles on the defi
   // Optimistic quoted vs plain short user replies must match their respective DOM hierarchies.
   fireEvent.click(screen.getByTestId('message-reply-original'));
   const input = screen.getByRole('textbox');
-  fireEvent.change(input, { target: { value: '嗯' } });
+  setComposerText(input, '嗯');
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
 
-  fireEvent.change(input, { target: { value: '哦' } });
+  setComposerText(input, '哦');
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
 

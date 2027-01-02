@@ -98,14 +98,8 @@ try {
     Set-Content "$workerPackage/finish" 'finish'
     $null = Wait-For 'update to finish' { !(Get-ScheduledTask -TaskPath '\' -TaskName $updateName -ErrorAction SilentlyContinue) }
 
-    # Reject seed write failure before replacing the private installation, then retry.
-    $descriptor = Get-Content -Raw (Join-Path $release 'desktop-win32-x64.json') | ConvertFrom-Json
-    $cacheBlock = Join-Path $env:CREWDEN_DESKTOP_HOME "cache/$($descriptor.app.sha256)-$($descriptor.app.name)"
-    New-Item -ItemType Directory $cacheBlock | Out-Null
-    Install-Or-Uninstall $official -expectFailure
-    if (!(Test-Path "$bin/seed-archives/$policy") -or
-        (Get-Content -Raw "$conn/.desktop-active.json" | ConvertFrom-Json).sha256 -ne $privatePtr.sha256) { throw 'Failed overwrite lost the selected private release' }
-    Remove-Item -LiteralPath $cacheBlock
+    # Overwrite stops the private shell and replaces seed-archives/policy without running
+    # --prepare-seed inside Inno Setup (Setup children inherit RedirectionGuard).
     Install-Or-Uninstall $official
     if (!$privateShell.HasExited) { throw 'Overwrite left private shell running' }
     foreach ($dir in @((Join-Path $bin 'seed-archives'), $env:CREWDEN_DESKTOP_HOME)) {
@@ -115,14 +109,45 @@ try {
             throw "Stale or missing policy in $dir"
         }
     }
+
+    # Verify seed write failure inside the launched shell keeps the previous active pointer
+    # intact and recovers cleanly on retry once the obstruction is removed.
+    $descriptor = Get-Content -Raw (Join-Path $release 'desktop-win32-x64.json') | ConvertFrom-Json
+    $cacheBlock = Join-Path $env:CREWDEN_DESKTOP_HOME "cache/$($descriptor.app.sha256)-$($descriptor.app.name)"
+    New-Item -ItemType Directory $cacheBlock | Out-Null
+    $shell = Start-Process $exe -ArgumentList '--headless-host' -PassThru
+    $failed = Wait-For 'seed write failure state' {
+        if ($shell.HasExited) { throw "Shell exited unexpectedly with $($shell.ExitCode)" }
+        $statePath = Join-Path $env:CREWDEN_DESKTOP_HOME 'host-state.json'
+        if (Test-Path $statePath) {
+            try {
+                $s = Get-Content -Raw $statePath | ConvertFrom-Json
+                if ($s.pid -eq $shell.Id -and $s.port -and $s.reload_token) {
+                    $status = Invoke-RestMethod -TimeoutSec 2 `
+                        -Headers @{ 'x-crewden-reload-token' = $s.reload_token } `
+                        -Uri "http://127.0.0.1:$($s.port)/desktop/internal/status"
+                    if ($status.seed_error) { return @{ state = $s; status = $status } }
+                }
+            } catch {}
+        }
+    } 120
+    if ($failed.state.ready -or $failed.status.ready) {
+        throw 'Shell unexpectedly reported ready after seed write failure'
+    }
+    if ((Get-Content -Raw "$conn/.desktop-active.json" | ConvertFrom-Json).sha256 -ne $privatePtr.sha256) {
+        throw 'Failed seed unpack overwrote the previous active pointer'
+    }
+    Remove-Item -LiteralPath $cacheBlock
+    $retryLoopback = "http://127.0.0.1:$($failed.state.port)"
+    $null = Invoke-WebRequest "$retryLoopback/desktop/bootstrap?nonce=$($failed.state.boot_nonce)" -UseBasicParsing -SessionVariable retryWeb
+    $null = Invoke-RestMethod "$retryLoopback/desktop/v1/seed/retry" -WebSession $retryWeb -Method Post
+    $null = Wait-Ready $shell
+
     $active = Get-Content -Raw "$conn/.desktop-active.json" | ConvertFrom-Json
     $manifest = Get-Content -Raw (Join-Path $release 'manifest.desktop-win32-x64.json') | ConvertFrom-Json
     if ($active.sha256 -eq $privatePtr.sha256 -or $active.sha256 -ne $manifest.sha256) { throw 'Bound task still selects the private release' }
     $options = & "$($active.version_root)/runtime/node.exe" --input-type=module -e "import {pathToFileURL} from 'node:url'; const r=await import(pathToFileURL(process.argv[1])); console.log(JSON.stringify(await r.loadTrustedReleaseOptions()))" "$($active.version_root)/apps/node/lib/release.js"
     if ($LASTEXITCODE -ne 0 -or $options -ne '{}') { throw "Unexpected official release trust options: $options" }
-
-    $shell = Start-Process $exe -ArgumentList '--headless-host' -PassThru
-    $null = Wait-Ready $shell
     $gateway = Wait-For 'bound official gateway' {
         $file = Join-Path $conn '.gateway-state.json'
         if (Test-Path $file) {

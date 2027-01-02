@@ -1,6 +1,8 @@
 # AGENTS.md
 
-nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`apps/node` 管理用户节点，`packages/personal-assistant` 持有产品路由与交付，`apps/im-server` 提供独立中心服务，Web/原生 iOS 客户端保留在 `src/IM/`。产品入口见 [README.md](README.md)，跨包架构见 [SPEC.md](SPEC.md)。
+Crewden 是本项目的产品名，个人助手（PA）是产品中的角色。`nano-multiagent` 是仓库名，`@nano/*`、`nano-*` 和 `~/.nanoassistant/` 等技术标识保持原样。
+
+本项目是使用 DSH 执行运行时的多节点个人助手项目。`apps/node` 管理用户节点，`packages/personal-assistant` 持有产品路由与交付，`apps/im-server` 提供独立中心服务，Web/原生 iOS 客户端保留在 `src/IM/`。产品入口见 [README.md](README.md)，跨包架构见 [SPEC.md](SPEC.md)。
 
 ## 架构红线
 
@@ -28,7 +30,7 @@ nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`a
 | 模型可见信息及其选择、注入、加载、更新与恢复 | [Agent Context Engineering](docs/development/agent-context-engineering.md) |
 | 启动、观察、排障和恢复 current 系统 | [docs/operations/](docs/operations/README.md) |
 | change unit 目录、文件归属和归档 | [docs/changes/README.md](docs/changes/README.md) |
-| 前端产品取舍、平台验收与 reviewer runbook | [Nano 前端体验与验收](docs/development/frontend-experience.md) |
+| 前端产品取舍、平台验收与 reviewer runbook（视觉风格定位与用色纪律见 [产品原则](docs/product/web-im-principles.md#crewden-的视觉风格)） | [Nano 前端体验与验收](docs/development/frontend-experience.md) |
 | 真实产品试用场景和归因实例 | [Nano 产品试用](docs/development/product-tryout.md) |
 | 测试和验收证据、日志的入口与保存约束 | [Nano Evidence](docs/development/evidence.md) |
 | Agent 评测集、物化方法和实验协议 | [evals/README.md](evals/README.md) |

@@ -135,6 +135,16 @@ CREATE TABLE IF NOT EXISTS conversation_participants (
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS conversation_user_hidden (
+    conversation_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    hidden_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, user_id),
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS conversation_user_hidden_by_user
+    ON conversation_user_hidden(user_id, conversation_id);
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL,
@@ -593,7 +603,7 @@ CREATE TABLE IF NOT EXISTS pa_agent_creations (
  binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id),
  request_key TEXT NOT NULL, node_id TEXT NOT NULL, agent_id TEXT NOT NULL,
  operation_id TEXT NOT NULL UNIQUE, source_message_id TEXT NOT NULL,
- configuration_json TEXT NOT NULL, created_at TEXT NOT NULL,
+ configuration_json TEXT NOT NULL, created_at TEXT NOT NULL, direct_chat_id TEXT DEFAULT '',
  PRIMARY KEY(binding_id,request_key)
 );
 CREATE TABLE IF NOT EXISTS conversation_participation_history (
@@ -679,7 +689,7 @@ BEGIN
     CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
       THEN json_extract(m.system_notice_json,'$.actor.type')='agent' AND json_extract(m.system_notice_json,'$.actor.id')=b.agent_id
       ELSE u.username='agent:'||b.agent_id END)
- AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed','inbound_media_rejected'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
    OR EXISTS (
@@ -938,7 +948,10 @@ CREATE TABLE IF NOT EXISTS agent_deletions (
   operation_id TEXT UNIQUE NOT NULL, request_id TEXT NOT NULL,
   owner_id TEXT NOT NULL, node_id TEXT NOT NULL, node_epoch INTEGER NOT NULL,
   revision INTEGER NOT NULL, profile_version INTEGER NOT NULL, workspace_json TEXT,
-  state TEXT NOT NULL, error_detail TEXT
+  state TEXT NOT NULL, error_detail TEXT,
+  purged INTEGER NOT NULL DEFAULT 0,
+  failure_stage TEXT,
+  auto_stopped INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS agent_deletions_node ON agent_deletions(node_id,state);
 CREATE TABLE IF NOT EXISTS deleted_agent_work_links (
@@ -1151,6 +1164,14 @@ CREATE TABLE IF NOT EXISTS agent_credential_wakeups (
 );
 CREATE INDEX IF NOT EXISTS agent_credential_wakeups_pending ON agent_credential_wakeups(agent_id, node_id, state, lifecycle_revision);
 
+-- Survives consumption and expiry of the state so late OAuth exchanges cannot win.
+CREATE TABLE IF NOT EXISTS gmail_authorization_heads (
+  source_id TEXT PRIMARY KEY REFERENCES agent_event_sources(source_id) ON DELETE CASCADE,
+  state_digest TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  grant_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS oauth_pending_states (
   state_token TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -1216,13 +1237,14 @@ CREATE TABLE IF NOT EXISTS auth_oauth_states (
   state_hash TEXT PRIMARY KEY,
   provider TEXT NOT NULL CHECK(provider IN ('google','github')),
   intent TEXT NOT NULL CHECK(intent IN ('login','link')),
-  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios','desktop')),
   code_verifier TEXT,
   user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   return_to TEXT,
   invite_code TEXT,
   locale TEXT NOT NULL DEFAULT 'en',
   nonce_hash TEXT,
+  desktop_nonce TEXT,
   expires_at INTEGER NOT NULL,
   consumed_at INTEGER,
   created_at INTEGER NOT NULL
@@ -1231,7 +1253,7 @@ CREATE TABLE IF NOT EXISTS auth_oauth_states (
 CREATE TABLE IF NOT EXISTS auth_oauth_exchanges (
   code_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios','desktop')),
   is_new_user INTEGER NOT NULL DEFAULT 0,
   return_to TEXT,
   expires_at INTEGER NOT NULL,
@@ -1345,3 +1367,32 @@ CREATE TABLE IF NOT EXISTS agent_signatures (
   attempts INTEGER NOT NULL DEFAULT 0,
   retry_at INTEGER NOT NULL DEFAULT 0
 );
+
+-- The creator's PA cannot decide its own proposal. Only IM holds the
+-- immutable input and the generation against which approval was requested.
+CREATE TABLE IF NOT EXISTS pa_delegated_operations (
+ id TEXT PRIMARY KEY, binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL, request_key TEXT NOT NULL, operation TEXT NOT NULL,
+ owner_guard TEXT NOT NULL, lifecycle_revision INTEGER NOT NULL, node_epoch INTEGER NOT NULL,
+ args_json TEXT NOT NULL, snapshot_json TEXT NOT NULL, progress_json TEXT NOT NULL DEFAULT '{}',
+ message_id TEXT UNIQUE, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+ card_json TEXT NOT NULL, result_json TEXT, expires_at TEXT, created_at TEXT NOT NULL,
+ UNIQUE(binding_id, request_key), UNIQUE(binding_id,source_id,operation,args_json)
+);
+
+-- Only the human owner's history projection survives deletion of a PA binding.
+CREATE TABLE IF NOT EXISTS pa_operation_history (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ card_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pa_reconnect_attempts (
+ binding_id TEXT NOT NULL REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
+ agent_id TEXT NOT NULL, source_id TEXT NOT NULL, profile_version INTEGER NOT NULL,
+ node_id TEXT NOT NULL, verification_code TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(binding_id,agent_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS pa_interrupt_by_source ON pa_delegated_operations(binding_id,source_id)
+  WHERE operation='work.interrupt_turn';

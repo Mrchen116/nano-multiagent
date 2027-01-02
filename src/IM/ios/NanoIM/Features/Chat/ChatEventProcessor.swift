@@ -86,6 +86,9 @@ extension ChatStore {
             previews.invalidateMessagePreviews()
             directory.contactsChanged(event.contact_delta)
             if event.contact_delta == nil { _ = try? await client.session.updateUser() }
+            if event.contact_delta == nil || !(event.contact_delta?.removed_user_ids.isEmpty ?? true) {
+                NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
+            }
             return
         }
         if ["team.settings_changed", "team.join_requests_changed"].contains(event.event_type) {
@@ -142,6 +145,16 @@ extension ChatStore {
                 guard token == epoch, !Task.isCancelled else { return }
                 if advanced { journal.dirtyChats.insert(chat); journal.needsList = true; scheduleRefresh() }
             }
+            return
+        }
+        if event.event_type == "conversation.hidden" {
+            if let chat { await conversationUpdates.applyHidden(chat) }
+            return
+        }
+        if event.event_type == "conversation.unhidden" {
+            if let chat { inbox.setInspectedHidden(false, for: chat) }
+            journal.needsList = true
+            scheduleRefresh()
             return
         }
         if event.event_type == "conversation.membership_changed" || event.event_type == "conversation.deleted" {
@@ -243,6 +256,9 @@ extension ChatStore {
         if event.event_type == "message.reconciled", let chat, let id = data["message_id"].stringValue {
             previews.invalidateMessagePreviews(conversationID: chat, messageID: id)
         }
+        if let chat, let id = data["message_id"].stringValue, let operation = event.paOperationUpdate {
+            history.updateOperation(in: chat, messageID: id, operation: operation)
+        }
         var convergedOwnEchoInPlace = false
         if event.event_type == "message.created",
            let chat,
@@ -264,7 +280,12 @@ extension ChatStore {
         }
         if let chat, !convergedOwnEchoInPlace { journal.dirtyChats.insert(chat) }
         let hasLoadedList = inbox.listPhase != .loadingFirst || !inbox.conversations.isEmpty || inbox.inspectedConversation != nil
-        if ChatEventProcessor.shouldRefreshConversationList(for: event, hasLoadedList: hasLoadedList) {
+        let isRunningPlaceholderForUnlisted =
+            event.event_type == "message.created"
+            && data["delivery_status"].stringValue == "running"
+            && chat != nil
+            && !inbox.conversations.contains(where: { $0.id == chat })
+        if !isRunningPlaceholderForUnlisted && ChatEventProcessor.shouldRefreshConversationList(for: event, hasLoadedList: hasLoadedList) {
             journal.needsList = true
         }
         let receiptsChangedForSelectedChat = event.event_type == "message.receipts_changed" && chat != nil && chat == selectedID

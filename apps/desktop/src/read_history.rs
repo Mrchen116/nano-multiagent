@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const LIMIT: u64 = 32_000_000;
 const CHATS: usize = 20;
@@ -173,6 +174,7 @@ impl Header {
     }
 }
 
+#[derive(Clone)]
 struct Snapshot {
     file: PathBuf,
     header: Header,
@@ -185,6 +187,59 @@ fn invalid(detail: &str) -> io::Error {
 }
 fn round_up(n: u64, block: u64) -> u64 {
     n.div_ceil(block) * block
+}
+
+#[cfg(windows)]
+fn fs_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::borrow::Cow;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    let raw = path.as_os_str();
+    let utf16_len = raw.encode_wide().count();
+    if utf16_len <= 240 || raw.to_string_lossy().starts_with(r"\\?\") {
+        return Cow::Borrowed(path);
+    }
+    let mut prefix_str: Option<OsString> = None;
+    let mut parts: Vec<OsString> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Verbatim(_) | Prefix::VerbatimUNC(..) | Prefix::VerbatimDisk(_) => {
+                    return Cow::Borrowed(path);
+                }
+                Prefix::Disk(drive) => {
+                    prefix_str = Some(OsString::from(format!(r"\\?\{}:", drive as char)));
+                }
+                Prefix::UNC(server, share) => {
+                    let mut pfx = OsString::from(r"\\?\UNC\");
+                    pfx.push(server);
+                    pfx.push("\\");
+                    pfx.push(share);
+                    prefix_str = Some(pfx);
+                }
+                Prefix::DeviceNS(_) => return Cow::Borrowed(path),
+            },
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(seg) => parts.push(seg.to_os_string()),
+        }
+    }
+    let Some(mut out) = prefix_str else {
+        return Cow::Borrowed(path);
+    };
+    for part in parts {
+        out.push("\\");
+        out.push(part);
+    }
+    Cow::Owned(PathBuf::from(out))
+}
+
+#[cfg(not(windows))]
+fn fs_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(path)
 }
 
 #[cfg(unix)]
@@ -241,7 +296,7 @@ mod volume {
         ) -> i32;
     }
     pub(super) fn allocated(path: &Path) -> io::Result<u64> {
-        let file = File::open(path)?;
+        let file = File::open(fs_path(path))?;
         let mut info = std::mem::MaybeUninit::<StandardInfo>::uninit();
         // FILE_INFO_BY_HANDLE_CLASS::FileStandardInfo = 1.
         if unsafe {
@@ -259,7 +314,8 @@ mod volume {
         Ok(info.allocation.max(info.eof) as u64)
     }
     pub(super) fn allocation_unit(path: &Path) -> io::Result<u64> {
-        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let resolved = fs_path(path);
+        let wide: Vec<_> = resolved.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut volume = vec![0_u16; 32768];
         let (mut sectors, mut bytes, mut free, mut total) = (0, 0, 0, 0);
         if unsafe { GetVolumePathNameW(wide.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) }
@@ -294,11 +350,11 @@ fn private_file(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
+    opts.open(fs_path(path))
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+    match fs::remove_file(fs_path(path)) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         result => result,
     }
@@ -310,7 +366,7 @@ impl Snapshot {
         if size > LIMIT {
             return Err(invalid("oversized history file"));
         }
-        let mut handle = File::open(&file)?;
+        let mut handle = File::open(fs_path(&file))?;
         let mut prefix = [0; 4];
         handle.read_exact(&mut prefix)?;
         let len = u32::from_le_bytes(prefix) as usize;
@@ -337,7 +393,7 @@ impl Snapshot {
     }
 
     fn entries(&self, filter: impl Fn(&Row) -> bool) -> io::Result<Vec<(Entry, u64)>> {
-        let mut file = File::open(&self.file)?;
+        let mut file = File::open(fs_path(&self.file))?;
         self.header
             .rows
             .iter()
@@ -363,6 +419,30 @@ impl Snapshot {
             })
             .collect()
     }
+
+    fn texts_match(&self, entries: &[&Entry]) -> io::Result<bool> {
+        let mut file = File::open(fs_path(&self.file))?;
+        let mut buf = Vec::new();
+        for entry in entries {
+            let Some(row) = self.header.rows.iter().find(|r| r.id == entry.id) else {
+                return Ok(false);
+            };
+            buf.resize(row.len as usize, 0);
+            file.seek(SeekFrom::Start(self.data_start + u64::from(row.start)))?;
+            file.read_exact(&mut buf)?;
+            if buf.as_slice() != entry.text.as_bytes() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+struct IndexCache {
+    files: Vec<Snapshot>,
+    total_size: u64,
+    max_clock: u64,
+    dir_modified: Option<SystemTime>,
 }
 
 pub(crate) struct Store {
@@ -370,26 +450,152 @@ pub(crate) struct Store {
     token: String,
     // Retain a failed deletion intent in memory if the volume could not even create its marker.
     pending: Option<String>,
+    index: Option<IndexCache>,
+    #[cfg(test)]
+    inventory_scans: usize,
+    #[cfg(test)]
+    file_writes: usize,
 }
 
 pub(crate) struct Scope {
     origin: String,
     prefix: String,
+    legacy_prefix: String,
 }
 
 impl Scope {
     pub fn new(origin: &str, user: &str) -> Self {
-        let origin = format!("{}.", sha256_hex(origin.as_bytes()));
-        let prefix = format!("{}{}.", origin, sha256_hex(user.as_bytes()));
-        Self { origin, prefix }
+        let origin_hash = sha256_hex(origin.as_bytes());
+        let user_hash = sha256_hex(user.as_bytes());
+        // DEC-W01: compact `<origin16>.<user16>.<conv24>.chat` (63 chars) avoids Windows MAX_PATH.
+        let origin = format!("{}.", &origin_hash[..16]);
+        let prefix = format!("{}{}.", origin, &user_hash[..16]);
+        let legacy_prefix = format!("{origin_hash}.{user_hash}.");
+        Self {
+            origin,
+            prefix,
+            legacy_prefix,
+        }
     }
     fn filename(&self, conversation: &str) -> String {
         format!(
             "{}{}.chat",
             self.prefix,
+            &sha256_hex(conversation.as_bytes())[..24]
+        )
+    }
+    fn legacy_filename(&self, conversation: &str) -> String {
+        format!(
+            "{}{}.chat",
+            self.legacy_prefix,
             sha256_hex(conversation.as_bytes())
         )
     }
+}
+
+fn segment_matches(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
+}
+
+/// Match both compact 63-char (`<16>.<16>.<24>.chat`) and legacy 199-char (`<64>.<64>.<64>.chat`)
+/// history filenames against origin, identity, conversation, or empty-string prefixes.
+fn matches_history_prefix(file_name: &str, prefix: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".chat") else {
+        return false;
+    };
+    if prefix.is_empty() || file_name.starts_with(prefix) {
+        return true;
+    }
+    let mut f_parts = stem.split('.');
+    let (Some(fo), Some(fu), Some(fc), None) =
+        (f_parts.next(), f_parts.next(), f_parts.next(), f_parts.next())
+    else {
+        return false;
+    };
+    if let Some(p_stem) = prefix.strip_suffix(".chat") {
+        let mut p_parts = p_stem.split('.');
+        matches!(
+            (p_parts.next(), p_parts.next(), p_parts.next(), p_parts.next()),
+            (Some(po), Some(pu), Some(pc), None)
+                if segment_matches(fo, po) && segment_matches(fu, pu) && segment_matches(fc, pc)
+        )
+    } else if let Some(trimmed) = prefix.strip_suffix('.') {
+        let mut p_parts = trimmed.split('.');
+        match (p_parts.next(), p_parts.next(), p_parts.next()) {
+            (Some(po), None, None) => segment_matches(fo, po),
+            (Some(po), Some(pu), None) => segment_matches(fo, po) && segment_matches(fu, pu),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+fn effective_id_order<'a>(rows: &[Row], ids: impl DoubleEndedIterator<Item = &'a str>) -> Vec<&'a str> {
+    let existing: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    for id in ids.rev() {
+        if existing.contains(id) && seen.insert(id) {
+            order.push(id);
+        }
+    }
+    order.reverse();
+    order
+}
+
+fn seen_order_unchanged(rows: &[Row], effective_ids: &[&str]) -> bool {
+    if effective_ids.is_empty() {
+        return true;
+    }
+    let effective_set: HashSet<&str> = effective_ids.iter().copied().collect();
+    let max_untouched = rows
+        .iter()
+        .filter(|r| !effective_set.contains(r.id.as_str()))
+        .map(|r| r.seen)
+        .max()
+        .unwrap_or(0);
+    let mut prev = max_untouched;
+    for id in effective_ids {
+        let Some(seen) = rows.iter().find(|r| r.id == *id).map(|r| r.seen) else {
+            return false;
+        };
+        if seen <= prev {
+            return false;
+        }
+        prev = seen;
+    }
+    true
+}
+
+fn is_strictly_most_recent(files: &[Snapshot], idx: usize) -> bool {
+    idx == 0 && (files.len() == 1 || files[0].header.recent() > files[1].header.recent())
+}
+
+fn row_matches_entry_metadata(row: &Row, entry: &Entry) -> bool {
+    row.id == entry.id
+        && row.root_id == entry.root_id
+        && row.author == entry.author
+        && row.sender_user_id == entry.sender_user_id
+        && row.sender_type == entry.sender_type
+        && row.created_at == entry.created_at
+        && row.position == entry.position
+        && row.len as usize == entry.text.len()
+}
+
+fn find_conversation_index(
+    files: &[Snapshot],
+    filename: &str,
+    legacy_filename: &str,
+) -> Option<usize> {
+    files
+        .iter()
+        .position(|s| s.file.file_name().and_then(|n| n.to_str()) == Some(filename))
+        .or_else(|| {
+            files
+                .iter()
+                .position(|s| s.file.file_name().and_then(|n| n.to_str()) == Some(legacy_filename))
+        })
 }
 
 impl Store {
@@ -398,6 +604,11 @@ impl Store {
             dir,
             token: random_hex_token(16),
             pending: None,
+            index: None,
+            #[cfg(test)]
+            inventory_scans: 0,
+            #[cfg(test)]
+            file_writes: 0,
         }
     }
 
@@ -407,6 +618,29 @@ impl Store {
 
     fn invalidate(&mut self) {
         self.token = random_hex_token(16);
+    }
+
+    fn invalidate_index(&mut self) {
+        self.index = None;
+    }
+
+    fn current_dir_modified(&self) -> Option<SystemTime> {
+        fs::metadata(fs_path(&self.dir))
+            .ok()
+            .and_then(|m| m.modified().ok())
+    }
+
+    fn rebuild_index_from(&mut self, mut files: Vec<Snapshot>) {
+        files.sort_by_key(|file| std::cmp::Reverse(file.header.recent()));
+        let total_size = files.iter().map(|s| s.size).sum();
+        let max_clock = files.first().map(|s| s.header.recent()).unwrap_or(0);
+        let dir_modified = self.current_dir_modified();
+        self.index = Some(IndexCache {
+            files,
+            total_size,
+            max_clock,
+            dir_modified,
+        });
     }
 
     fn ensure_dir(&self) -> io::Result<()> {
@@ -420,17 +654,15 @@ impl Store {
         }
         #[cfg(not(unix))]
         {
-            fs::create_dir_all(&self.dir)
+            fs::create_dir_all(fs_path(&self.dir))
         }
     }
 
     fn erase_matching(&self, prefix: &str) -> io::Result<()> {
-        for item in self.dir.read_dir()? {
+        for item in fs::read_dir(fs_path(&self.dir))? {
             let item = item?;
             let name = item.file_name();
-            if name.to_string_lossy().ends_with(".chat")
-                && name.to_string_lossy().starts_with(prefix)
-            {
+            if matches_history_prefix(&name.to_string_lossy(), prefix) {
                 remove(&item.path())?;
             }
         }
@@ -444,11 +676,16 @@ impl Store {
     }
 
     fn mark(&mut self, prefix: &str) -> io::Result<()> {
-        if self.pending.as_deref() == Some(prefix) && self.marker().exists() { return Ok(()); }
-        self.pending = Some(prefix.to_owned());
         let marker = self.marker();
+        if self.pending.as_deref() == Some(prefix) && fs_path(&marker).exists() {
+            return Ok(());
+        }
+        self.pending = Some(prefix.to_owned());
         let mut file = match private_file(&marker) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => OpenOptions::new().write(true).truncate(true).open(marker)?,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(fs_path(&marker))?,
             result => result?,
         };
         // An empty or partially written marker is recovered by clearing all histories.
@@ -463,36 +700,59 @@ impl Store {
     }
 
     fn recover(&mut self) -> io::Result<()> {
-        match fs::metadata(&self.dir) {
+        match fs::metadata(fs_path(&self.dir)) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
+                self.invalidate_index();
                 return self.unmark();
             }
-            result => {
-                result?;
+            Ok(meta) if !meta.is_dir() => {
+                self.invalidate_index();
+                return Err(io::Error::new(
+                    ErrorKind::NotADirectory,
+                    "history cache path is not a directory",
+                ));
             }
+            Err(e) => {
+                self.invalidate_index();
+                return Err(e);
+            }
+            Ok(_) => {}
         }
-        remove(&self.dir.join(TEMP))?;
-        match fs::read(self.marker()) {
+        let temp = self.dir.join(TEMP);
+        if fs_path(&temp).exists() {
+            self.invalidate_index();
+            remove(&temp)?;
+        }
+        match fs::read(fs_path(&self.marker())) {
             Ok(bytes) => {
+                self.invalidate_index();
                 let prefix: String = serde_json::from_slice(&bytes).unwrap_or_default();
                 self.erase_matching(&prefix)?;
                 self.unmark()
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 if let Some(prefix) = self.pending.clone() {
+                    self.invalidate_index();
                     self.mark(&prefix)?;
                     self.erase_matching(&prefix)?;
                     self.unmark()?;
                 }
                 Ok(())
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                self.invalidate_index();
+                Err(e)
+            }
         }
     }
 
-    fn inventory(&self) -> io::Result<Vec<Snapshot>> {
+    fn inventory(&mut self) -> io::Result<Vec<Snapshot>> {
+        #[cfg(test)]
+        {
+            self.inventory_scans += 1;
+        }
         let mut list = Vec::new();
-        let entries = match self.dir.read_dir() {
+        let entries = match fs::read_dir(fs_path(&self.dir)) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(list),
             result => result?,
         };
@@ -517,6 +777,22 @@ impl Store {
         Ok(list)
     }
 
+    fn ensure_index(&mut self) -> io::Result<&IndexCache> {
+        let dir_modified = self.current_dir_modified();
+        let valid = match &self.index {
+            Some(cache) if cache.dir_modified.is_some() => cache.dir_modified == dir_modified,
+            Some(cache) if cache.files.is_empty() && dir_modified.is_none() => {
+                !fs_path(&self.dir).exists()
+            }
+            _ => false,
+        };
+        if !valid {
+            let files = self.inventory()?;
+            self.rebuild_index_from(files);
+        }
+        Ok(self.index.as_ref().expect("index populated"))
+    }
+
     /// Count physical usage independently of opening a damaged snapshot or completing a deletion.
     pub fn usage(&self) -> io::Result<u64> {
         let mut total = match allocated(&self.marker()) {
@@ -524,7 +800,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => 0,
             Err(e) => return Err(e),
         };
-        let entries = match self.dir.read_dir() {
+        let entries = match fs::read_dir(fs_path(&self.dir)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(total),
             Err(e) if e.kind() == ErrorKind::NotADirectory => return Ok(total + allocated(&self.dir)?),
@@ -536,16 +812,15 @@ impl Store {
 
     pub fn state(&mut self, scope: &Scope) -> io::Result<(u64, Vec<Conversation>)> {
         self.recover()?;
-        let files = self.inventory()?;
-        let total = files.iter().map(|s| s.size).sum();
-        let active = files
-            .into_iter()
+        let cache = self.ensure_index()?;
+        let total = cache.total_size;
+        let active = cache
+            .files
+            .iter()
             .filter(|s| {
                 s.file
                     .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with(&scope.prefix)
+                    .is_some_and(|n| matches_history_prefix(&n.to_string_lossy(), &scope.prefix))
             })
             .map(|s| s.header.summary())
             .collect();
@@ -559,7 +834,24 @@ impl Store {
         root: Option<&str>,
     ) -> io::Result<(Vec<Entry>, Vec<Topic>)> {
         self.recover()?;
-        let file = match Snapshot::open(self.dir.join(scope.filename(id))) {
+        let primary_name = scope.filename(id);
+        let (opened, used_legacy) = match Snapshot::open(self.dir.join(&primary_name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (
+                Snapshot::open(self.dir.join(scope.legacy_filename(id))),
+                true,
+            ),
+            other => (other, false),
+        };
+        if used_legacy {
+            if let Some(cache) = &self.index {
+                if cache.files.iter().any(|s| {
+                    s.file.file_name().and_then(|n| n.to_str()) == Some(primary_name.as_str())
+                }) {
+                    self.invalidate_index();
+                }
+            }
+        }
+        let file = match opened {
             Ok(file) if !file.header.suspended => file,
             Ok(_) => return Ok((vec![], vec![])),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok((vec![], vec![])),
@@ -579,7 +871,7 @@ impl Store {
     }
 
     pub fn forget_origin(&mut self, storage_key: &str) -> io::Result<()> {
-        let origin_prefix = format!("{}.", sha256_hex(storage_key.as_bytes()));
+        let origin_prefix = format!("{}.", &sha256_hex(storage_key.as_bytes())[..16]);
         let result = self.erase(&origin_prefix);
         if result.is_err() { self.mark("")?; }
         result
@@ -587,8 +879,9 @@ impl Store {
 
     fn erase(&mut self, prefix: &str) -> io::Result<()> {
         self.invalidate();
+        self.invalidate_index();
         self.recover()?;
-        if !self.dir.exists() {
+        if !fs_path(&self.dir).exists() {
             return Ok(());
         }
         self.mark(prefix)?;
@@ -608,7 +901,7 @@ impl Store {
             if intent.is_some() { self.mark("")?; }
             return Err(error);
         }
-        let marked = intent.filter(|_| self.dir.exists());
+        let marked = intent.filter(|_| fs_path(&self.dir).exists());
         if let Some(prefix) = &marked { self.mark(prefix)?; }
         let result = self.apply_ready(scope, action);
         if marked.is_some() && result.is_ok() { self.unmark()?; }
@@ -622,7 +915,7 @@ impl Store {
         }
         if matches!(action, Action::ForgetOrigin) {
             self.erase(&scope.origin)?;
-            return Ok(self.inventory()?.iter().map(|f| f.size).sum());
+            return Ok(self.ensure_index()?.total_size);
         }
         let id = match &action {
             Action::Read {
@@ -641,18 +934,149 @@ impl Store {
             _ => unreachable!(),
         };
         let filename = scope.filename(id);
+        let legacy_filename = scope.legacy_filename(id);
         let target = self.dir.join(&filename);
-        let mut files = self.inventory()?;
-        let previous_total = files.iter().map(|s| s.size).sum();
-        let mut clock = files.first().map(|s| s.header.recent()).unwrap_or(0);
-        let current = files
-            .iter()
-            .position(|s| s.file == target)
-            .map(|idx| files.remove(idx));
+
+        // Fast-path idempotent no-op checks using the in-memory index before reading full bodies.
+        let mut needs_reload = false;
+        {
+            let cache = self.ensure_index()?;
+            let previous_total = cache.total_size;
+            let current_idx = find_conversation_index(&cache.files, &filename, &legacy_filename);
+            match &action {
+                Action::Touch { message_ids, .. } => {
+                    let Some(idx) = current_idx else {
+                        return Ok(previous_total);
+                    };
+                    let current = &cache.files[idx];
+                    if current.header.suspended {
+                        return Ok(previous_total);
+                    }
+                    let effective = effective_id_order(
+                        &current.header.rows,
+                        message_ids.iter().map(String::as_str),
+                    );
+                    if effective.is_empty() {
+                        return Ok(previous_total);
+                    }
+                    let is_canonical = current
+                        .file
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        == Some(filename.as_str());
+                    if is_canonical
+                        && is_strictly_most_recent(&cache.files, idx)
+                        && seen_order_unchanged(&current.header.rows, &effective)
+                    {
+                        return Ok(previous_total);
+                    }
+                }
+                Action::Read {
+                    messages,
+                    role,
+                    title,
+                    revision,
+                    ..
+                } => {
+                    let valid_messages: Vec<&Entry> = messages
+                        .iter()
+                        .filter(|e| {
+                            !e.id.is_empty()
+                                && !e.text.trim().is_empty()
+                                && entry_size(e) < LIMIT
+                        })
+                        .collect();
+                    match current_idx {
+                        None => {
+                            if valid_messages.is_empty() {
+                                return Ok(previous_total);
+                            }
+                        }
+                        Some(idx) => {
+                            let current = &cache.files[idx];
+                            if current.header.suspended || *revision < current.header.revision {
+                                return Ok(previous_total);
+                            }
+                            if *revision != current.header.revision || *role != current.header.role {
+                                let old_size = current.size;
+                                self.erase(&filename)?;
+                                return Ok(previous_total - old_size);
+                            }
+                            let is_canonical = current
+                                .file
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                == Some(filename.as_str());
+                            if valid_messages.is_empty()
+                                && is_canonical
+                                && current.header.title == *title
+                            {
+                                return Ok(previous_total);
+                            }
+                            if !valid_messages.is_empty()
+                                && is_canonical
+                                && current.header.title == *title
+                                && is_strictly_most_recent(&cache.files, idx)
+                                && valid_messages.iter().all(|e| {
+                                    current
+                                        .header
+                                        .rows
+                                        .iter()
+                                        .find(|r| r.id == e.id)
+                                        .is_some_and(|r| row_matches_entry_metadata(r, e))
+                                })
+                            {
+                                let effective = effective_id_order(
+                                    &current.header.rows,
+                                    valid_messages.iter().map(|e| e.id.as_str()),
+                                );
+                                if seen_order_unchanged(&current.header.rows, &effective) {
+                                    match current.texts_match(&valid_messages) {
+                                        Ok(true) => return Ok(previous_total),
+                                        Ok(false) => {}
+                                        Err(e) if e.kind() == ErrorKind::NotFound => {
+                                            needs_reload = true;
+                                        }
+                                        Err(e) => return Err(e),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if needs_reload {
+            self.invalidate_index();
+        }
+
+        let (mut files, previous_total, mut clock, current, loaded_rows) = loop {
+            let had_cache = self.index.is_some();
+            let cache = self.ensure_index()?;
+            let previous_total = cache.total_size;
+            let clock = cache.max_clock;
+            let mut files = cache.files.clone();
+            let current = find_conversation_index(&files, &filename, &legacy_filename)
+                .map(|idx| files.remove(idx));
+            if let Some(s) = &current {
+                match s.entries(|_| true) {
+                    Ok(rows) => break (files, previous_total, clock, current, Some(rows)),
+                    Err(e) if e.kind() == ErrorKind::NotFound && had_cache => {
+                        self.invalidate_index();
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                break (files, previous_total, clock, None, None);
+            }
+        };
+        let old_file = current.as_ref().map(|s| s.file.clone());
         let old_size = current.as_ref().map(|s| s.size).unwrap_or(0);
 
-        let (mut header, mut rows) = if let Some(s) = &current {
-            (s.header.clone(), s.entries(|_| true)?)
+        let (mut header, mut rows) = if let (Some(s), Some(rows)) = (&current, loaded_rows) {
+            (s.header.clone(), rows)
         } else if let Action::Read {
             title,
             role,
@@ -811,6 +1235,9 @@ impl Store {
             return Ok(previous_total - old_size);
         }
 
+        // Drop cached index before mutating disk so any partial IO failure triggers a clean rescan.
+        self.invalidate_index();
+
         // Always leave a block for revocation intent, even when the current write has no marker.
         let new_size = round_up(bytes.len() as u64, block);
         let mut others_size = previous_total - old_size;
@@ -822,7 +1249,11 @@ impl Store {
             others_size -= oldest.size;
         }
         if others_size + block + old_size + new_size > LIMIT {
-            remove(&target)?;
+            if let Some(ref old) = old_file {
+                remove(old)?;
+            } else {
+                remove(&target)?;
+            }
         }
         let staging = self.dir.join(TEMP);
         {
@@ -840,16 +1271,38 @@ impl Store {
         {
             // Measure the exact peak from the filesystem, with the old snapshot, marker
             // and fully written staging file all still present when space allowed it.
-            let peak = self.dir.read_dir()?.try_fold(0_u64, |sum, e| {
+            let peak = fs::read_dir(fs_path(&self.dir))?.try_fold(0_u64, |sum, e| {
                 Ok::<_, io::Error>(sum + allocated(&e?.path())?)
             })?;
-            let peak = peak + if self.marker().exists() { allocated(&self.marker())? } else { 0 };
+            let peak = peak
+                + if fs_path(&self.marker()).exists() {
+                    allocated(&self.marker())?
+                } else {
+                    0
+                };
             assert!(peak <= LIMIT, "history directory peaked at {peak} bytes");
         }
-        crate::file_io::rename_with_retry(&staging, &target)?;
+        crate::file_io::rename_with_retry(&fs_path(&staging), &fs_path(&target))?;
+        if let Some(old) = old_file {
+            if old.file_name() != target.file_name() {
+                remove(&old)?;
+            }
+        }
         if protected {
             self.unmark()?;
         }
+        #[cfg(test)]
+        {
+            self.file_writes += 1;
+        }
+        let header_len = u32::from_le_bytes(bytes[..4].try_into().expect("4-byte header prefix"));
+        files.push(Snapshot {
+            file: target,
+            header,
+            data_start: 4 + u64::from(header_len),
+            size: actual,
+        });
+        self.rebuild_index_from(files);
         Ok(others_size + actual)
     }
 }
@@ -935,291 +1388,9 @@ fn encode_bounded(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "read_history_tests.rs"]
+mod tests;
 
-    fn entry(id: usize, root: Option<&str>) -> Entry {
-        Entry {
-            id: id.to_string(),
-            root_id: root.map(String::from),
-            author: "Reader".into(),
-            sender_user_id: None,
-            sender_type: None,
-            text: format!("visible text {id}"),
-            created_at: "2026-01-01".into(),
-            position: id as i64,
-        }
-    }
-
-    fn observed(id: &str, messages: Vec<Entry>) -> Action {
-        Action::Read {
-            conversation_id: id.into(),
-            title: format!("Chat {id}"),
-            role: Role::Member,
-            revision: 0,
-            messages,
-        }
-    }
-
-    fn directory_usage(dir: &Path) -> u64 {
-        dir.read_dir()
-            .unwrap()
-            .map(|e| allocated(&e.unwrap().path()).unwrap())
-            .sum()
-    }
-
-    #[test]
-    fn legacy_rows_gain_author_identity_on_reconcile_and_keep_it_after_restart() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("read-history");
-        let scope = Scope::new("https://im.example", "reader");
-        let mut store = Store::new(dir.clone());
-        store.apply(&scope, observed("room", vec![entry(1, None), entry(2, Some("1"))])).unwrap();
-        let mut reopened = Store::new(dir.clone());
-        let mut reply = serde_json::to_value(&reopened.read(&scope, "room", Some("1")).unwrap().0[0]).unwrap();
-        assert!(reply.get("sender_user_id").is_none() && reply.get("sender_type").is_none());
-        reply["sender_user_id"] = "agent-user".into();
-        reply["sender_type"] = "agent".into();
-        let action = serde_json::from_value(serde_json::json!({
-            "action":"reconcile", "conversation_id":"room", "role":"member", "revision":0,
-            "dissolved":false, "queried_ids":["2"], "messages":[reply]
-        })).unwrap();
-        reopened.apply(&scope, action).unwrap();
-        let mut after = Store::new(dir);
-        assert_eq!(serde_json::to_value(&after.read(&scope, "room", Some("1")).unwrap().0[0]).unwrap(), reply);
-        assert_eq!(after.read(&scope, "room", None).unwrap().0, vec![entry(1, None)]);
-    }
-
-    #[test]
-    fn old_last_read_time_does_not_expire_main_or_thread_text_on_reopen() {
-        use std::time::{Duration, SystemTime};
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("read-history");
-        let scope = Scope::new("https://im.example", "reader");
-        let main = entry(1,None);
-        let reply = entry(2,Some("1"));
-        let mut store = Store::new(dir.clone());
-        store.apply(&scope,observed("room",vec![main.clone(),reply.clone()])).unwrap();
-        drop(store);
-        let then = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
-        File::options().write(true).open(dir.join(scope.filename("room"))).unwrap()
-            .set_times(fs::FileTimes::new().set_accessed(then).set_modified(then)).unwrap();
-        let mut reopened = Store::new(dir);
-        assert_eq!(reopened.read(&scope,"room",None).unwrap().0, vec![main]);
-        assert_eq!(reopened.read(&scope,"room",Some("1")).unwrap().0, vec![reply]);
-    }
-
-    #[test]
-    fn unreadable_cache_keeps_a_revocation_across_restart() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("read-history");
-        let scope = Scope::new("https://example.test", "person");
-        let mut store = Store::new(dir.clone());
-        store.apply(&scope, observed("chat",vec![entry(1,None)])).unwrap();
-        // Make only the cache inaccessible while leaving the host profile writable.
-        let saved = tmp.path().join("parked");
-        fs::rename(&dir,&saved).unwrap();
-        fs::write(&dir,b"broken directory").unwrap();
-        assert!(store.forget_identity(&scope).is_err());
-        assert!(store.marker().exists());
-        drop(store);
-        fs::remove_file(&dir).unwrap();
-        fs::rename(&saved,&dir).unwrap();
-        let mut reopened = Store::new(dir);
-        assert!(reopened.read(&scope,"chat",None).unwrap().0.is_empty());
-    }
-
-    #[test]
-    fn history_shares_chat_and_scope_limits_preserving_recently_viewed_topic() {
-        let temp = tempfile::tempdir().unwrap();
-        let a = Scope::new("https://im.example", "alice");
-        let b = Scope::new("https://elsewhere.example", "bob");
-        let mut store = Store::new(temp.path().join("history"));
-        let chat = "chat";
-        // The only remaining reply remains navigable after the main timeline root is evicted.
-        store
-            .apply(
-                &a,
-                observed(
-                    chat,
-                    (1..=50)
-                        .map(|id| entry(id, (id == 2).then_some("1")))
-                        .collect(),
-                ),
-            )
-            .unwrap();
-        store
-            .apply(
-                &a,
-                Action::Touch {
-                    conversation_id: chat.into(),
-                    message_ids: vec!["2".into()],
-                },
-            )
-            .unwrap();
-        store
-            .apply(&a, observed(chat, vec![entry(51, None), entry(51, None)]))
-            .unwrap();
-        let (main, topics) = store.read(&a, chat, None).unwrap();
-        assert_eq!(main.len(), 49);
-        assert!(!main.iter().any(|e| e.id == "1"));
-        assert_eq!(topics[0].root_id, "1");
-        let offline = Store::new(store.dir.clone())
-            .read(&a, chat, Some("1"))
-            .unwrap()
-            .0;
-        assert_eq!(offline, vec![entry(2, Some("1"))]);
-        let (size, current) = store.state(&a).unwrap();
-        assert_eq!(size, directory_usage(&store.dir));
-        assert_eq!(current[0].message_ids.len(), 50);
-        assert_eq!(store.state(&b).unwrap().0, size);
-        assert!(store.read(&b, chat, None).unwrap().0.is_empty());
-        for id in 0..20 {
-            store
-                .apply(&b, observed(&id.to_string(), vec![entry(id, None)]))
-                .unwrap();
-        }
-        assert!(store.state(&a).unwrap().1.is_empty());
-        assert_eq!(store.state(&b).unwrap().1.len(), 20);
-        assert_eq!(store.apply(&a, Action::Clear).unwrap(), 0);
-        assert_eq!(directory_usage(&store.dir), 0);
-    }
-
-    #[test]
-    fn interrupted_invalidation_and_suspension_do_not_restore_stale_text() {
-        let temp = tempfile::tempdir().unwrap();
-        let scope = Scope::new("https://example", "person");
-        let dir = temp.path().join("history");
-        let mut store = Store::new(dir.clone());
-        let id = "discussion";
-        let initial: Vec<_> = (1..=4).map(|n| entry(n, (n != 1).then_some("1"))).collect();
-        store.apply(&scope, observed(id, initial.clone())).unwrap();
-        let before = store.generation(3, &scope);
-        store
-            .apply(
-                &scope,
-                Action::Suspend {
-                    conversation_id: id.into(),
-                },
-            )
-            .unwrap();
-        assert_ne!(before, store.generation(3, &scope));
-        drop(store);
-        let mut store = Store::new(dir);
-        assert!(store.state(&scope).unwrap().1[0].suspended);
-        assert!(store.read(&scope, id, Some("1")).unwrap().0.is_empty());
-        store
-            .apply(&scope, observed(id, vec![entry(5, None)]))
-            .unwrap();
-        store
-            .apply(
-                &scope,
-                Action::Reconcile {
-                    conversation_id: id.into(),
-                    role: Role::Member,
-                    revision: 0,
-                    dissolved: false,
-                    queried_ids: vec!["2".into(), "3".into()],
-                    messages: vec![entry(3, Some("1")), entry(99, None)],
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            store.read(&scope, id, Some("1")).unwrap().0,
-            vec![entry(3, Some("1")), entry(4, Some("1"))]
-        );
-        assert_eq!(
-            store.read(&scope, id, None).unwrap().0,
-            vec![entry(1, None)]
-        );
-        store
-            .apply(
-                &scope,
-                Action::Reconcile {
-                    conversation_id: id.into(),
-                    role: Role::Visitor,
-                    revision: 0,
-                    dissolved: false,
-                    queried_ids: vec![],
-                    messages: vec![],
-                },
-            )
-            .unwrap();
-        assert!(store.state(&scope).unwrap().1.is_empty());
-        store.apply(&scope, observed(id, initial)).unwrap();
-        store
-            .apply(&scope, observed("keep", vec![entry(100, None)]))
-            .unwrap();
-        store.mark(&scope.filename(id)).unwrap();
-        fs::write(store.dir.join(TEMP), "interrupted").unwrap();
-        let mut recovered = Store::new(store.dir);
-        assert!(recovered.read(&scope, id, None).unwrap().0.is_empty());
-        assert!(!recovered.dir.join(TEMP).exists());
-        assert_eq!(
-            recovered.read(&scope, "keep", None).unwrap().0,
-            vec![entry(100, None)]
-        );
-    }
-
-    #[test]
-    fn history_preserves_disk_budget_through_replacement_and_oversized_records() {
-        let temp = tempfile::tempdir().unwrap();
-        let a = Scope::new("https://im.example", "reader");
-        let mut store = Store::new(temp.path().join("history"));
-        let mut large = entry(1, None);
-        large.text = "字".repeat(5_600_000);
-        for chat in ["room-a", "room-b", "room-b"] {
-            let size = store
-                .apply(&a, observed(chat, vec![large.clone()]))
-                .unwrap();
-            assert!(size <= LIMIT);
-            assert_eq!(directory_usage(&store.dir), size);
-        }
-        assert_eq!(store.state(&a).unwrap().1.len(), 1);
-        let mut oversized = entry(2, None);
-        oversized.text = "x".repeat(LIMIT as usize);
-        store
-            .apply(&a, observed("room-b", vec![oversized]))
-            .unwrap();
-        let mut almost_full = entry(3, None);
-        almost_full.text = "x".repeat(LIMIT as usize - 128);
-        store
-            .apply(&a, observed("room-b", vec![almost_full]))
-            .unwrap();
-        assert_eq!(
-            store.read(&a, "room-b", None).unwrap().0.len(),
-            1,
-            "skip a single unsavable record before evicting already cached text"
-        );
-        assert_eq!(store.read(&a, "room-b", None).unwrap().0, vec![large]);
-    }
-
-    #[test]
-    fn forget_origin_erases_all_users_under_removed_workspace_without_touching_others() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = Store::new(temp.path().join("history"));
-        let team_a_user1 = Scope::new("https://team-a.example.com", "u1");
-        let team_a_user2 = Scope::new("https://team-a.example.com", "u2");
-        let solo_owner = Scope::new("solo://local", "u-solo");
-
-        store
-            .apply(&team_a_user1, observed("c1", vec![entry(1, None)]))
-            .unwrap();
-        store
-            .apply(&team_a_user2, observed("c2", vec![entry(2, None)]))
-            .unwrap();
-        store
-            .apply(&solo_owner, observed("c3", vec![entry(3, None)]))
-            .unwrap();
-
-        assert_eq!(store.state(&team_a_user1).unwrap().1.len(), 1);
-        assert_eq!(store.state(&team_a_user2).unwrap().1.len(), 1);
-        assert_eq!(store.state(&solo_owner).unwrap().1.len(), 1);
-
-        store.forget_origin("https://team-a.example.com").unwrap();
-
-        assert!(store.state(&team_a_user1).unwrap().1.is_empty());
-        assert!(store.state(&team_a_user2).unwrap().1.is_empty());
-        assert_eq!(store.state(&solo_owner).unwrap().1.len(), 1);
-    }
-}
+#[cfg(test)]
+#[path = "read_history_caching_tests.rs"]
+mod caching_tests;

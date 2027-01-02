@@ -3,6 +3,8 @@ import {createServer} from '../../im-server/lib/server.js';
 
 const directory = process.argv[2];
 const app = await createServer({
+  // Both flows seed their own state and must run without GitHub discovery.
+  officialReleaseFallback: false,
   publicUrl: 'http://127.0.0.1',
   dbPath: join(directory, 'im.sqlite'),
   uploadDir: join(directory, 'uploads'),
@@ -27,5 +29,11 @@ if (process.argv[3] === 'node-update') {
   db.prepare('INSERT INTO node_update_requests VALUES(?,?,?,?,?)').run('workstation',owner,1,'retry-request','queued-operation');
   process.stdout.write(JSON.stringify({origin,token:session.access_token}) + '\n');
 } else process.stdout.write(origin + '\n');
+// The parent closes stdin only after its last assertion. A partial HTTP
+// request can otherwise keep Fastify waiting for the client's timeout.
+process.stdin.once('end', async () => {
+  const closing = app.close();
+  app.server.closeAllConnections();
+  await closing;
+});
 process.stdin.resume();
-process.stdin.once('end', () => { void app.close(); });

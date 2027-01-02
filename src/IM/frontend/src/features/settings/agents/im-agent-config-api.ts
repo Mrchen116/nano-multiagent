@@ -1,3 +1,6 @@
+import { credentialTarget, submission, sealSecret } from '../../node-secrets';
+import { channelSecretAad } from "@nano/product-contracts/node-secrets";
+import { randomUuid } from "../../../random-uuid";
 import { channelHttp, controlHttp, settingsSections, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WireAgentConfig, type ConfigurationDisplay,
   type AgentPlugins, type CronJobSummary, type SkillsUsageResponse, type DesktopPermissions, type PendingConfigOperation, type GuardrailStatus } from "@nano/product-contracts/im-control-http";
 export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse, DesktopPermissions, PendingConfigOperation, GuardrailStatus } from "@nano/product-contracts/im-control-http";
@@ -292,6 +295,7 @@ export interface ChannelObservedState {
 }
 
 export interface AgentChannel {
+  credential_revision?: number;
   channel_id: string;
   provider: string;
   enabled: boolean;
@@ -472,7 +476,7 @@ function toCapabilitySnapshot(
       "default_workspace_template" in raw ? raw.default_workspace_template ?? null : null,
     features: "features" in raw && Array.isArray(raw.features) ? raw.features.filter(feature => !['memory_curation', 'skill_creation'].includes(feature.key)) : [],
     fixed_tools: raw.fixed_tools ?? [],
-    worker_runtimes: Array.isArray(raw.worker_runtimes) ? raw.worker_runtimes : [],
+    ...(Array.isArray(raw.worker_runtimes) ? { worker_runtimes: raw.worker_runtimes } : {}),
     ...("main_runtimes" in raw && Array.isArray(raw.main_runtimes) ? { main_runtimes: raw.main_runtimes } : {}),
     ...("guardrail" in raw && raw.guardrail !== undefined ? { guardrail: raw.guardrail as GuardrailStatus | null } : {}),
     ...("desktop_permissions" in raw && raw.desktop_permissions ? { desktop_permissions: raw.desktop_permissions } : {}),
@@ -664,11 +668,22 @@ export function updateNodeRuntimeSettings(
 }
 
 /** Run a read-only dry-run probe for a local custom ACP worker on a connected Node. */
-export function probeNodeAcpWorker(
+export async function probeNodeAcpWorker(
   nodeId: string,
   payload: Parameters<typeof controlHttp.probeAcpWorker.request>[0]['body'],
   signal?: AbortSignal,
 ) {
+  if (payload.env_updates?.some(item=>item.value!==null)) {
+    const target=await credentialTarget(nodeId,'acp');
+    if (target) {
+      const {env_updates,...rest}=payload;
+      const input={...rest};
+      const sealed=submission(target,'acp-probe',input,{env_updates:JSON.stringify(env_updates)});
+      return requestJson(controlHttp.sealedProbeAcpWorker.request({
+        params:{node_id:nodeId},body:{input,submission:sealed},
+      }), signal);
+    }
+  }
   return requestJson(
     controlHttp.probeAcpWorker.request({ params: { node_id: nodeId }, body: payload }),
     signal,
@@ -676,11 +691,22 @@ export function probeNodeAcpWorker(
 }
 
 /** Create or update one local custom ACP worker runtime on a connected Node. */
-export function upsertNodeAcpWorker(
+export async function upsertNodeAcpWorker(
   nodeId: string,
   runtimeId: Parameters<typeof controlHttp.upsertAcpWorker.request>[0]['params']['runtime_id'],
   payload: Parameters<typeof controlHttp.upsertAcpWorker.request>[0]['body'],
 ) {
+  if (payload.env_updates?.some(item=>item.value!==null)) {
+    const target=await credentialTarget(nodeId,'acp');
+    if (target) {
+      const {env_updates,...rest}=payload;
+      const input={...rest, runtime_id:runtimeId};
+      const sealed=submission(target,'acp-upsert',input,{env_updates:JSON.stringify(env_updates)});
+      return requestJson(controlHttp.sealedUpsertAcpWorker.request({
+        params:{node_id:nodeId, runtime_id:runtimeId},body:{input,submission:sealed},
+      }));
+    }
+  }
   return requestJson(controlHttp.upsertAcpWorker.request({ params: { node_id: nodeId, runtime_id: runtimeId }, body: payload }));
 }
 
@@ -794,11 +820,33 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
 export async function listAgentChannels(agentId: string, signal?: AbortSignal): Promise<AgentChannelResource[]> {
   return requestJson(channelHttp.list.request({params:{agent_id:agentId}}),signal);
 }
-export function createAgentChannel(agentId: string, next: CreateAgentChannelInput): Promise<AgentChannel> {
-  return requestJson(channelHttp.create.request({params:{agent_id:agentId},body:next}));
+async function sealedFeishu(nodeId:string,agentId:string,next:CreateAgentChannelInput|UpdateAgentChannelInput,
+  editing?:{channelId:string;revision?:number}) {
+  if (next.credentials.mode === "keep") return;
+  const target = await credentialTarget(nodeId,"channel");
+  if (!target) return;
+  if (!("app_id" in next.config) || (editing && editing.revision === undefined)) throw new Error("请刷新通道配置后重试。");
+  const channel_id = editing?.channelId ?? randomUuid();
+  const credential_revision = (editing?.revision ?? 0)+1;
+  const config = {app_id:next.config.app_id.trim()};
+  const aad = channelSecretAad(target.owner_id,{
+    channel_id,credential_revision,agent_id:agentId,node_id:target.node_id,credential_key_id:target.key_id,config,provider:"feishu",
+  });
+  const envelope = sealSecret(target.public_key,"channel",{app_secret:next.credentials.app_secret},aad);
+  return {config,credentials:{mode:"sealed" as const,key_id:target.key_id,channel_id,credential_revision,envelope}};
 }
-export function updateAgentChannel(agentId: string, channelId: string, next: UpdateAgentChannelInput): Promise<AgentChannel> {
-  return requestJson(channelHttp.edit.request({params:{agent_id:agentId,channel_id:channelId},body:next}));
+
+export async function createAgentChannel(agentId: string, next: CreateAgentChannelInput,nodeId:string): Promise<AgentChannel> {
+  const params = {agent_id:agentId};
+  const sealed = await sealedFeishu(nodeId,agentId,next);
+  if (sealed) return requestJson(channelHttp.sealedCreate.request({params,body:{...sealed,provider:"feishu",enabled:next.enabled}}));
+  return requestJson(channelHttp.create.request({params,body:next}));
+}
+export async function updateAgentChannel(agentId: string, channelId: string, next: UpdateAgentChannelInput,nodeId:string,revision?:number): Promise<AgentChannel> {
+  const params = {agent_id:agentId,channel_id:channelId};
+  const sealed = await sealedFeishu(nodeId,agentId,next,{channelId,revision});
+  if (sealed) return requestJson(channelHttp.sealedEdit.request({params,body:{...sealed,channel_revision:next.channel_revision,enabled:next.enabled}}));
+  return requestJson(channelHttp.edit.request({params,body:next}));
 }
 export function reconnectAgentChannel(agentId: string, channelId: string): Promise<AgentChannel> {
   return requestJson(channelHttp.reconnect.request({params:{agent_id:agentId,channel_id:channelId},body:{}}));

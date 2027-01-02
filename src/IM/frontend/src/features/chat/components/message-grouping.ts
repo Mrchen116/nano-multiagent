@@ -1,4 +1,5 @@
 import type { DesktopHistoryEntry } from "@nano/product-contracts/desktop-http";
+import type { ReadingItem } from "../reading-timeline";
 import type { Message } from "../chat-types";
 
 /** Maximum interval between consecutive messages from the same sender to collapse repeated headers/avatars. */
@@ -66,4 +67,14 @@ export function shouldGroupWithPreviousMessage(
   if ((a.pa_agent_id ?? null) !== (b.pa_agent_id ?? null)) return false;
   if ((a.delegation?.agent_id ?? null) !== (b.delegation?.agent_id ?? null)) return false;
   return true;
+}
+
+/** Keep retained desktop text and live messages in distinct sender groups. */
+export function groupReadingRow(previous: ReadingItem | undefined, row: Exclude<ReadingItem, {type:"agent_config_changed"}>, divider: boolean) {
+  if (!previous || previous.type === "agent_config_changed") return false;
+  return shouldGroupWithPreviousMessage(
+    previous.type === "text" ? {kind:"history", message:previous.message} : {kind:"live", message:previous.message},
+    row.type === "text" ? {kind:"history", message:row.message} : {kind:"live", message:row.message},
+    divider,
+  );
 }

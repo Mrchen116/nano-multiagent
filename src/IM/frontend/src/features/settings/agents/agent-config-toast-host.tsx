@@ -5,6 +5,7 @@ import { useTranslation } from "../../../i18n";
 import { subscribeUserStream } from "../../../realtime/user-stream";
 import { useAgentCapabilityQueueStore } from "./agent-capability-queue-store";
 import { resolveDesktopPermissionState } from "./agent-desktop-permissions-card";
+import { formatAgentConfigError } from "./agent-config-errors";
 import { getAgentDetailState } from "./im-agent-config-api";
 import {
   notifyAgentConfigUpdated,
@@ -14,6 +15,12 @@ import {
 } from "./agent-config-toast-store";
 
 function formatChangedLabel(changedKeys: string[], translate: (key: string, fallback: string) => string, zh: boolean): string {
+  if (changedKeys.includes("main_runtime")) {
+    return zh ? "「切换主运行引擎」" : '"Main engine switch"';
+  }
+  if (changedKeys.includes("model")) {
+    return zh ? "「模型与推理设置」" : '"Model & reasoning"';
+  }
   const firstFeature = changedKeys.find((key) => key.startsWith("feature:"));
   if (firstFeature) {
     const featureKey = firstFeature.slice("feature:".length);
@@ -30,6 +37,9 @@ function formatChangedLabel(changedKeys: string[], translate: (key: string, fall
     const name = firstSkill.slice("skill:".length);
     return zh ? `技能「${name}」` : `skill "${name}"`;
   }
+  if (changedKeys.includes("profile")) {
+    return zh ? "「基本资料」" : '"Profile"';
+  }
   return zh ? "设置更改" : "Settings change";
 }
 
@@ -44,7 +54,9 @@ function describeDesktopPermissionNotice(
   const state = resolveDesktopPermissionState(perms);
   if (state === "unsupported" || state === "ready") return null;
   const appName = perms?.app_name?.trim() || "Cua Driver";
-  const host = ctx.computerName.trim() || (zh ? "运行电脑" : "your Mac");
+  const host =
+    ctx.computerName.trim() ||
+    (perms?.platform === "darwin" ? (zh ? "运行电脑" : "your Mac") : (zh ? "运行电脑" : "this computer"));
   if (state === "needs_permissions") {
     const missing: string[] = [];
     if (perms?.screen_recording === false) missing.push(zh ? "屏幕录制" : "Screen Recording");
@@ -78,7 +90,14 @@ function ToastCard({ item, onDismiss, onInspect }: {
     : permNotice
       ? (zh ? `${item.displayName} 已允许「电脑操作」` : `Computer Use allowed for ${item.displayName}`)
       : (zh ? `${item.displayName} 的${subject}已生效` : `${subject} is now active for ${item.displayName}`);
-  const detail = !committed ? item.message : permNotice;
+  const detail = !committed
+    ? formatAgentConfigError({
+        code: item.errorCode,
+        detail: item.message,
+        zh,
+        nodeName: item.desktopContext?.computerName,
+      }).summary
+    : permNotice;
   const toneClass = !committed ? "is-rejected" : permNotice ? "is-needs-permission" : "is-committed";
 
   return (

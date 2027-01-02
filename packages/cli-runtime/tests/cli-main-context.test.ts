@@ -23,6 +23,33 @@ function promptFor(runtime: ExternalCliMainRuntime, personal: boolean, enabledTo
 }
 
 describe('external main instructions', () => {
+  it.each(['codex', 'claude', 'antigravity', 'acp:local'] as const)('keeps public duties across %s modes and identities', async runtime => {
+    for (const personal of [true, false]) {
+      for (const native of [true, false]) {
+        const tools = ['inbox', 'send_message', ...(native ? [] : ['delegate_worker', 'read_worker'])];
+        const { prompt } = await promptFor(runtime, personal, tools, native ? 'native' : undefined);
+        expect(prompt.match(/Before starting or delegating substantial work/g)).toHaveLength(1);
+        expect(prompt).toContain('work you initiate under standing responsibilities');
+        expect(prompt).toContain('standing instructions for silence');
+        expect(prompt).toContain('before searching or opening work materials');
+        expect(prompt).toContain('delivery format alone');
+        expect(prompt).toContain('before claiming completion');
+        expect(prompt).toContain('unless already acknowledged or silence applies');
+        expect(prompt).toContain('Answer explicit status questions');
+        expect(prompt).toContain('not delivery of the requested result');
+        expect(prompt).toContain('concrete blocker');
+        expect(prompt.includes('choose one speaker for that update')).toBe(!native);
+        expect(prompt.includes('Preserve every requested stage')).toBe(!native);
+        expect(prompt.includes('Direct thread delegation')).toBe(!native);
+        expect(prompt.includes('Keep IM conversation, user and message IDs in your own routing records')).toBe(!native);
+        expect(prompt.includes('sole owner')).toBe(personal);
+        expect(prompt).not.toContain('list_runtimes');
+        if (native) expect(prompt).not.toMatch(/delegate_worker|read_worker/);
+        else expect(prompt).toContain(personal ? 'Owner 1:1 DM threads' : 'Crewden IM web DM and group threads');
+      }
+    }
+  });
+
   it.each(['codex', 'claude', 'antigravity', 'acp:local'] as const)('grounds %s in current sources and enabled capabilities', async runtime => {
     const { prompt } = await promptFor(runtime, true, ['inbox', 'task_graph', 'memory_maintenance', 'delegate_worker']);
     expect(prompt).toContain('Coordinate shipping.');
@@ -32,6 +59,12 @@ describe('external main instructions', () => {
       expect(prompt).toContain(cue);
     }
     expect(prompt).not.toContain('agent_management');
+    expect(prompt).not.toContain('crewden describe');
+    const enabled = await promptFor(runtime, true, ['inbox', 'crewden', 'agent_management', 'node_management', 'agent_creation']);
+    expect(enabled.prompt).toContain('independently check other owned Agents');
+    expect(enabled.prompt).toContain('crewden describe');
+    expect(enabled.prompt).toContain('Client-only settings');
+    expect(enabled.prompt).toContain('current continuation message');
   });
 
   it('does not teach independent experts to impersonate, delegate or run unavailable maintenance', async () => {

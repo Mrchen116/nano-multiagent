@@ -148,7 +148,7 @@ export function SkillSourceSelector({
                           className={
                             "grid h-[15px] w-[15px] place-items-center rounded border text-[10px] leading-none " +
                             (!unknown && selectedCount > 0
-                              ? "border-[var(--im-accent)] bg-[var(--im-accent)] text-white"
+                              ? "border-[var(--im-action)] bg-[var(--im-action)] text-white"
                               : "border-slate-400 bg-white")
                           }
                         >

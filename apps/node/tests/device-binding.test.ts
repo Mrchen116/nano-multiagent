@@ -1,3 +1,5 @@
+import { ChannelKey } from '@nano/channels';
+import { channelSecretAad } from '@nano/product-contracts/node-rpc';
 import {
   mkdtemp,
   writeFile,
@@ -41,10 +43,15 @@ it("recovers a committed binding after a lost response and preserves the prior o
     epoch: 1,
     snapshot_hash: "hash",
   };
+  const key = await ChannelKey.load(join(home,'channel-credentials-v1.pem'));
+  const source = {owner_id:'old-owner',node_id:'device',agent_id:'a',channel_id:'channel',provider:'feishu',credential_revision:2,
+    credential_key_id:key.registration.credential_key_id,config:{app_id:'test-app'}};
+  const values = {app_secret:'synthetic-secret'};
+  const envelope = key.sealSecret('channel',values,channelSecretAad(source.owner_id,source));
   const snapshot = {
     agent_profiles: [], personal_agent_bindings: [], agent_config_operations: [],
     channel_manifest_heads: [],
-    agent_channels: [],
+    agent_channels: [{...source,config_json:JSON.stringify(source.config),credential_envelope_json:JSON.stringify(envelope)}],
     agent_channel_removals: [],
   };
   let state = "awaiting_account",
@@ -124,6 +131,10 @@ it("recovers a committed binding after a lost response and preserves the prior o
         snapshot,
       };
     } else if (action === "commit") {
+      expect(body.channel_v2).toBe(true);
+      expect(JSON.stringify(body)).not.toContain(values.app_secret);
+      expect(key.openSecret('channel',body.envelopes.channel,channelSecretAad('new-owner',{...source,credential_revision:3}))).toEqual(values);
+      expect(() => key.openSecret('channel',body.envelopes.channel,channelSecretAad(source.owner_id,source))).toThrow();
       expect(body.proof).toBe(
         createHmac("sha256", createHash("sha256").update(challenge).digest())
           .update(canonical(confirmation))

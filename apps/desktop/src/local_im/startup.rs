@@ -12,7 +12,7 @@ use super::{
 };
 use crate::config::{random_hex_token, write_private_json, DEFAULT_SOLO_IM_PORT};
 use crate::host_server::HostSharedState;
-use std::net::TcpListener as StdTcpListener;
+use std::net::Ipv4Addr;
 use crate::local_node::{
     classify_seed_error, configure_hidden_command, ActiveBundlePaths, SeedErrorKind,
 };
@@ -32,9 +32,9 @@ fn pick_solo_im_port(
     bind_all_interfaces: bool,
 ) -> Result<u16, String> {
     let bind_host = if bind_all_interfaces {
-        "0.0.0.0"
+        Ipv4Addr::UNSPECIFIED
     } else {
-        "127.0.0.1"
+        Ipv4Addr::LOCALHOST
     };
     let first = if preferred >= 1024 {
         preferred
@@ -53,10 +53,26 @@ fn pick_solo_im_port(
         if candidate != 0 && skip_ports.contains(&candidate) {
             continue;
         }
-        if let Ok(listener) = StdTcpListener::bind((bind_host, candidate)) {
-            if let Ok(addr) = listener.local_addr() {
-                return Ok(addr.port());
+        // TcpListener enables SO_REUSEADDR on Unix. On macOS that can admit a
+        // loopback bind over an existing wildcard listener (and vice versa).
+        let socket = tokio::net::TcpSocket::new_v4().map_err(|e| e.to_string())?;
+        if socket.bind((bind_host, candidate).into()).is_ok() {
+            let port = socket.local_addr().map_err(|e| e.to_string())?.port();
+            if skip_ports.contains(&port) {
+                continue;
             }
+            // Winsock permits same-user wildcard and specific binds on the
+            // same port even without SO_REUSEADDR. Check each address directly.
+            #[cfg(windows)]
+            {
+                drop(socket);
+                let other = if bind_all_interfaces { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+                let probe = tokio::net::TcpSocket::new_v4().map_err(|e| e.to_string())?;
+                if probe.bind((other, port).into()).is_err() {
+                    continue;
+                }
+            }
+            return Ok(port);
         }
     }
     Err(format!(
@@ -174,6 +190,9 @@ pub(super) async fn start_and_rebootstrap_solo_im_process_with_timeout(
             .append(true)
             .open(&log_path)
             .map_err(|e| SoloStartFailure::Error(format_solo_fs_error("打开日志文件", &log_path, &e)))?;
+        let log_start = stdout_log.metadata()
+            .map_err(|e| SoloStartFailure::Error(format!("读取日志位置失败：{e}")))?
+            .len();
         let stderr_log = stdout_log
             .try_clone()
             .map_err(|e| SoloStartFailure::Error(format!("复制日志句柄失败：{e}")))?;
@@ -267,11 +286,18 @@ pub(super) async fn start_and_rebootstrap_solo_im_process_with_timeout(
             state.set_solo_startup_phase(SoloStartupPhase::WaitingImReady);
         }
         let addr_in_use = match wait_for_health(
-            state, &mut proc, &log_path, &mut cancel_rx, health_timeout,
+            state, &mut proc, &log_path, log_start, &mut cancel_rx, health_timeout,
         ).await {
             HealthOutcome::Ready => {
                 started_proc = Some(proc);
                 break;
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            HealthOutcome::LoopbackConflict => {
+                last_err = format!("本机回环端口 {port} 已被其他服务占用。");
+                let paths = state.paths.clone();
+                let _ = tokio::task::spawn_blocking(move || stop_managed_solo_im_blocking(proc, &paths)).await;
+                continue;
             }
             HealthOutcome::Cancelled => {
                 let paths = state.paths.clone();
@@ -285,7 +311,7 @@ pub(super) async fn start_and_rebootstrap_solo_im_process_with_timeout(
             HealthOutcome::TimedOut => false,
         };
         if proc.child.try_wait().ok().flatten().is_none() {
-            let tail = read_log_tail(&log_path, 6);
+            let tail = read_log_tail(&log_path, log_start, 6);
             let timeout_secs = health_timeout.as_secs();
             last_err = if tail.is_empty() {
                 format!("等待本机工作区服务就绪超时（{} 秒）。", timeout_secs)
@@ -366,3 +392,6 @@ pub(super) async fn start_and_rebootstrap_solo_im_process_with_timeout(
 
     Ok((session_view, preferred_port))
 }
+
+#[cfg(test)]
+mod tests;

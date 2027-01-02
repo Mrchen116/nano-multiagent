@@ -55,7 +55,7 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
           {data && <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-xs tabular-nums text-slate-500">{data.entries.length}</span>}
         </div>
       </div>
-      <button type="button" className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-accent)] disabled:opacity-40" onClick={refresh} disabled={query.isFetching}>
+      <button type="button" className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-action)] disabled:opacity-40" onClick={refresh} disabled={query.isFetching}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 17.9 17"/></svg>
         {t('agents.plugins.refresh')}
       </button>
@@ -90,7 +90,7 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1.5 pt-0.5">
             <button type="button" role="switch" aria-checked={plugin.enabled} aria-label={title} disabled={blocked}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-accent)] disabled:cursor-not-allowed disabled:opacity-45 ${plugin.enabled ? 'bg-[var(--im-accent)]' : 'bg-slate-300'}`}
+            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-action)] disabled:cursor-not-allowed disabled:opacity-45 ${plugin.enabled ? 'bg-[var(--im-action)]' : 'bg-slate-300'}`}
             onClick={() => mutation.mutate({action:'set_bundle',target:plugin.name,enabled:!plugin.enabled})}>
             <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${plugin.enabled ? 'left-0.5 translate-x-5' : 'left-0.5'}`}/>
           </button>
@@ -99,7 +99,7 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
         </div>
         {pending && <p role="status" className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{t(pending.phase === 'waiting' ? 'agents.plugins.waiting' : 'agents.plugins.applying')}</p>}
         <details className="mt-2 sm:ml-12">
-          <summary className="w-fit cursor-pointer py-1 text-xs text-slate-500 hover:text-[var(--im-accent)]">{t('agents.plugins.details')}</summary>
+          <summary className="w-fit cursor-pointer py-1 text-xs text-slate-500 hover:text-[var(--im-action)]">{t('agents.plugins.details')}</summary>
           <div className="mt-3 grid min-w-0 gap-3 text-xs leading-5">
             <p className="flex flex-wrap gap-x-2 break-all font-mono text-slate-500">
               <span>{plugin.name}</span>

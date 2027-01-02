@@ -37,6 +37,7 @@ export interface AcpConfigOptionEntry {
 }
 
 export interface AcpSessionSetup {
+  models?: { currentModelId?: string };
   sessionId?: string;
   modes?: { currentModeId?: string; availableModes?: { id?: string }[] };
   configOptions?: AcpConfigOptionEntry[];
@@ -245,7 +246,7 @@ export function assertAcpModeSupported(
 
 /** Parse model and reasoning-effort options advertised in ACP `configOptions`. */
 export function extractAcpConfigOptions(
-  configOptions: readonly AcpConfigOptionEntry[] | undefined,
+  { configOptions, models }: AcpSessionSetup,
 ): AcpObservedConfigOptions {
   const modelConfigOption = configOptions?.find(
     (entry) => entry?.id === 'model' || entry?.category === 'model',
@@ -273,7 +274,8 @@ export function extractAcpConfigOptions(
     typeof effortConfigOption?.currentValue === 'string' && effortConfigOption.currentValue.trim()
       ? effortConfigOption.currentValue.trim()
       : undefined;
-  const selectedModel = modelConfigOption?.currentValue;
+  // Some ACP servers report their active model only under models and have no config setter.
+  const selectedModel = modelConfigOption?.currentValue ?? models?.currentModelId;
   const observedModels: WorkerModelOption[] = [];
   if (modelConfigOption && Array.isArray(modelConfigOption.options)) {
     const flatten = (entries: unknown[]) => {
@@ -299,6 +301,13 @@ export function extractAcpConfigOptions(
     flatten(modelConfigOption.options);
   }
   return { modelConfigOption, effortConfigOption, selectedModel, observedModels };
+}
+
+/** Return the model change request only when the session needs a different model. */
+export function acpModelChange(config: AcpObservedConfigOptions, model?: string) {
+  if (!model || model === config.selectedModel) return;
+  const id = config.modelConfigOption?.id;
+  return { configId: typeof id === 'string' && id ? id : 'model', value: model };
 }
 
 export interface TrackedAcpTool {

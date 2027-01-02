@@ -7,8 +7,8 @@ const RETRYABLE_WIN32_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 export const WINDOWS_RM_RETRY_OPTIONS = {
   recursive: true,
   force: true,
-  maxRetries: 6,
-  retryDelay: 50,
+  maxRetries: 8,
+  retryDelay: 80,
 } as const;
 
 /**
@@ -24,8 +24,8 @@ export async function renameWithRetry(
   target: string,
   options: { maxAttempts?: number; baseDelayMs?: number } = {},
 ): Promise<void> {
-  const maxAttempts = options.maxAttempts ?? 6;
-  const baseDelayMs = options.baseDelayMs ?? 30;
+  const maxAttempts = options.maxAttempts ?? 8;
+  const customBaseDelay = options.baseDelayMs;
   for (let attempt = 1; ; attempt++) {
     try {
       await rename(source, target);
@@ -35,7 +35,11 @@ export async function renameWithRetry(
       if (attempt >= maxAttempts || !code || !RETRYABLE_WIN32_FS_CODES.has(code)) {
         throw error;
       }
-      await sleep(baseDelayMs * attempt);
+      const delayMs =
+        customBaseDelay !== undefined
+          ? customBaseDelay * attempt
+          : Math.min(1600, 25 * 2 ** (attempt - 1));
+      await sleep(delayMs);
     }
   }
 }

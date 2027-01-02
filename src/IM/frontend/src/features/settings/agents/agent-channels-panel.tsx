@@ -1,6 +1,8 @@
+import { useCredentialProtection } from "../../node-secrets";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 
+import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
 import {
@@ -34,6 +36,7 @@ import {
 import {
   setupWeChatChannel,
   type WeChatSetupState,
+  type WeChatSetupContext,
   type WeChatChannelSetupResponse,
 } from "./wechat-channel-setup-api";
 
@@ -395,6 +398,7 @@ function ConfirmationDialog({
 }
 
 interface ChannelDialogProps {
+  nodeId: string;
   agentId: string;
   providers: readonly ChannelProviderDescriptor[];
   occupiedProviderIds: ReadonlySet<string>;
@@ -421,6 +425,7 @@ interface WeChatSession {
 }
 
 function ChannelDialog({
+  nodeId,
   agentId,
   providers,
   occupiedProviderIds,
@@ -454,6 +459,11 @@ function ChannelDialog({
   const [errors, setErrors] = useState<Record<string, ChannelText>>({});
 
   // Interactive WeChat QR + numeric PIN setup state
+  const context = useRef<WeChatSetupContext>({nodeId,credentialRevision:editing?.credential_revision});
+  const protection = useCredentialProtection(step === "credentials" && !readOnly ? nodeId : null,isWeChatSetup ? "wechat" : "channel");
+  const notice = protection === "legacy" && (
+    <p className="im-agent-field-help">{t("app.legacyNodeConnection")}</p>
+  );
   const [wechatSession, setWechatSession] = useState<WeChatSession>({id: null, state: "loading"});
   const {id: wechatSetupId, state: wechatState, qr: wechatQrSvg, error: wechatFatalError} = wechatSession;
   const [wechatPin, setWechatPin] = useState("");
@@ -466,6 +476,23 @@ function ChannelDialog({
   const configFields = provider?.fields.filter((field) => field.source === "config") ?? [];
   const secretFields = provider?.fields.filter((field) => field.source === "credentials") ?? [];
   const secretRequired = editing === null || form?.credentialMode === "replace";
+  const dialogFormDirty = (() => {
+    if (isWeChatSetup) {
+      return (
+        wechatPin.trim().length > 0 ||
+        wechatPinSubmitting ||
+        wechatState === "scanned" ||
+        wechatState === "need_verify_code"
+      );
+    }
+    if (step !== "credentials" || !provider || !form) return false;
+    const baseline = initialProviderForm(provider, editing);
+    if (form.credentialMode !== baseline.credentialMode) return true;
+    return provider.fields.some(
+      (field) => (form.values[field.name] ?? "") !== (baseline.values[field.name] ?? ""),
+    );
+  })();
+  useDesktopUnsavedForm(dialogFormDirty || pending);
 
   function updateSession(patch: Partial<WeChatSession>) {
     setWechatSession(current => {
@@ -494,7 +521,7 @@ function ChannelDialog({
     const {id, state} = activeWechatSetupRef.current;
     activeWechatSetupRef.current = { id: null, state: "cancelled" };
     if (id && (state === "waiting_scan" || state === "scanned" || state === "need_verify_code")) {
-      void setupWeChatChannel(agentId, { action: "cancel", setup_id: id }).catch(() => undefined);
+      void setupWeChatChannel(agentId, { action: "cancel", setup_id: id },context.current).catch(() => undefined);
     }
   }
 
@@ -509,10 +536,11 @@ function ChannelDialog({
     setWechatPin("");
     setWechatPinError(null);
     try {
+      context.current = {nodeId,credentialRevision:editing?.credential_revision};
       const result = await setupWeChatChannel(agentId, {
         action: "start",
         ...(editing ? { editing_channel_id: editing.channel_id, channel_revision: editing.channel_revision } : {}),
-      });
+      },context.current,replacePrevious);
       if (startSeqRef.current !== seq || acceptConfirmation(result)) return;
       applyPhase(result, {id: result.setup_id, ...(result.qr_svg && {qr: result.qr_svg})});
     } catch (error) {
@@ -547,7 +575,7 @@ function ChannelDialog({
         const result = await setupWeChatChannel(agentId, {
           action: "status",
           setup_id: wechatSetupId,
-        });
+        },context.current);
         // A confirmation commits the channel even when this polling view was closed.
         if (acceptConfirmation(result) || cancelled) return;
         applyPhase(result, result.qr_svg ? {qr: result.qr_svg} : undefined);
@@ -576,7 +604,7 @@ function ChannelDialog({
         action: "verify_code",
         setup_id: wechatSetupId,
         code: trimmed,
-      });
+      },context.current);
       if (acceptConfirmation(result)) return;
       if (result.state === "need_verify_code") {
         setWechatPinError(failureText(result));
@@ -708,6 +736,7 @@ function ChannelDialog({
           </div>
         ) : isWeChatSetup ? (
           <div className="chat-modal-body gap-3">
+            {notice}
             {wechatState === "need_verify_code" ? (
               <div className="grid gap-2">
                 <label className="text-xs font-semibold text-slate-900" htmlFor={pinInputId}>
@@ -830,6 +859,7 @@ function ChannelDialog({
               </fieldset>
             ) : null}
             {secretRequired ? secretFields.map(renderField) : null}
+            {secretRequired && notice}
             {requestError ? <p className="m-0 text-xs font-semibold text-rose-700" role="alert">{requestError}</p> : null}
             {!editing && occupiedProviderIds.has(provider.id) ? <p className="m-0 text-xs font-semibold text-rose-700" role="alert">{t("agents.channels.provider.added")}</p> : null}
           </div>
@@ -913,12 +943,16 @@ function ChannelDialog({
 }
 
 export function AgentChannelsPanel({
+  nodeId,
   agentId,
+  checkingOwner = false,
   nodeStatus = "online",
   readOnly = false,
   providers = CHANNEL_PROVIDERS,
 }: {
   agentId: string;
+  nodeId: string;
+  checkingOwner?: boolean;
   nodeStatus?: string | null;
   readOnly?: boolean;
   providers?: readonly ChannelProviderDescriptor[];
@@ -964,7 +998,7 @@ export function AgentChannelsPanel({
   });
 
   const resources = channelsQuery.data ?? [];
-  const unavailable = offline || channelsQuery.isFetching || channelsQuery.isPlaceholderData
+  const unavailable = offline || checkingOwner || channelsQuery.isFetching || channelsQuery.isPlaceholderData
     || !channelsQuery.isFetchedAfterMount || channelsQuery.isError;
   const editingLatest = dialog?.editing
     ? resources.find((resource) => resource.channel_id === dialog.editing?.channel_id)
@@ -1041,7 +1075,7 @@ export function AgentChannelsPanel({
           enabled: editing.enabled,
           config,
           credentials,
-        });
+        },nodeId,editing.credential_revision);
       }
       const payload: CreateAgentChannelInput = {
         provider: provider.id,
@@ -1049,7 +1083,7 @@ export function AgentChannelsPanel({
         config,
         credentials,
       };
-      return createAgentChannel(agentId, payload);
+      return createAgentChannel(agentId, payload,nodeId);
     },
     onSuccess: (saved) => {
       storeResource(saved);
@@ -1070,7 +1104,7 @@ export function AgentChannelsPanel({
         enabled: !channel.enabled,
         config: channel.config,
         credentials: { mode: "keep" },
-      });
+      },nodeId);
     },
     onSuccess: (saved) => {
       storeResource(saved);
@@ -1299,7 +1333,8 @@ export function AgentChannelsPanel({
 
       {dialog ? (
         <ChannelDialog
-          key={`${dialog.step}:${dialog.editing?.channel_id ?? "new"}`}
+          nodeId={nodeId}
+          key={`${nodeId}:${dialog.step}:${dialog.editing?.channel_id ?? "new"}`}
           agentId={agentId}
           providers={providers}
           occupiedProviderIds={occupiedProviderIds}
@@ -1307,7 +1342,7 @@ export function AgentChannelsPanel({
           initialStep={dialog.step}
           pending={saveMutation.isPending}
           readOnly={blocked || draftConflict}
-          wechatReadOnly={offline}
+          wechatReadOnly={offline || checkingOwner}
           requestError={draftConflict ? conflictNotice : connectionNotice ?? requestError?.message ?? (unconfirmed ? tr("提交结果待确认，草稿已保留。", "Submission result is unconfirmed; your draft is retained.") : null)}
           wechatRequestError={offline ? connectionNotice : requestError?.message ?? null}
           onClose={() => setDialog(null)}

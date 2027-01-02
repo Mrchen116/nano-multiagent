@@ -189,3 +189,42 @@ it('coalesces offline channel.status bounces while preserving instance_started=t
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('reseals a local v1 seed only for negotiated bootstrap and authenticates the complete v2 target before replacing cache', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nano-managed-bootstrap-'));
+  const key = await ChannelKey.load(join(directory, 'key'));
+  const path = join(directory, 'channels.sqlite3');
+  const sent: ManagedChannel[] = [];
+  const manager = new ManagedChannels(path, {
+    nodeId: 'node', ownerId: 'owner', key, hasAgent: id => id === 'a',
+    remove() {}, onError() {}, create: () => ({ async start() {}, stop() {} }),
+    relay: {ready:false, async request(type, payload) {
+      expect(type).toBe('channels.bootstrap');
+      sent.push(...payload.items as ManagedChannel[]);
+      return {type:'result', payload:{}};
+    }},
+  });
+  try {
+    manager.seed([{agentId:'a', appId:'original', appSecret:'synthetic-secret', enabled:true}]);
+    const bootstrap = () => manager.handle({type:'channels.bootstrap.request',payload:{owner_id:'owner',node_id:'node',request_id:'req'}});
+    await bootstrap();
+    expect(sent[0]?.credential_envelope.version).toBe(1);
+    key.secretPolicy = 'compatible';
+    await bootstrap();
+    expect(sent[1]?.credential_envelope.version).toBe(2);
+    expect(JSON.stringify(sent)).not.toContain('synthetic-secret');
+    expect(manager.openCachedChannel('feishu:a','a','feishu')?.channel.credential_envelope.version).toBe(1);
+    const apply = (item:ManagedChannel, revision:number) => manager.handle({type:'channel.reconcile',payload:{
+      owner_id:'owner',node_id:'node',request_id:'req',manifest_revision:revision,channels:[item],removals:[],
+    }});
+    await apply(sent[1]!,1);
+    const same = {...sent[1]!, credential_revision:2};
+    await expect(apply(same,2)).rejects.toThrow();
+    expect(manager.openCachedChannel('feishu:a','a','feishu')?.channel.enabled).toBe(true);
+    const changed = {...sent[1]!, config:{app_id:'changed'}, provider_identity_fingerprint:createHash('sha256').update('feishu\0changed').digest('hex')};
+    await expect(apply(changed,2)).rejects.toThrow();
+    expect(manager.openCachedChannel('feishu:a','a','feishu')?.channel).toMatchObject({enabled:false,config:{app_id:'original'}});
+    await expect(apply({...changed,enabled:false},3)).rejects.toThrow();
+    expect(manager.openCachedChannel('feishu:a','a','feishu')?.channel).toMatchObject({enabled:false,config:{app_id:'original'}});
+  } finally { await manager.stop(); await rm(directory,{recursive:true,force:true}); }
+});

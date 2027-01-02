@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 
 GIB = 2**30
+HEAVY_SWAP = 256 * 1024**2
+LOG_BYTES = 4 * 1024 * 1024
 
 
 def desktop_window(elapsed, prediction, running="desktop"):
@@ -98,6 +100,9 @@ class Guard:
         self.root = roots["ios"]
         self.lock = threading.Lock()
         self.live = {}
+        self.jobs = {}
+        self.swap_start = None
+        self.last_swap = 0
         self.cooldown = self.root / "dual-trip"
         self.since = None
 
@@ -110,7 +115,7 @@ class Guard:
             return False
         if self.cooldown.exists():
             stamp = self.cooldown.read_text()
-            if not stamp.isdigit() or time.time() - int(stamp) < 60:
+            if not stamp.isdigit() or time.time() - int(stamp) < 30:
                 return False
         # Each worker independently verifies the mounted volume and slot before
         # advertising ready. Neither half of a pair may build on internal storage.
@@ -130,10 +135,10 @@ class Guard:
         internal, external, normal = resources()
         return (
             normal
-            and internal > 34
+            and internal >= 25
             and external > 100
-            and data["idle"] >= 25
-            and data["idle_60s"] >= 55
+            and data["idle"] >= 10
+            and data["idle_60s"] >= 25
             and not data["swap_growth_bytes"]
         )
 
@@ -145,7 +150,22 @@ class Guard:
         temp.chmod(0o644)
         temp.replace(path)
 
-    def begin(self, task, nonce):
+    def record(self, event, **details):
+        """Keep a bounded local trace without exposing lease tokens or build output."""
+        path = self.root / "guard.jsonl"
+        try:
+            line = json.dumps(
+                dict(at=time.time(), event=event, jobs=self.jobs, **details)
+            )
+            if path.exists() and path.stat().st_size >= LOG_BYTES:
+                path.replace(self.root / "guard.jsonl.1")
+            with path.open("a") as log:
+                log.write(line + "\n")
+        except OSError:
+            # Diagnostic storage must not block a stop or break lease renewal.
+            pass
+
+    def begin(self, task, nonce, *, job=None):
         with self.lock:
             if self.paused() or task not in self.roots:
                 return False
@@ -157,17 +177,23 @@ class Guard:
                 ):
                     return False
                 self.since = None
+                self.swap_start = None
+                self.last_swap = 0
             self.live[task] = nonce
             try:
                 self.renew(task)
             except OSError:
                 self.live.pop(task)
                 raise
+            self.jobs[task] = dict(job or {}, started_at=time.time())
+            self.record("begin", lane=task)
             return True
 
     def end(self, task):
         with self.lock:
             nonce = self.live.pop(task)
+            self.record("end", lane=task)
+            self.jobs.pop(task, None)
             root = self.roots[task]
             for prefix in ("lease-", "stop-"):
                 (root / (prefix + nonce)).unlink(missing_ok=True)
@@ -175,11 +201,12 @@ class Guard:
     def stopped(self, task):
         return (self.roots[task] / ("stop-" + self.live[task])).exists()
 
-    def stop(self, tasks, reason):
+    def stop(self, tasks, reason, **details):
         for task in tasks:
             if not self.stopped(task):
                 print("stop", task, reason, flush=True)
                 (self.roots[task] / ("stop-" + self.live[task])).touch()
+                self.record("stop", lane=task, reason=reason, **details)
 
     def check(self):
         if self.paused():
@@ -189,8 +216,18 @@ class Guard:
             return
         data = budget(self.root)
         internal, external, normal = resources()
+        metrics = dict(
+            internal_gib=internal, external_gib=external, memory_normal=normal
+        )
+        if data is not None:
+            for key in ("captured_at", "idle", "idle_60s", "swap_growth_bytes"):
+                metrics[key] = data[key]
         if data is None or not normal:
-            self.stop(self.live, "resource monitor")
+            self.stop(
+                self.live,
+                "invalid_budget" if data is None else "memory_pressure",
+                **metrics,
+            )
             return
         now = time.time()
         if data["idle"] < 15:
@@ -198,18 +235,39 @@ class Guard:
                 self.since = now
         else:
             self.since = None
+        metrics["low_idle_seconds"] = now - self.since if self.since is not None else 0
+        # A rolling minute can report the same burst twelve times. Only
+        # shed work on renewed swap growth, not CPU saturation or a stale peak.
+        swap = data["swap_growth_bytes"]
+        if not swap:
+            self.swap_start = None
+        elif self.swap_start is None or swap < self.last_swap:
+            self.swap_start = (data["captured_at"], swap)
         reason = ""
-        if internal <= 32 or external <= 50:
-            reason = "disk"
-        elif data["swap_growth_bytes"]:
-            reason = "swap"
-        elif self.since is not None and now - self.since >= 15:
-            reason = "cpu"
-        # Single workers enforce their own limits. Do not shed the first
-        # job again for the same rolling swap or CPU sample.
-        if reason:
-            self.stop([next(reversed(self.live))], reason)
+        if internal < 15:
+            self.stop(self.live, "internal_disk", **metrics)
             self.cooldown.write_text(str(int(now)))
+            return
+        if external <= 50:
+            reason = "external_disk"
+        elif self.swap_start is not None:
+            start, initial = self.swap_start
+            metrics.update(
+                swap_seconds=data["captured_at"] - start, initial_swap_bytes=initial
+            )
+            if (
+                swap >= HEAVY_SWAP
+                and swap > self.last_swap
+                and metrics["swap_seconds"] >= 15
+            ):
+                reason = "swap"
+        self.last_swap = swap
+        # Single workers enforce their own disk and memory limits.
+        if reason:
+            self.stop([next(reversed(self.live))], reason, **metrics)
+            self.cooldown.write_text(str(int(now)))
+        else:
+            self.record("sample", **metrics)
 
     def tick(self):
         with self.lock:

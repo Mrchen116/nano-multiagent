@@ -300,4 +300,132 @@ struct AgentCapabilityQueueStoreTests {
         #expect(kept.profile_version == 6)
         #expect(store.items(for: "zen-ios").first?.phase == .waitingIdle)
     }
+
+    @Test func desktopPermissionsSupportWindowsStatesWithoutMacTCC() {
+        let winReady = DesktopPermissions(platform: "win32", available: true, state: "ready")
+        #expect(winReady.isSupportedPlatform == true)
+        #expect(winReady.resolvedState == "ready")
+        #expect(winReady.needsAttention == false)
+
+        let winFailed = DesktopPermissions(platform: "win32", available: false, state: "start_failed")
+        #expect(winFailed.resolvedState == "start_failed")
+        #expect(winFailed.needsAttention == true)
+        #expect(winFailed.needsPermissionBadge == false)
+        #expect(winFailed.needsRecoveryBadge == true)
+
+        let macNeedsPerm = DesktopPermissions(platform: "darwin", available: true, state: "needs_permissions")
+        #expect(macNeedsPerm.needsPermissionBadge == true)
+        #expect(macNeedsPerm.needsRecoveryBadge == false)
+
+        let winFallback = DesktopPermissions(platform: "win32", available: true, state: "needs_permissions")
+        #expect(winFallback.resolvedState == "ready")
+        #expect(winFallback.needsAttention == false)
+
+        let linuxUnsupported = DesktopPermissions(platform: "linux", available: false, state: "unsupported")
+        #expect(linuxUnsupported.isSupportedPlatform == false)
+        #expect(linuxUnsupported.resolvedState == "unsupported")
+        #expect(linuxUnsupported.needsAttention == false)
+    }
+
+    @Test func midFlightFlipBackWhileWaitingIdleNeverSnapsBackAndDrainsLatestIntent() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        var sentDesired: [Bool] = []
+
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, payload in
+                let features = payload["features"]?.objectValue ?? [:]
+                let desired = features["computer_use"]?.boolValue ?? false
+                sentDesired.append(desired)
+                if sentDesired.count == 1 {
+                    throw APIError(
+                        status: 503,
+                        detail: "waiting",
+                        code: "config_apply_pending",
+                        operationId: "op-on-1",
+                        changedKeys: ["feature:computer_use"],
+                        reason: "waiting_idle"
+                    )
+                }
+                return try makeConfig(version: 7, features: ["computer_use": desired, "dreaming": true])
+            }
+        )
+
+        store.syncContext(agentID: "zen-ios", serverBase: base, capabilities: caps, personal: false, computerName: "Mac mini", pendingOperation: nil, client: nil)
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.items(for: "zen-ios").first?.phase == .waitingIdle)
+
+        // Flip back OFF while waitingIdle -> queued behind in-flight entry, projected draft stays OFF
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: false)])
+        #expect(store.items(for: "zen-ios").count == 2)
+        var projected = base.draft
+        store.projectDraft(base: base, into: &projected, agentID: "zen-ios", capabilities: caps, personal: false)
+        #expect(projected.features["computer_use"] == false)
+
+        // Late old op-on-1 commits on server -> queued OFF drains immediately without snapping back
+        let afterOn = try makeConfig(version: 6, features: ["computer_use": true, "dreaming": true])
+        _ = store.reconcileFromServer(agentID: "zen-ios", confirmed: afterOn, capabilities: caps, pendingOperation: nil, nodeOnline: true)
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(sentDesired == [true, false])
+        #expect(store.items(for: "zen-ios").isEmpty)
+    }
+
+    @Test func supersededInFlightFailureIsSilentlyDiscardedWhenUserAlreadyFlippedBack() async throws {
+        let caps = makeCapabilities()
+        let base = try makeConfig(version: 5, features: ["computer_use": false, "dreaming": true])
+        let store = AgentCapabilityQueueStore(
+            patchConfig: { _, _ in
+                throw APIError(
+                    status: 503,
+                    detail: "waiting",
+                    code: "config_apply_pending",
+                    operationId: "op-fail-old",
+                    changedKeys: ["feature:computer_use"],
+                    reason: "waiting_idle"
+                )
+            }
+        )
+        store.syncContext(agentID: "zen-ios", serverBase: base, capabilities: caps, personal: false, computerName: "Mac mini", pendingOperation: nil, client: nil)
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: true)])
+        try await Task.sleep(for: .milliseconds(60))
+        store.enqueue(agentID: "zen-ios", actions: [.init(kind: "feature", name: "computer_use", enabled: false)])
+
+        store.markRejected(agentID: "zen-ios", operationID: "op-fail-old", message: "old rejection", errorCode: "agent_busy")
+        _ = store.reconcileFromServer(agentID: "zen-ios", confirmed: base, capabilities: caps, pendingOperation: nil, nodeOnline: true)
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(store.items(for: "zen-ios").filter { $0.phase == .error }.isEmpty)
+    }
+
+    @Test func structuredErrorFormattingSummaryPriorityAndTwoStageDeletionBlocking() {
+        let incomplete = formatAgentConfigError(code: "agent_deletion_cleanup_incomplete", detail: "Error: Agent deletion cleanup did not finish")
+        #expect(incomplete.recoveryAction == .viewDeletion)
+        #expect(incomplete.diagnostic?.contains("agent_deletion_cleanup_incomplete") == true)
+        #expect(!incomplete.summary.contains("Error: Agent deletion"))
+
+        let legacyFence = formatAgentConfigError(code: nil, detail: "Error: Agent deletion requested")
+        #expect(legacyFence.recoveryAction == .viewDeletion)
+        #expect(legacyFence.diagnostic?.contains("agent_deletion_requested") == true)
+
+        let summary = formatAgentConfigChangedSummary(["feature:plugin_management", "main_runtime"])
+        #expect(summary == L("主引擎切换", "Main engine switch"))
+
+        let prePurge = AgentDeletionSnapshot.Operation(operation_id: "op1", state: "failed", failure_stage: "plan", purged: false, error_detail: nil)
+        #expect(prePurge.isBlocking == false)
+        #expect(prePurge.isPrePurgeFailure == true)
+
+        let postPurge = AgentDeletionSnapshot.Operation(operation_id: "op2", state: "failed", failure_stage: "cleanup", purged: true, error_detail: "EPERM")
+        #expect(postPurge.isBlocking == true)
+        #expect(postPurge.isPrePurgeFailure == false)
+
+        // F-05: mapped business codes and legacy invalid_agent_config never degrade into generic model/connection hints
+        #expect(knownRuntimeRecoveryReason("workspace_parent_missing") == nil)
+        #expect(knownRuntimeRecoveryReason("invalid_agent_config") == nil)
+        let workspaceErr = formatAgentConfigError(code: "workspace_parent_missing", detail: "ENOENT parent")
+        #expect(workspaceErr.diagnostic?.contains("workspace_parent_missing") == true)
+        let legacyInvalidFence = formatAgentConfigError(code: "invalid_agent_config", detail: "Error: Agent deletion requested")
+        #expect(legacyInvalidFence.recoveryAction == .viewDeletion)
+    }
 }

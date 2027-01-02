@@ -1,10 +1,11 @@
 /** Transient capability reads do not wait behind execution or lifecycle recovery. */
-import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
+import {inspectionTimeouts, isAbsoluteWorkspacePath, workspacePathPlatformForRuntime, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
 import type {DesktopPermissions, NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
 import {mkdir} from 'node:fs/promises';
+import {resolve as resolvePath} from 'node:path';
 import {ConfigurationInspector, InspectionError, RpcError} from '@nano/dsh-integration/client';
 import type {AgentConfiguration} from '@nano/product-contracts';
-import {CliCatalogInspector, desktopStatus, ensureDesktopDriverRunning} from '@nano/cli-runtime';
+import {CliCatalogInspector, desktopStatus, ensureDesktopDriverRunning, isSupportedDesktopPlatform} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
 import {projectCapabilities, projectModelCatalog} from './capabilities.js';
 import {providerProfiles, type RuntimeModelReasoningFallback} from './providers.js';
@@ -26,6 +27,7 @@ interface Options {
   inspector:ConfigurationInspector;
   packageManager:ReturnType<typeof installedPackageManager>;
   workerCatalogSnapshot?:()=>Promise<WorkerRuntimeCatalogItem[]>;
+  waitForResidentPartition?:(config: AgentConfiguration, signal: AbortSignal)=>Promise<void>;
   residentCatalog?:(params: ResidentCatalogParams)=>Promise<CatalogPayload | undefined>;
   isAgentDisabled?:(agentId: string)=>boolean;
 }
@@ -66,22 +68,33 @@ export class CapabilityRequests {
   cancelAll():void { for (const id of this.requests.keys()) this.cancel(id); }
   invalidateModelReasoning():void { this.modelReasoningCache = undefined; }
 
+  /** Expose only the last successful inspection of this model configuration. */
+  getModelReasoningCache() {
+    return this.modelReasoningCache?.revision === this.options.configuration.modelRevision
+      ? this.modelReasoningCache.map : undefined;
+  }
+
   /** Return pure in-memory node model catalog without launching any inspection worker. */
   async modelCatalog() {
     const config = this.options.configuration.value;
-    const revision = this.options.configuration.modelRevision;
-    const cached = this.modelReasoningCache?.revision === revision ? this.modelReasoningCache.map : undefined;
     const workerRuntimesCatalog = this.options.workerCatalogSnapshot
       ? await this.options.workerCatalogSnapshot().catch(() => undefined)
       : undefined;
-    return projectModelCatalog(config, workerRuntimesCatalog, cached);
+    return projectModelCatalog(config, workerRuntimesCatalog, this.getModelReasoningCache());
   }
 
   private target(payload:Target) {
     const configuration = this.options.configuration, config = configuration.value;
     const agent = config.agents.find(agent=>agent.agent_id===payload.agent_id);
     if (payload.agent_id && !agent) throw new Error('Unknown Agent');
-    const workspace = agent?.workspace_root || payload.workspace_root || configuration.defaultWorkspace(payload.agent_id_hint ?? 'preview');
+    const explicitWorkspace = payload.workspace_root?.trim();
+    if (!agent && explicitWorkspace && !isAbsoluteWorkspacePath(explicitWorkspace, workspacePathPlatformForRuntime(process.platform))) {
+      throw Object.assign(
+        new Error(`Workspace path must be an absolute path on this node: ${explicitWorkspace}`),
+        { error_code: 'workspace_path_invalid' },
+      );
+    }
+    const workspace = agent?.workspace_root || (explicitWorkspace ? resolvePath(explicitWorkspace) : configuration.defaultWorkspace(payload.agent_id_hint ?? 'preview'));
     return {config,agent,workspace};
   }
 
@@ -116,7 +129,7 @@ export class CapabilityRequests {
           process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
             ? process.platform
             : 'other';
-        if (platform !== 'darwin') return { platform, available: false, state: 'unsupported' };
+        if (!isSupportedDesktopPlatform(platform)) return { platform, available: false, state: 'unsupported' };
         const shouldAutoEnsure = Boolean(
           agent && agent.features?.computer_use === true && !this.options.isAgentDisabled?.(agent.agent_id),
         );
@@ -168,6 +181,10 @@ export class CapabilityRequests {
           const freshWorkspace = nodeDefaults && allocated ? { freshDefaultWorkspace: true as const } : {};
           let resolved: CatalogPayload | undefined;
           if (this.options.residentCatalog) {
+            if (this.options.waitForResidentPartition) {
+              await raceWithSignal(this.options.waitForResidentPartition(candidate, signal), signal);
+              signal.throwIfAborted();
+            }
             const residentBudgetMs = inspectionTimeouts(process.platform === 'win32', nodeCatalog).residentMs;
             const residentController = new AbortController();
             const forwardAbort = () => residentController.abort(signal.reason);
@@ -213,7 +230,10 @@ export class CapabilityRequests {
           }
         }
       }
-      const [workerRuntimesCatalog, desktopPermissions] = await Promise.all([workerCatalogPromise, desktopPermissionsPromise]);
+      const [workerRuntimesCatalog, desktopPermissions] = await raceWithSignal(
+        Promise.all([workerCatalogPromise, desktopPermissionsPromise]),
+        signal,
+      );
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
         ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog,desktopPermissions),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
@@ -255,14 +275,26 @@ export class CapabilityRequests {
     try {
       let result:T | Failure;
       try {
-        result = await inspect(controller.signal,deadline);
+        const inspection = inspect(controller.signal,deadline);
+        // Let post-abort worker cleanup or background probes settle asynchronously instead of delaying the timeout reply past IM's rpcMs.
+        void inspection.catch(() => {});
+        result = await raceWithSignal(inspection, controller.signal);
         controller.signal.throwIfAborted();
         finish?.(result && typeof result === 'object' && 'error_code' in result ? result.error_code : undefined);
       } catch (error) {
         const failure = controller.signal.aborted ? controller.signal.reason : error;
-        finish?.(diagnosticCode(failure) ?? 'catalog_failed');
+        const explicitCode =
+          failure && typeof failure === 'object' && 'error_code' in failure && typeof (failure as { error_code?: unknown }).error_code === 'string'
+            ? (failure as { error_code: string }).error_code
+            : undefined;
+        finish?.(explicitCode ?? diagnosticCode(failure) ?? 'catalog_failed');
         if (failure instanceof InspectionError && failure.code === 'catalog_cancelled') return;
-        result = {error_code:failure instanceof InspectionError?failure.code:'catalog_failed',message:'Capability inspection could not be completed. Retry shortly.'};
+        if (explicitCode === 'workspace_path_invalid') {
+          const message = failure instanceof Error ? failure.message : 'Workspace path must be an absolute path on this node.';
+          result = { error: { code: explicitCode, detail: message }, error_code: explicitCode, message } as Failure;
+        } else {
+          result = {error_code:failure instanceof InspectionError?failure.code:'catalog_failed',message:'Capability inspection could not be completed. Retry shortly.'};
+        }
       }
       await reply(result);
     } finally {

@@ -18,6 +18,11 @@ type DisplayZoomWindow = Window & {
 };
 
 let cachedZoomPercent: number | null = null;
+let zoomStateVersion = 0;
+let pendingZoomMutations = 0;
+let zoomMutationQueue: Promise<void> = Promise.resolve();
+let zoomQueueEpoch = 0;
+let windowZoomListenerAttached = false;
 const zoomListeners = new Set<(zoomPercent: number) => void>();
 
 /** Clamp any zoom value into the supported Desktop `[80, 150]` percentage bounds. */
@@ -52,6 +57,9 @@ function writeDisplayZoomCache(nextRaw: number): number {
   const next = clampDesktopDisplayZoomPercent(nextRaw);
   const changed = cachedZoomPercent !== next;
   cachedZoomPercent = next;
+  if (changed) {
+    zoomStateVersion += 1;
+  }
   if (typeof window !== "undefined") {
     (window as DisplayZoomWindow).__CREWDEN_DISPLAY_ZOOM__ = next;
   }
@@ -61,6 +69,18 @@ function writeDisplayZoomCache(nextRaw: number): number {
     }
   }
   return next;
+}
+
+function syncWindowZoomListener(): void {
+  if (typeof window === "undefined") return;
+  const shouldAttach = zoomListeners.size > 0 || pendingZoomMutations > 0;
+  if (shouldAttach && !windowZoomListenerAttached) {
+    window.addEventListener(desktopWindowEvents.zoom, handleWindowDisplayZoomEvent);
+    windowZoomListenerAttached = true;
+  } else if (!shouldAttach && windowZoomListenerAttached) {
+    window.removeEventListener(desktopWindowEvents.zoom, handleWindowDisplayZoomEvent);
+    windowZoomListenerAttached = false;
+  }
 }
 
 /** Return the synchronous Desktop main-window zoom percentage (frame-0 safe via boot payload). */
@@ -91,40 +111,77 @@ function handleWindowDisplayZoomEvent(event: Event): void {
 
 /** Subscribe to live Desktop main-window display zoom updates. */
 export function subscribeDesktopDisplayZoom(listener: (zoomPercent: number) => void): () => void {
-  const firstSubscriber = zoomListeners.size === 0;
   zoomListeners.add(listener);
-  if (firstSubscriber && typeof window !== "undefined") {
-    window.addEventListener(desktopWindowEvents.zoom, handleWindowDisplayZoomEvent);
-  }
+  syncWindowZoomListener();
   return () => {
     zoomListeners.delete(listener);
-    if (zoomListeners.size === 0 && typeof window !== "undefined") {
-      window.removeEventListener(desktopWindowEvents.zoom, handleWindowDisplayZoomEvent);
-    }
+    syncWindowZoomListener();
   };
 }
 
-/** Reset internal zoom cache for isolated unit tests. */
+/** Reset internal zoom cache and pending mutation queue for isolated unit tests. */
 export function resetDesktopDisplayZoomForTest(): void {
   cachedZoomPercent = null;
+  zoomStateVersion = 0;
+  pendingZoomMutations = 0;
+  zoomMutationQueue = Promise.resolve();
+  zoomQueueEpoch += 1;
+  syncWindowZoomListener();
   if (typeof window !== "undefined") {
     delete (window as DisplayZoomWindow).__CREWDEN_DISPLAY_ZOOM__;
   }
 }
 
+function enqueueZoomMutation(task: () => Promise<number>): Promise<number> {
+  const epoch = zoomQueueEpoch;
+  pendingZoomMutations += 1;
+  syncWindowZoomListener();
+  const resultPromise = zoomMutationQueue.then(async () => {
+    if (epoch !== zoomQueueEpoch) {
+      return getDesktopDisplayZoomPercent();
+    }
+    const versionBefore = zoomStateVersion;
+    try {
+      const replyZoom = clampDesktopDisplayZoomPercent(await task());
+      if (epoch !== zoomQueueEpoch) {
+        return replyZoom;
+      }
+      // Only write the HTTP response when no newer native zoom event has superseded it.
+      if (zoomStateVersion === versionBefore) {
+        return writeDisplayZoomCache(replyZoom);
+      }
+      return getDesktopDisplayZoomPercent();
+    } finally {
+      if (epoch === zoomQueueEpoch) {
+        pendingZoomMutations = Math.max(0, pendingZoomMutations - 1);
+        syncWindowZoomListener();
+      }
+    }
+  });
+  zoomMutationQueue = resultPromise.then(
+    () => undefined,
+    () => undefined,
+  );
+  return resultPromise;
+}
+
 /** Persist and apply a specific Desktop zoom percentage via the loopback host. */
-export async function setDesktopDisplayZoomPercent(zoomPercent: number): Promise<number> {
+export function setDesktopDisplayZoomPercent(zoomPercent: number): Promise<number> {
   const target = clampDesktopDisplayZoomPercent(zoomPercent);
-  const reply = await updateDesktopDisplayPreferences({ zoom_percent: target });
-  return writeDisplayZoomCache(reply.zoom_percent);
+  return enqueueZoomMutation(async () => {
+    const reply = await updateDesktopDisplayPreferences({ zoom_percent: target });
+    return reply.zoom_percent;
+  });
 }
 
 /** Trigger a step (`zoom_in` / `zoom_out`) or `zoom_reset` action on the Desktop host. */
-export async function triggerDesktopDisplayZoomAction(
+export function triggerDesktopDisplayZoomAction(
   action: DesktopDisplayZoomAction,
 ): Promise<number> {
-  const reply = await updateDesktopDisplayPreferences({ action });
-  return writeDisplayZoomCache(reply.zoom_percent);
+  return enqueueZoomMutation(async () => {
+    const reply = await updateDesktopDisplayPreferences({ action });
+    return reply.zoom_percent;
+  });
 }
 
 /** Push the active UI language to the Desktop host so native macOS menus and tray items stay synced. */
@@ -145,7 +202,12 @@ export function useDesktopDisplayZoomPercent(): number {
     const unsubZoom = subscribeDesktopDisplayZoom(setZoomPercent);
     const unsubBoot = subscribeDesktopBootContext(() => {
       const fromBoot = readBootZoom();
-      if (fromBoot !== null) {
+      if (
+        fromBoot !== null &&
+        zoomStateVersion === 0 &&
+        pendingZoomMutations === 0 &&
+        readWindowGlobalZoom() === null
+      ) {
         writeDisplayZoomCache(fromBoot);
       } else {
         setZoomPercent(getDesktopDisplayZoomPercent());
@@ -197,14 +259,24 @@ export function useDesktopDisplayZoom(): void {
 
     let active = true;
     const bootZoom = readBootZoom();
-    if (bootZoom !== null) {
+    if (
+      bootZoom !== null &&
+      zoomStateVersion === 0 &&
+      pendingZoomMutations === 0 &&
+      readWindowGlobalZoom() === null
+    ) {
       writeDisplayZoomCache(bootZoom);
     }
 
     const hydrateFromContext = () => {
+      const versionBefore = zoomStateVersion;
+      const hadPendingMutations = pendingZoomMutations > 0;
       void getDesktopContext()
         .then(ctx => {
           if (!active) return;
+          if (hadPendingMutations || pendingZoomMutations > 0 || zoomStateVersion !== versionBefore) {
+            return;
+          }
           if (typeof ctx.display_zoom_percent === "number") {
             writeDisplayZoomCache(ctx.display_zoom_percent);
           }
@@ -216,16 +288,7 @@ export function useDesktopDisplayZoom(): void {
     // Keep native macOS View/tray menus aligned with the active rendered UI language on Desktop boot.
     void syncDesktopDisplayLocale(getCurrentLanguage());
 
-    const onDisplayZoomEvent = (event: Event) => {
-      const detail = (event as CustomEvent<{ zoom_percent?: number }>).detail;
-      if (typeof detail?.zoom_percent === "number") {
-        writeDisplayZoomCache(detail.zoom_percent);
-      } else {
-        const fromGlobal = readWindowGlobalZoom();
-        if (fromGlobal !== null) writeDisplayZoomCache(fromGlobal);
-      }
-    };
-
+    const unsubZoom = subscribeDesktopDisplayZoom(() => {});
     const onHostContext = () => hydrateFromContext();
     const unsubLanguage = subscribeLanguageChange(locale => {
       void syncDesktopDisplayLocale(locale);
@@ -240,26 +303,27 @@ export function useDesktopDisplayZoom(): void {
       if (!action) return;
 
       event.preventDefault();
-      const current = getDesktopDisplayZoomPercent();
-      // Silently absorb disabled-menu or repeated boundary presses without redundant host writes.
-      if (
-        (action === "zoom_in" && current >= MAX_DISPLAY_ZOOM_PERCENT) ||
-        (action === "zoom_out" && current <= MIN_DISPLAY_ZOOM_PERCENT) ||
-        (action === "zoom_reset" && current === DEFAULT_DISPLAY_ZOOM_PERCENT)
-      ) {
-        return;
+      if (pendingZoomMutations === 0) {
+        const current = getDesktopDisplayZoomPercent();
+        // Silently absorb disabled-menu or repeated boundary presses only when no zoom mutation is in flight.
+        if (
+          (action === "zoom_in" && current >= MAX_DISPLAY_ZOOM_PERCENT) ||
+          (action === "zoom_out" && current <= MIN_DISPLAY_ZOOM_PERCENT) ||
+          (action === "zoom_reset" && current === DEFAULT_DISPLAY_ZOOM_PERCENT)
+        ) {
+          return;
+        }
       }
       void triggerDesktopDisplayZoomAction(action).catch(() => {});
     };
 
-    window.addEventListener(desktopWindowEvents.zoom, onDisplayZoomEvent);
     window.addEventListener(desktopWindowEvents.context, onHostContext);
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
       active = false;
+      unsubZoom();
       unsubLanguage();
-      window.removeEventListener(desktopWindowEvents.zoom, onDisplayZoomEvent);
       window.removeEventListener(desktopWindowEvents.context, onHostContext);
       window.removeEventListener("keydown", onKeyDown);
     };

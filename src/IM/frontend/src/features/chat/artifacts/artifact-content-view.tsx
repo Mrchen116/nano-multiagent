@@ -40,6 +40,7 @@ import {
   HTML_PREVIEW_MAX_BYTES,
   PDF_PREVIEW_MAX_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
+  decodeBoundedUtf8Bytes,
   formatByteSize,
   isTsvFile,
   parseDelimitedTable,
@@ -245,16 +246,13 @@ function decodeBoundedUtf8(
   | { status: "text"; text: string; truncated: boolean; byteLength: number; totalBytes: number }
   | { status: "binary" } {
   const truncated = buf.byteLength > maxBytes;
-  const view = new Uint8Array(buf, 0, Math.min(buf.byteLength, maxBytes));
-  for (let i = 0; i < view.length; i += 1) {
-    if (view[i] === 0) return { status: "binary" };
-  }
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(view);
-    return { status: "text", text, truncated, byteLength: view.byteLength, totalBytes: buf.byteLength };
-  } catch {
-    return { status: "binary" };
-  }
+  const res = decodeBoundedUtf8Bytes(new Uint8Array(buf, 0, Math.min(buf.byteLength, maxBytes)), {
+    truncated,
+    totalBytes: buf.byteLength,
+  });
+  return res.status === "binary"
+    ? { status: "binary" }
+    : { status: "text", text: res.text, truncated: res.truncated, byteLength: res.byteLength, totalBytes: buf.byteLength };
 }
 
 function readFileAsBoundedText(
@@ -264,16 +262,14 @@ function readFileAsBoundedText(
   const truncated = file.size > maxBytes;
   const slice = truncated ? file.slice(0, maxBytes) : file;
   return blobToArrayBuffer(slice).then(buf => {
-    const view = new Uint8Array(buf);
-    for (let i = 0; i < view.length; i += 1) {
-      if (view[i] === 0) return { status: "binary", byteLength: view.byteLength };
-    }
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(view);
-      return { status: "ok", text, truncated, byteLength: view.byteLength, totalBytes: file.size };
-    } catch {
-      return { status: "binary", byteLength: view.byteLength };
-    }
+    const res = decodeBoundedUtf8Bytes(new Uint8Array(buf), {
+      truncated,
+      totalBytes: file.size,
+      trimToNewline: true,
+    });
+    return res.status === "binary"
+      ? { status: "binary", byteLength: res.byteLength }
+      : { status: "ok", text: res.text, truncated: res.truncated, byteLength: res.byteLength, totalBytes: file.size };
   });
 }
 
@@ -782,10 +778,8 @@ export function ArtifactContentView({
             setState({ status: "binary", byteLength: readRes.byteLength });
             return;
           }
-          const serverTruncated = res.headers.get("x-crewden-truncated") === "true";
-          const totalHeader = Number.parseInt(res.headers.get("x-crewden-total-bytes") ?? "", 10);
-          const totalBytes = Number.isFinite(totalHeader) ? totalHeader : meta.byte_size;
-          if (!readRes.truncated && !serverTruncated) {
+          const totalBytes = readRes.totalBytes ?? meta.byte_size;
+          if (!readRes.truncated) {
             cachedBlobRef.current = new Blob([new Uint8Array(readRes.bytes)], {
               type: meta.mime_type || "text/plain;charset=utf-8",
             });
@@ -793,7 +787,7 @@ export function ArtifactContentView({
           setState({
             status: "text",
             text: readRes.text,
-            truncated: readRes.truncated || serverTruncated,
+            truncated: readRes.truncated,
             byteLength: readRes.byteLength,
             totalBytes,
           });

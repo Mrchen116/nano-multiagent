@@ -13,6 +13,7 @@ import {
   threadDraftKey,
 } from "../chat/components/composer-draft-store";
 import { appendTaskLinkToDraft } from "../chat/components/composer-task-links";
+import { focusComposerScopeEnd } from "../chat/components/composer-focus-registry";
 import {
   CONVERSATION_TASK_INITIAL_COLLAPSED,
   groupConversationTasks,
@@ -204,11 +205,7 @@ export function ConversationTasksPanel({
       } else {
         if (mobile) onClose();
         window.requestAnimationFrame(() => {
-          const el = document.querySelector<HTMLTextAreaElement>(".chat-pane-composer textarea");
-          if (el) {
-            el.focus();
-            el.setSelectionRange(next.cursor, next.cursor);
-          }
+          focusComposerScopeEnd(draftKey);
         });
       }
       return;

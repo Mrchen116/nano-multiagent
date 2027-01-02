@@ -12,7 +12,10 @@ struct ChatListView: View {
     private var personalID: String? {
         if let personal { return personal.creation == nil ? personal.binding?.conversation_id : nil }
         return store.inbox.conversations.first {
-            $0.type == "direct" && $0.peerAgent?.role == "personal" && $0.participants.contains { $0.type == "user" && $0.id == store.user.id }
+            $0.type == "direct"
+                && $0.peerAgent?.role == "personal"
+                && $0.peerAgent?.is_deleted != true
+                && $0.participants.contains { $0.type == "user" && $0.id == store.user.id }
         }?.id
     }
     @State private var category = "all"
@@ -164,7 +167,17 @@ struct ChatListView: View {
                         identity: .conversation(chat, selfID: store.user.id),
                         displayStatus: paStatus
                     ) { open(chat.id) }
-                        .modifier(ChatRowActions(chat: chat, allowPin: false, patch: patch, markRead: markAllRead))
+                        .modifier(ChatRowActions(
+                            chat: chat,
+                            allowPin: false,
+                            allowMute: true,
+                            allowMarkRead: true,
+                            allowRemove: false,
+                            isOnline: store.connection.isOnline,
+                            patch: patch,
+                            markRead: markAllRead,
+                            remove: hideChat
+                        ))
                 } else if let binding = personal?.binding, let id = personalID {
                     let paStatus = personalDisplayStatus(agentID: binding.agent_id)
                     personalRow(
@@ -206,6 +219,13 @@ struct ChatListView: View {
             .onChange(of: store.connection.isOnline) { _, isOnline in
                 if Self.shouldRecoverPersonalState(isOnline: isOnline, personal: personal) {
                     Task { await readPersonal() }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { note in
+                guard note.object as? IMClient === store.client else { return }
+                Task {
+                    await readPersonal()
+                    await store.conversationUpdates.loadConversations()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
@@ -387,6 +407,9 @@ struct ChatListView: View {
             ? chat.peerAgent?.id : nil
         let rowStatus = store.directory.agentDisplayStatus(for: directAgentID)
         let rowPresence = store.directory.agentAvatarDot(for: directAgentID)
+        let writablePrefs = chat.is_observer != true
+            && !(chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? ""))
+        let allowRemove = chat.id != personalID && chat.is_hidden != true
         return Button { open(chat.id) } label: {
             HStack(spacing: 12) {
                 AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42, presence: rowPresence)
@@ -419,7 +442,17 @@ struct ChatListView: View {
         }.buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
-            .modifier(ChatRowActions(chat: chat, allowPin: chat.id != personalID, patch: patch, markRead: markAllRead))
+            .modifier(ChatRowActions(
+                chat: chat,
+                allowPin: writablePrefs && chat.id != personalID && chat.is_hidden != true,
+                allowMute: writablePrefs,
+                allowMarkRead: writablePrefs,
+                allowRemove: allowRemove,
+                isOnline: store.connection.isOnline,
+                patch: patch,
+                markRead: markAllRead,
+                remove: hideChat
+            ))
     }
 
     @ViewBuilder
@@ -488,31 +521,54 @@ struct ChatListView: View {
     private func markAllRead(_ chat: Conversation) {
         Task { await store.readStatus.markConversationAllRead(chat.id) }
     }
+    private func hideChat(_ chat: Conversation) {
+        guard store.connection.isOnline, chat.id != personalID, chat.is_hidden != true else { return }
+        Task {
+            do {
+                try await store.conversationUpdates.hideConversation(chat.id)
+            } catch {
+                store.inbox.listError = L("移出失败，请稍后重试", "Failed to remove. Try again.")
+            }
+        }
+    }
 }
 
 private struct ChatRowActions: ViewModifier {
     let chat: Conversation
     var allowPin: Bool = true
+    var allowMute: Bool = true
+    var allowMarkRead: Bool = true
+    var allowRemove: Bool = false
+    var isOnline: Bool = true
     let patch: (Conversation, String, Bool) -> Void
     let markRead: (Conversation) -> Void
+    let remove: (Conversation) -> Void
     private var hasUnread: Bool {
         let segments = chat.unreadSegments()
         return segments.main > 0 || segments.threads > 0
     }
+    private var hasPrimaryActions: Bool {
+        allowPin || allowMute || (allowMarkRead && hasUnread)
+    }
     func body(content: Content) -> some View {
-        if chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "") { content }
+        if !hasPrimaryActions && !allowRemove { content }
         else {
             content.contextMenu {
                 if allowPin { pinButton }
-                muteButton
-                if hasUnread { markReadButton }
+                if allowMute { muteButton }
+                if allowMarkRead && hasUnread { markReadButton }
+                if allowRemove {
+                    if hasPrimaryActions { Divider() }
+                    removeMenuButton.disabled(!isOnline)
+                }
             }.swipeActions(edge: .leading, allowsFullSwipe: false) {
                 if allowPin { pinButton.tint(NanoTheme.accent) }
             }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    muteButton.tint(.gray)
-                    if hasUnread { markReadButton.tint(NanoTheme.accent) }
-                }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if allowRemove { removeSwipeButton.tint(.red).disabled(!isOnline) }
+                if allowMute { muteButton.tint(.gray) }
+                if allowMarkRead && hasUnread { markReadButton.tint(NanoTheme.accent) }
+            }
         }
     }
     private var pinButton: some View {
@@ -528,6 +584,19 @@ private struct ChatRowActions: ViewModifier {
     private var markReadButton: some View {
         Button { markRead(chat) } label: {
             Label(L("标为已读", "Mark as read"), systemImage: "checkmark.circle")
+        }
+    }
+    private var removeMenuButton: some View {
+        Button(role: .destructive) { remove(chat) } label: {
+            Label(
+                isOnline ? L("移出列表", "Remove from list") : L("移出列表（离线）", "Remove from list (Offline)"),
+                systemImage: "eye.slash"
+            )
+        }
+    }
+    private var removeSwipeButton: some View {
+        Button { remove(chat) } label: {
+            Label(L("移出", "Remove"), systemImage: "eye.slash")
         }
     }
 }

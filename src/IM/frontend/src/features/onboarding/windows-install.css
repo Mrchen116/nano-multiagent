@@ -4,6 +4,6 @@ label.computer-platform-picker, .onboarding-card label.computer-platform-picker 
 .computer-windows-install p { margin: 7px 0 16px; color: var(--im-text-muted); font-size: 14px; line-height: 1.6; }
 .computer-windows-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .computer-install-action { display: inline-flex; align-items: center; min-height: 44px; padding: 10px 16px; text-decoration: none; font: inherit; font-size: 14px; font-weight: 600; color: var(--im-text); border-radius: 10px; background: white; border: 1px solid var(--im-border-strong); }
-.computer-install-action[data-primary="true"] { color: white; background: var(--im-accent); border-color: var(--im-accent); }
+.computer-install-action[data-primary="true"] { color: var(--im-hero-fg); background: var(--im-hero); border-color: var(--im-hero-border); }
 .computer-install-action:hover { background: var(--im-hover); }
-.computer-install-action[data-primary="true"]:hover { background: var(--im-accent-2); }
+.computer-install-action[data-primary="true"]:hover { background: var(--im-hero-hover); }

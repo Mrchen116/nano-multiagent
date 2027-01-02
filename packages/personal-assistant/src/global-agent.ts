@@ -1,7 +1,7 @@
 import {ownTaskNotice} from './system-notice.js';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import type { ExternalDelivery } from './external.js';
+import type { ExternalChannels, ExternalDelivery } from './external.js';
 import { hasIndependentGuardrail, isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownloader, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
@@ -18,15 +18,16 @@ import { matchDelegatedStopPhrase, type ThreadDelegationEndReason, type ThreadDe
 import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } from './event-inbox.js';
 import type { ManagedEventSources } from './event-sources.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
-import { argumentsObject, logicalEvents } from './presentation.js';
+import { argumentsObject, effortResetText, logicalEvents } from './presentation.js';
 import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>> & { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
+  stageExternalFile?: AttachmentUploader;
   uploadAttachment?: AttachmentUploader;
   downloadAttachment?: AttachmentDownloader;
   onError(error: unknown): void;
@@ -63,6 +64,46 @@ function unwrapCredentialGatewayResult(payload: Record<string, unknown>, operati
 
 /** Cross-chat cognition and delivery. The runtime alone schedules model turns. */
 export class GlobalAgent {
+  private handoffs?: import('./handoff.js').HandoffHistory;
+
+  /** Bind the read-only history reader to product authority, never to a supplied model identity. */
+  installHandoff(history: import('./handoff.js').HandoffHistory):void { this.handoffs = history; }
+
+  /** Existing IM reads verify current membership and PA scope without committing an Inbox read. */
+  async canReadHandoffTarget(binding: SessionBinding, target: string): Promise<boolean> {
+    if (target.startsWith('external:')) return false;
+    try {
+      if ((await this.query(binding, {action:'info', target})).dissolved_at) return false;
+      const page = await this.query(binding, {action:'read', target, limit:1});
+      return Array.isArray(page.messages);
+    } catch { return false; }
+  }
+
+  async handoffMessages(binding: SessionBinding, target: string, ids: string[]) {
+    const cfg=this.options.agents.find(a=>a.agentId===binding.agentId);
+    if(!cfg||target.startsWith('external:'))return [];
+    const refs=this.options.store.toolReferences;
+    const access=await this.query(binding,{action:'info',target});
+    if(access.dissolved_at)return [];
+    const project=(value:unknown)=>{
+      const msg=value as {message_id:string;source?:{target?:string;delivery?:string};sender?:{id?:string;name?:string;kind?:string;is_owner?:boolean;represents?:{id:string;name:string}};content?:{type:string;text?:string}[];source_time?:string;complete_message?:boolean};
+      if(!ids.includes(msg.message_id)||msg.source?.target!==target||msg.source.delivery==='observer'||
+        !msg.complete_message||!msg.sender||msg.sender.kind==='system'||!Array.isArray(msg.content))return [];
+      const sender=msg.sender;
+      const text=msg.content.filter(p=>p.type==='text').map(p=>p.text??'').join('\n');
+      if(!text)return [];
+      return [{id:msg.message_id,text,time:msg.source_time,sender:{kind:sender.kind,
+        id:sender.id?refs.userRef(binding.agentId,sender.id):undefined,is_owner:sender.is_owner,
+        represents:sender.represents?{id:refs.userRef(binding.agentId,sender.represents.id),name:sender.represents.name}:undefined}}];
+    };
+    const page=await this.query(binding,{action:'read',target,limit:50});
+    const messages=(Array.isArray(page.messages)?page.messages:[]).flatMap(project);
+    for(const id of ids.filter(id=>!messages.some(m=>m.id===id))){
+      const single=await this.query(binding,{action:'read',target,message_id:id,limit:1}).catch(()=>undefined);
+      if(Array.isArray(single?.messages))messages.push(...single.messages.flatMap(project));
+    }
+    return messages;
+  }
   private readonly sourceRefreshes = new Map<string, Promise<ReadonlySet<string>>>();
   private readonly personalAllowedSources = new Map<string, ReadonlySet<string>>();
   private readonly personalSourcesRefreshCount = new Map<string, number>();
@@ -119,6 +160,7 @@ export class GlobalAgent {
     this.controls = new SessionControls(options);
     this.personal = new PersonalAssistant({
       ...options,
+      deliveryHost:relay,
       queryConversation: (binding, args) => this.requestConversation(binding, args),
       flushConversation: (config, binding, conversationId) => this.flushPendingReviews(config, binding, conversationId),
       clockNow: () => this.clockNow(),
@@ -1324,6 +1366,9 @@ export class GlobalAgent {
         let more = true;
         while (more) {
           const batch = await this.personal.request(config,'pa.observations.read',{limit:50});
+          for(const claim of (batch.approved_deliveries??[]) as Record<string,unknown>[]) {
+            await this.personal.resumeDelivery(config,claim,this.binding(config).sessionId).catch(this.options.onError);
+          }
           const events = batch.items as Record<string,any>[];
           more = events.length === 50;
           for (const event of events) {
@@ -1592,6 +1637,10 @@ export class GlobalAgent {
   private async callAdmitted(call: ProductCall): Promise<unknown> {
     const binding = this.options.store.bindings().find(binding => binding.sessionId === call.rootSessionId);
     if (!binding || binding.conversationId.startsWith('history:') || binding.ownerId !== call.ownerId || binding.agentId !== call.agentId || binding.ownerId !== this.options.ownerId) throw new Error('Product identity mismatch');
+    if (call.method === 'read_handoff') {
+      if (call.sessionId !== binding.sessionId) throw new Error('History requires the active main session');
+      return this.handoffs?.read(binding.sessionId,binding.agentId,call.args) ?? {items:[],next_cursor:null};
+    }
     if ((call.method === 'inbox' || call.method === 'conversations' || call.method === 'read_messages' || call.method === 'search_messages' || call.method === 'threads' || call.method === 'download_attachment' || call.method === 'memory.conversations' || call.method === 'send_message' || call.method === 'events' || call.method === 'propose_event_source' || call.method === 'thread_delegation.bind' || call.method === 'thread_delegation.undelegate') && call.sessionId !== call.rootSessionId) throw new Error('Only the global main Agent may use product conversation tools');
     if (call.method === 'worker.thread.read' || call.method === 'worker.thread.reply' || call.method === 'worker.thread.reply.evidence' || call.method === 'worker.thread.report' || call.method === 'worker.thread.handback') {
       const workerId = typeof call.args.worker_id === 'string' ? call.args.worker_id.trim() : '';
@@ -1697,6 +1746,10 @@ export class GlobalAgent {
         const result = await this.personal.tool(personalConfig,binding,call);
         if (['exclude', 'include'].includes(String(call.args.action))) await this.refreshPersonalSources(personalConfig);
         return result;
+      }
+      if (call.method === 'crewden') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return await this.personal.operate(personalConfig, binding, call, controller.signal);
       }
       if (call.method === 'agent_creation') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
@@ -2001,11 +2054,17 @@ export class GlobalAgent {
     try { info = await this.query(binding, { action: 'info', target: conversation }); }
     catch { return context; } // An unavailable identity lookup never grants the owner exemption.
     context.channel = String(info.channel ?? 'web');
-    if (info.type === 'group') context.recipient.kind = 'group';
-    else if (info.type === 'direct') {
+    const resolvedName = typeof info.name === 'string' && info.name.trim() ? info.name.trim() : undefined;
+    if (resolvedName) context.recipient.name = resolvedName;
+    const members = (info.members ?? []) as { type: string; user_id: string }[];
+    if (info.type === 'group') {
+      context.recipient.kind = 'group';
+      if (context.channel === 'web' && members.some(member => member.type === 'user' && member.user_id === binding.ownerId)) {
+        context.recipient.includes_owner = true;
+      }
+    } else if (info.type === 'direct') {
       context.recipient.kind = 'user';
       if (context.channel === 'web') {
-        const members = (info.members ?? []) as { type: string; user_id: string }[];
         if (members.length === 2 && members.filter(member => member.type === 'agent').length === 1
           && members.some(member => member.type === 'user' && member.user_id === binding.ownerId)) context.recipient.kind = 'owner';
         else if (members.length && members.every(member => member.type === 'agent')) context.recipient.kind = 'agent';
@@ -2084,16 +2143,26 @@ export class GlobalAgent {
     }
     const info = reviewConversation ? await this.query(binding, { action: 'info', target: reviewConversation }) : undefined;
     const isExternalChannel = info?.channel === 'feishu' || info?.channel === 'wechat' || info?.channel === 'external' || targetBase.startsWith('external:');
-    const allowsExternalImages = (info?.channel === 'wechat' || info?.channel === 'feishu') && info?.type === 'direct' && !filePaths?.length && !!this.options.stageExternalImage;
-    if((replyTo || inThread) && info?.channel && info.channel!=='web')throw new Error('Quoted replies and topics require a Nano IM destination');
-    if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalImages))) throw new Error('Local attachments require a writable Nano IM conversation');
+    const eligibleExternalTarget =
+      (info?.channel === 'feishu' && (info?.type === 'direct' || info?.type === 'group')) ||
+      (info?.channel === 'wechat' && info?.type === 'direct');
+    const allowsExternalImages = eligibleExternalTarget && !!this.options.stageExternalImage;
+    const allowsExternalFiles = eligibleExternalTarget && !!this.options.stageExternalFile;
+    const allowsExternalMedia =
+      hasLocalMedia &&
+      (!paths?.length || allowsExternalImages) &&
+      (!filePaths?.length || allowsExternalFiles);
+    if((replyTo || inThread) && info?.channel && info.channel!=='web')throw new Error('Quoted replies and topics require a Crewden IM destination');
+    if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalMedia))) {
+      throw new Error('Local attachments require a writable Crewden IM conversation or an authorized external channel (Feishu DM/team group or WeChat owner DM).');
+    }
     let outboundText = text;
     if (isExternalChannel && taskCards?.length) {
       outboundText = await externalTaskCardText(this.options, binding.agentId, text, taskCards);
     }
-    if (isExternalChannel && !outboundText.trim() && !(allowsExternalImages && hasLocalMedia)) throw new Error('This destination requires a text answer; interactive UI is not supported');
+    if (isExternalChannel && !outboundText.trim() && !(allowsExternalMedia && hasLocalMedia)) throw new Error('This destination requires a text answer; interactive UI is not supported');
     const baseTargets = [reviewConversation, info?.target, reviewConversation && store.imConversation(binding.agentId, reviewConversation)];
-    const reviewTargets = info?.type === 'direct' || info?.type === 'group' && info.channel === 'web'
+    const reviewTargets = info?.type === 'direct' || (info?.type === 'group' && (info.channel === 'web' || info.channel === 'feishu'))
       ? [...new Set(baseTargets)].filter((id): id is string => typeof id === 'string').map(id => joinThreadTarget(id, inThread)) : [];
     const saved = savedCall();
     const position = global
@@ -2126,13 +2195,14 @@ export class GlobalAgent {
     };
     if (currentSingleGroup) await refreshTurnEvidence();
     signal.throwIfAborted();
-    const source = {...position, ...(inThread ? {threadRoot:inThread} : {}), text};
+    const source = {...position, ...(inThread ? {threadRoot:inThread} : {}), destination:joinThreadTarget(reviewConversation ?? targetBase,inThread), text};
     inbox.preparePublication(call.operationId, target, publicationBody(), binding.agentId, global || inThread ? source : undefined);
     const held = revalidate();
     if (held) return held;
 
-    const imageUploader = allowsExternalImages ? this.options.stageExternalImage : this.options.uploadScreenshot;
-    const attachments = hasLocalMedia ? await prepareLocalAttachments(imageUploader, allowsExternalImages ? undefined : this.options.uploadAttachment, {
+    const imageUploader = isExternalChannel ? this.options.stageExternalImage : this.options.uploadScreenshot;
+    const fileUploader = isExternalChannel ? this.options.stageExternalFile : this.options.uploadAttachment;
+    const attachments = hasLocalMedia ? await prepareLocalAttachments(imageUploader, fileUploader, {
       agentId:binding.agentId, conversationId:reviewConversation!, operationId:call.operationId,
       lifecycleRevision:store.lifecycle.assert(binding.agentId), signal,
     }, paths, filePaths, call.args.attachments) : call.args.attachments === undefined ? undefined : chatAttachments(call.args.attachments);
@@ -2171,7 +2241,7 @@ export class GlobalAgent {
         to: conversation ? `conversation:${conversation}` : targetBase, from_session_id: `${binding.agentId}|tool_call:${call.operationId}` });
       return finalizeSendResult(confirm(response.payload,source));
     } catch (error) {
-      if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+      if (error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
         const result = {status:'not_sent',target,reason:error.message};
         inbox.settlePublication(call.operationId, 'rejected', result);
         return result;
@@ -2607,6 +2677,9 @@ export class GlobalAgent {
       for (const attempt of run.attempts) if (attempt.error) facts.push(this.workEvent(binding, `model-failure:${run.id}:${attempt.turn}`, {type: 'message', payload: {
         role: 'system', text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`, native_turn: attempt.turn,
       }}, run.turn));
+      if (run.effortReset) facts.push(this.workEvent(binding, `model-effort-reset:${run.id}`, {
+        type: 'message', payload: { role: 'system', text: effortResetText(run.effortReset) },
+      }, run.turn));
       if (run.switched) facts.push(this.workEvent(binding, `model-switched:${run.id}`, {type: 'message', payload: { role: 'system', text: `已改用 ${run.switched}，因为主模型不可用。` }}, run.turn));
     }
     return facts;
@@ -2789,7 +2862,7 @@ export class GlobalAgent {
       return {
         ok: false,
         code: 'external_channel_not_delegable',
-        message: 'External channels (Feishu/WeChat) do not support Nano IM thread delegation.',
+        message: 'External channels (Feishu/WeChat) do not support Crewden IM thread delegation.',
       };
     }
     let conversationId = base.startsWith('conversation:') ? base.slice(13) : base;
@@ -2802,7 +2875,7 @@ export class GlobalAgent {
       return {
         ok: false,
         code: 'external_channel_not_delegable',
-        message: 'Thread delegation is only supported on Nano IM web conversations.',
+        message: 'Thread delegation is only supported on Crewden IM web conversations.',
       };
     }
     if (config.personal && conversationId !== config.personal.conversationId) {

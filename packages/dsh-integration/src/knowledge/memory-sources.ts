@@ -123,9 +123,11 @@ export class MemorySources {
             });
           }
           if (event.type === 'tool/call') {
+            if (event.data.name === 'read_handoff') { result.filtered++; continue; }
             calls.set(event.data.callId, event);
             selected.push(nativeMaterial(event, locators[event.seq]));
           } else if (event.type === 'tool/result') {
+            if ('toolName' in outcome && outcome.toolName === 'read_handoff') { result.filtered++; continue; }
             if (outcome.kind === 'unpaired_result') {
               result.blocked.push({ sessionId: id, reason: outcome.reason });
               stopped = true;

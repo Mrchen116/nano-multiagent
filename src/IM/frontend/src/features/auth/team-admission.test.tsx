@@ -6,6 +6,7 @@ import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
 import { setLanguage } from "../../i18n";
 import { testAuthUser } from "../../test/auth-user";
 import { JoinPage } from "./join-page";
+import { LoginPage } from "./login-page";
 import { RegisterPage } from "./register-page";
 import { MembershipPage } from "./membership-page";
 import { OAuthCompletePage } from "./oauth-complete-page";
@@ -45,12 +46,13 @@ it.each(["", "%20%20"])("does not turn a supplied empty invitation into an appli
   expect(screen.queryByRole("button", {name:"Submit application"})).toBeNull();
 });
 
-it("revalidates the joining policy cached before another administrator opened applications", async () => {
+it("revalidates the joining policy cached before another administrator opened applications and routes straight to /register", async () => {
   vi.mocked(authApi.getAuthConfig).mockRestore();
   setAuthConfigCacheForTest({...config, public_application_enabled:false});
   const fetch = vi.spyOn(globalThis,"fetch").mockResolvedValue(json(config));
   mount("/join");
-  expect(await screen.findByRole("link", {name:"Apply to join"})).toBeVisible();
+  expect(await screen.findByRole("heading", {name:"Apply to join Design Crew"})).toBeVisible();
+  expect(screen.getByRole("button", {name:"Submit application"})).toBeVisible();
   expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/auth/config"))).toBe(true);
 });
 
@@ -120,22 +122,24 @@ it.each([false,true])("does not render a registration form for invitation-only o
   mount(invalid ? "/register?invite=EXPIRED" : "/register");
   expect(await screen.findByRole("heading",{name:invalid ? "This invitation is no longer valid" : "Design Crew is invitation only"})).toBeVisible();
   expect(screen.queryByLabelText(/^Username/)).toBeNull();
-  expect(screen.getByRole("button",{name:"Paste an invitation link"})).toBeVisible();
+  expect(screen.getByLabelText("Invitation link or code")).toBeVisible();
   expect(fetch.mock.calls.some(([,init])=>init?.method==="POST")).toBe(false);
 });
 
 it("requires explicit confirmation of a cross-service invitation and preserves the input when cancelled",async () => {
+  setAuthConfigCacheForTest({...config,public_application_enabled:false});
   const fetch=vi.spyOn(globalThis,"fetch").mockResolvedValue(json({},404));
-  mount("/join");await userEvent.click(screen.getByRole("button",{name:"Paste an invitation link"}));
-  await userEvent.type(screen.getByLabelText("Invitation link"),"https://design.example.com/register?invite=TEAM-INVITE");
+  mount("/join");
+  await userEvent.type(screen.getByLabelText("Invitation link or code"),"https://design.example.com/register?invite=TEAM-INVITE&team=Design%20Lab");
   await userEvent.click(screen.getByRole("button",{name:"Join crew"}));
-  expect(screen.getByText("design.example.com",{selector:"strong"})).toBeVisible();
-  expect(screen.getByText(/login from this site will not be transferred/)).toBeVisible();
+  expect(screen.getByText("Design Lab",{selector:"strong"})).toBeVisible();
+  expect(screen.getByText("design.example.com")).toBeVisible();
+  expect(screen.getByText(/Confirm this is the crew you want to join/)).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button",{name:"Cancel"}));
   expect(screen.queryByRole("button",{name:"Continue to crew"})).toBeNull();
-  expect(screen.getByLabelText("Invitation link")).toHaveFocus();
-  expect(screen.getByLabelText("Invitation link")).toHaveValue("https://design.example.com/register?invite=TEAM-INVITE");
+  expect(screen.getByLabelText("Invitation link or code")).toHaveFocus();
+  expect(screen.getByLabelText("Invitation link or code")).toHaveValue("https://design.example.com/register?invite=TEAM-INVITE&team=Design%20Lab");
 });
 
 it.each([false, true])("polls every five seconds and opens the welcome after approval (desktop=%s)",async desktop => {
@@ -158,10 +162,130 @@ it("refreshes on focus, shows rejection, and redeems a same-team invitation with
   useAuthStore.getState().setSession({access_token:"pending",user:applicant});mount("/membership");
   await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(1));rejected=true;fireEvent(window,new Event("focus"));
   expect(await screen.findByRole("heading",{name:"Application declined"})).toBeVisible();
-  await userEvent.click(screen.getByRole("button",{name:"Paste an invitation link"}));
-  await userEvent.type(screen.getByLabelText("Invitation link"),"RESTORE-CODE");
+  await userEvent.click(screen.getByRole("button",{name:"Enter an invitation link or code"}));
+  await userEvent.type(screen.getByLabelText("Invitation link or code"),"RESTORE-CODE");
   await userEvent.click(screen.getByRole("button",{name:"Join crew"}));
   expect(await screen.findByRole("heading",{name:"You’ve joined the crew"})).toBeVisible();
   expect(fetch.mock.calls.some(([url])=>String(url).endsWith("/auth/register"))).toBe(false);
   expect(fetch.mock.calls.find(([url])=>String(url).endsWith("/redeem-invite"))?.[1]?.body).toBe('{"code":"RESTORE-CODE"}');
+});
+
+it("lets visitors enter an optional invite code directly inside the registration form to skip approval", async () => {
+  let body: Record<string, unknown> | undefined;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input).includes("/invite-preview?")) {
+      return json({ valid: true, team_name: "Design Crew", inviter_display_name: "Alex" });
+    }
+    if (String(input).endsWith("/auth/register")) {
+      body = JSON.parse(String(init?.body));
+      return json({ access_token: "joined", user: { ...applicant, membership_status: "active", team_role: "member" } }, 201);
+    }
+    return json({}, 404);
+  });
+  mount("/register");
+  expect(screen.getByRole("button", { name: "Submit application" })).toBeVisible();
+  await userEvent.click(screen.getByTestId("register-optional-invite-toggle"));
+  await userEvent.type(screen.getByLabelText("Invite code or link"), "FASTPASS-1");
+  expect(await screen.findByTestId("register-optional-invite-valid")).toHaveTextContent("Invited by Alex");
+  expect(screen.getByRole("button", { name: "Create account & join" })).toBeVisible();
+  await userEvent.type(screen.getByLabelText(/^Username/), "lin");
+  await userEvent.type(screen.getByLabelText(/^Password/), "valid-password");
+  await userEvent.click(screen.getByRole("button", { name: "Create account & join" }));
+  expect(await screen.findByText("First setup")).toBeVisible();
+  expect(body?.invite_code).toBe("FASTPASS-1");
+});
+
+it("supports instant open-join registration and gracefully lands on membership when the last slot fills concurrently", async () => {
+  setAuthConfigCacheForTest({
+    ...config,
+    admission_mode: "open_instant",
+    team_welcome_note: "Internal playground — jump right in",
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).endsWith("/auth/register")) {
+      return json({ access_token: "pending-token", user: applicant }, 201);
+    }
+    if (String(input).endsWith("/auth/me")) return json(applicant);
+    return json({}, 404);
+  });
+  mount("/register");
+  expect(screen.getByRole("heading", { name: "Join Design Crew" })).toBeVisible();
+  expect(screen.getByText("Internal playground — jump right in")).toBeVisible();
+  await userEvent.type(screen.getByLabelText(/^Username/), "lin");
+  await userEvent.type(screen.getByLabelText(/^Password/), "valid-password");
+  await userEvent.click(screen.getByRole("button", { name: "Create account & join" }));
+  expect(await screen.findByRole("heading", { name: "Waiting for approval" })).toBeVisible();
+  expect(screen.getByText(/Instant-join spots just filled up/i)).toBeVisible();
+});
+
+it("shows team name, welcome note, human-friendly desktop space bar, direct /register link, and local crew shortcut on login", async () => {
+  setLanguage("zh");
+  setDesktopBootContextForTest({
+    imOrigin: "http://10.44.222.33:8011",
+    contextEpoch: 1,
+    platform: "win32-x64",
+    soloAvailable: true,
+    workspaceMode: "remote",
+  });
+  setAuthConfigCacheForTest({
+    ...config,
+    team_name: "内源交流广场",
+    team_welcome_note: "内网公共体验空间，欢迎加入一起玩耍",
+    admission_mode: "open_instant",
+  });
+  render(
+    <MemoryRouter initialEntries={["/login"]}>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByRole("heading", { name: "登录「内源交流广场」" })).toBeVisible();
+  expect(screen.getByText("内网公共体验空间，欢迎加入一起玩耍")).toBeVisible();
+  const bar = screen.getByTestId("desktop-server-bar");
+  expect(bar).toHaveTextContent("当前空间：内源交流广场");
+  expect(bar).not.toHaveTextContent("10.44.222.33");
+  expect(screen.queryByTestId("desktop-private-http-badge")).toBeNull();
+  expect(screen.getByRole("link", { name: "注册" })).toHaveAttribute("href", "/register");
+  expect(screen.getByTestId("desktop-solo-footer-entry")).toHaveTextContent("切换到本机团队");
+});
+
+it("blocks invalid optional invite on email-verified Step 1 and retries cleanly after transient preview network errors", async () => {
+  setAuthConfigCacheForTest({
+    ...config,
+    email_enabled: true,
+    email_verification_required: true,
+  });
+  let previewCalls = 0;
+  let sendCodeCalls = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/invite-preview?")) {
+      previewCalls += 1;
+      if (url.includes("BAD-CODE")) return json({ valid: false, team_name: "Design Crew" });
+      if (previewCalls === 2) throw new Error("network blip");
+      return json({ valid: true, team_name: "Design Crew", inviter_display_name: "Alex" });
+    }
+    if (url.endsWith("/email-code/send")) {
+      sendCodeCalls += 1;
+      return json({ ok: true, cooldown_seconds: 60 });
+    }
+    return json({}, 404);
+  });
+  mount("/register");
+  await userEvent.type(screen.getByLabelText(/^Email/i), "lin@example.com");
+  await userEvent.click(screen.getByTestId("register-optional-invite-toggle"));
+  const inviteInput = screen.getByLabelText("Invite code or link");
+  await userEvent.type(inviteInput, "BAD-CODE");
+  await userEvent.click(screen.getByRole("button", { name: /Continue/i }));
+  expect(await screen.findByText(/This invite code is invalid or expired/i)).toBeVisible();
+  expect(sendCodeCalls).toBe(0);
+
+  // Replace with valid code; first preview throws a network error, then retry on submit succeeds.
+  await userEvent.clear(inviteInput);
+  await userEvent.type(inviteInput, "GOOD-CODE");
+  expect(await screen.findByText(/Could not join right now/i)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: /Continue/i }));
+  await waitFor(() => expect(sendCodeCalls).toBe(1));
 });

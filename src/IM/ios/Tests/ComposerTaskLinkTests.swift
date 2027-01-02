@@ -324,6 +324,110 @@ struct ComposerTaskLinkTests {
         }
     }
 
+    @Test("Reconcile guards stale/composition-start cursor during multi-char IME growth and shrink while preserving leading-prefix deletes")
+    func reconcileStaleCursorMultiCharGrowthAndShrink() {
+        let taskURL = URL(string: "https://im.nanoim.win/tasks/tg_ime?node=n1")!
+        let title = "发布检查"
+        let label = ComposerTaskLink.displayLabel(title: title, tagLabel: "任务")
+        let labelLen = (label as NSString).length
+        let initial = [DraftTaskLink(label: label, title: title, url: taskURL, start: 0, end: labelLen)]
+
+        // Multi-char growth (delta >= 2): IME pinyin apostrophe growth after link with cursor sitting at composition start.
+        let growthPrev = "\(label) a"
+        let growthNext = "\(label) a'g'j"
+        let afterPinyinGrowth = ComposerTaskLink.reconcile(
+            previousText: growthPrev,
+            nextText: growthNext,
+            links: initial,
+            nextCursor: labelLen + 1
+        )
+        #expect(afterPinyinGrowth == initial)
+
+        // Multi-char growth (delta >= 2): IME candidate commit replacing 1-char composition with multi-char Chinese, cursor at composition start.
+        let commitGrowthNext = "\(label) 定位一下"
+        let afterCommitGrowth = ComposerTaskLink.reconcile(
+            previousText: growthPrev,
+            nextText: commitGrowthNext,
+            links: initial,
+            nextCursor: labelLen + 1
+        )
+        #expect(afterCommitGrowth == initial)
+
+        // Multi-char shrink (delta <= -2): IME candidate commit shrinking pinyin with stale cursor inside link range.
+        let shrinkNext = "\(label) 定位"
+        let afterCommitShrink = ComposerTaskLink.reconcile(
+            previousText: growthNext,
+            nextText: shrinkNext,
+            links: initial,
+            nextCursor: max(0, labelLen - 2)
+        )
+        #expect(afterCommitShrink == initial)
+
+        // Multi-char shrink (delta <= -2): composition rollback with stale cursor at 0.
+        let afterRollbackShrink = ComposerTaskLink.reconcile(
+            previousText: growthNext,
+            nextText: growthPrev,
+            links: initial,
+            nextCursor: 0
+        )
+        #expect(afterRollbackShrink == initial)
+
+        // Multi-char leading duplicate deletion (delta <= -2) where tail consistency DOES hold still shifts link cleanly.
+        let plainTitle = "让 PA 检查"
+        let plainLen = (plainTitle as NSString).length
+        let multiDelPrev = "让我" + plainTitle
+        let multiDelLinks = [DraftTaskLink(label: plainTitle, url: taskURL, start: 2, end: 2 + plainLen)]
+        let afterMultiLeadingDelete = ComposerTaskLink.reconcile(
+            previousText: multiDelPrev,
+            nextText: plainTitle,
+            links: multiDelLinks,
+            nextCursor: 0
+        )
+        #expect(afterMultiLeadingDelete == [DraftTaskLink(label: plainTitle, url: taskURL, start: 0, end: plainLen)])
+    }
+
+    @MainActor
+    @Test("Coordinator passes non-collapsed selection end (NSMaxRange) to task link reconcile")
+    func coordinatorPassesNonCollapsedSelectionEnd() {
+        let taskURL = URL(string: "https://im.nanoim.win/tasks/tg_sel?node=n1")!
+        let title = "让 PA 检查"
+        let titleLen = (title as NSString).length
+        let initialText = "先\(title)"
+        let initialLink = DraftTaskLink(label: title, url: taskURL, start: 1, end: 1 + titleLen)
+
+        var liveText = initialText
+        var liveLinks = [initialLink]
+        var selection = NSRange(location: 1, length: 0)
+        var editing = true
+        var composing = false
+
+        let composer = ComposerTextView(
+            text: .init(get: { liveText }, set: { liveText = $0 }),
+            taskLinks: .init(get: { liveLinks }, set: { liveLinks = $0 }),
+            selection: .init(get: { selection }, set: { selection = $0 }),
+            editing: .init(get: { editing }, set: { editing = $0 }),
+            composing: .init(get: { composing }, set: { composing = $0 }),
+            enabled: true,
+            onUpdateDraft: { text, links in
+                liveText = text
+                liveLinks = links
+            }
+        )
+        let coordinator = composer.makeCoordinator()
+        let textView = ComposerTextView.PasteTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        textView.delegate = coordinator
+        coordinator.syncFromSwiftUI(textView, text: liveText, links: liveLinks, force: true)
+
+        // Insert "让我 " before a link starting with "让" while leaving the inserted text selected:
+        // selectedRange.location == 1, NSMaxRange == 4. Using location would drop the link; NSMaxRange shifts it to [4, 4 + titleLen).
+        textView.text = "先让我 \(title)"
+        textView.selectedRange = NSRange(location: 1, length: 3)
+        coordinator.textViewDidChange(textView)
+
+        #expect(liveText == "先让我 \(title)")
+        #expect(liveLinks == [DraftTaskLink(label: title, url: taskURL, start: 4, end: 4 + titleLen)])
+    }
+
     @Test("Concurrent TaskLocal locale overrides never bleed across parallel task-link decoding")
     func concurrentLocaleOverridesStayIsolated() async {
         let baseOrigin = origin

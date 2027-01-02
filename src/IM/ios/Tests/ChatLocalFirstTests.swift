@@ -56,7 +56,7 @@ final class ChatLocalFirstTests: XCTestCase {
         ])
         await stub.hold("/im/v1/conversations/a/threads/m0", body: body)
         let delayed = Task { try await store.threads.readThreadPage(conversationID: "a", rootID: "m0") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         await stub.setDetail(nil, status: 404)
         do { _ = try await store.threads.readThreadPage(conversationID: "a", rootID: "m0"); XCTFail("deleted root was accepted") }
         catch let error as APIError { XCTAssertTrue(error.isThreadUnavailable) }
@@ -143,7 +143,7 @@ final class ChatLocalFirstTests: XCTestCase {
         ])
         await stub.hold("/im/v1/conversations/a/threads/m0", body: page0)
         let inFlight = Task { try await store.threads.readThreadPage(conversationID: "a", rootID: "m0") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         let ctx = try await repo.writeContext()
         _ = try await repo.applySnapshot([try conversation("a")], maxEventID: 10, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
         await stub.release()
@@ -205,7 +205,7 @@ final class ChatLocalFirstTests: XCTestCase {
         // A read acknowledgement can carry metadata captured before the rename.
         await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(try conversation("chat", title: "Original")))
         let read = Task { await store.readStatus.markRead("chat", messageID: "m3") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         await stub.setDetail(try wireFixture(try conversation("chat", title: "Renamed")))
 
         await store.consume(try membershipEvent("chat"))
@@ -237,7 +237,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let value = try XCTUnwrap(store.inbox.conversations.first)
         await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(value))
         let read = Task { await store.readStatus.markRead("chat", messageID: "m1") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         withObservationTracking {
             _ = store.inbox.conversations
             _ = store.inbox.inspectedConversation
@@ -292,32 +292,54 @@ final class ChatLocalFirstTests: XCTestCase {
         XCTAssertTrue(actual2)
     }
 
-    func testLateListAndDetailCannotUndoNewerSnapshotRevocation() async throws {
-        for path in ["/im/v1/conversations", "/im/v1/conversations/chat"] {
-            let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
-            let row = try wireFixture(try conversation("chat", title: "Old"))
-            let body = path.hasSuffix("/chat") ? row : Data("{\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8)
-            await stub.hold(path, body: body)
-            let request = Task {
-                if path.hasSuffix("/chat") { await store.conversationUpdates.inspectConversation("chat") }
-                else { await store.conversationUpdates.loadConversations() }
-            }
-            await stub.waitUntilHeld()
-            let repository = try XCTUnwrap(store.repository)
-            let context = try await repository.writeContext()
-            _ = try await repository.applySnapshot([], maxEventID: 20, snapshotSeq: context.snapshotSeq + 1, write: context)
-            await store.loadSeed()
-            await stub.release()
-            await request.value
-            XCTAssertTrue(store.inbox.conversations.isEmpty, "late \(path) must not repaint revoked content")
-            XCTAssertNil(store.inbox.inspectedConversation)
-            let revoked = try await repository.revokedConversations()
-            XCTAssertTrue(revoked.contains("chat"))
-            store.resetProjection()
-            await store.loadSeed()
-            XCTAssertTrue(store.inbox.conversations.isEmpty, "offline restart cannot revive the row")
-            try await repository.purge()
+    func testMissingInterceptReportsPathAndDisarmsLateRequest() async throws {
+        let stub = StubTransport(pair: Data())
+        await stub.hold("/im/v1/conversations", body: Data("held".utf8))
+        do {
+            try await stub.waitUntilHeld(timeout: 0.01)
+            XCTFail("No request was sent")
+        } catch let error as StubTransport.MissingRequest {
+            XCTAssertEqual(error.result, .timedOut)
+            XCTAssertTrue(error.stage.contains("/im/v1/conversations"))
         }
+        let request = URLRequest(url: origin.appendingPathComponent("im/v1/conversations"))
+        let (data, _) = try await stub.data(for: request)
+        XCTAssertEqual(data, Data(#"{"items":[]}"#.utf8))
+    }
+
+    // Each race needs its own partition, including the durable purge fence.
+    func testLateListCannotUndoNewerSnapshotRevocation() async throws {
+        try await assertLateResponseAfterRevocation("/im/v1/conversations")
+    }
+
+    func testLateDetailCannotUndoNewerSnapshotRevocation() async throws {
+        try await assertLateResponseAfterRevocation("/im/v1/conversations/chat")
+    }
+
+    private func assertLateResponseAfterRevocation(_ path: String) async throws {
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
+        let row = try wireFixture(try conversation("chat", title: "Old"))
+        let body = path.hasSuffix("/chat") ? row : Data("{\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8)
+        await stub.hold(path, body: body)
+        let request = Task {
+            if path.hasSuffix("/chat") { await store.conversationUpdates.inspectConversation("chat") }
+            else { await store.conversationUpdates.loadConversations() }
+        }
+        try await stub.waitUntilHeld()
+        let repository = try XCTUnwrap(store.repository)
+        let context = try await repository.writeContext()
+        _ = try await repository.applySnapshot([], maxEventID: 20, snapshotSeq: context.snapshotSeq + 1, write: context)
+        await store.loadSeed()
+        await stub.release()
+        await request.value
+        XCTAssertTrue(store.inbox.conversations.isEmpty, "late \(path) must not repaint revoked content")
+        XCTAssertNil(store.inbox.inspectedConversation)
+        let revoked = try await repository.revokedConversations()
+        XCTAssertTrue(revoked.contains("chat"))
+        store.resetProjection()
+        await store.loadSeed()
+        XCTAssertTrue(store.inbox.conversations.isEmpty, "offline restart cannot revive the row")
+        try await repository.purge()
     }
 
     func testLatePageCannotFallBackToMemoryAfterPartitionCloses() async throws {
@@ -325,7 +347,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let row = try wireFixture(TimelineItem(type: "message", message: try message(1, conversation: "chat")))
         await stub.hold("/im/v1/conversations/chat/messages", body: Data("{\"next_before_message_id\":null,\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8))
         let request = Task { await store.loadChat("chat") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         let repository = try XCTUnwrap(store.repository)
         try await repository.purge()
         await stub.release()
@@ -350,7 +372,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let (store, stub) = try await seededStore(conversations: ["chat"], messages: 2)
         await stub.hold("/im/v1/conversations/chat", body: try wireFixture(try conversation("chat")))
         let entry = Task { await store.openConversation("chat") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1", "m2"], "detail timeouts must not gate local history")
         await stub.release()
         await entry.value
@@ -379,7 +401,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let row = try JSONSerialization.jsonObject(with: wireFixture(try conversation("chat")))
         await stub.hold("/im/v1/sync", body: try JSONSerialization.data(withJSONObject: ["items": [row], "max_event_id": 20]))
         await store.consume(try membershipEvent("chat"))
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         XCTAssertTrue(store.access.checkingAccess.contains("chat"))
         let recovered = expectation(description: "the full-sync result releases the access placeholder")
         let pageRestored = expectation(description: "the selected local page is projected again")
@@ -405,7 +427,7 @@ final class ChatLocalFirstTests: XCTestCase {
         // Invalid ticket body ensures releasing the canceled task cannot open a real socket.
         await stub.hold("/im/v1/auth/ws-ticket", body: Data("{}".utf8))
         let run = Task { await store.run() }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         XCTAssertNotEqual(store.connection, .online, "HTTP success does not prove real-time recovery")
         XCTAssertEqual(store.inbox.conversations.map(\.id), ["chat"])
         run.cancel(); store.stop()
@@ -429,7 +451,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.hold("/im/v1/auth/ws-ticket", body: Data("{}".utf8))
 
         let run = Task { await store.run() }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         let ids = try await session.draftLedgerConversationIDs(userID: user.id, revision: revision)
         XCTAssertTrue(ids.isEmpty)
         XCTAssertTrue(store.interactionDrafts.watermarks.isEmpty)
@@ -598,7 +620,7 @@ final class ChatLocalFirstTests: XCTestCase {
         XCTAssertEqual(store.timelinePhase("a"), .loadingFirst)
         await stub.hold("/im/v1/conversations/a/messages", body: Data(#"{"items":[],"next_before_message_id":null}"#.utf8))
         let loading = Task { await store.loadChat("a") }
-        await stub.waitUntilHeld()
+        try await stub.waitUntilHeld()
         XCTAssertEqual(store.timelinePhase("a"), .loadingFirst)
         await stub.release()
         await loading.value
@@ -745,15 +767,25 @@ actor StubTransport: HTTPTransport {
     private var heldBody = Data()
     private var heldStatus = 200
     private var held: CheckedContinuation<Void, Never>?
-    private var didHold = false
-    private var waiting: CheckedContinuation<Void, Never>?
+    private var arrival: XCTestExpectation?
 
     func hold(_ path: String, body: Data, before: String? = nil, status: Int = 200) {
-        heldPath = path; heldBody = body; heldBefore = before; heldStatus = status; didHold = false
+        heldPath = path; heldBody = body; heldBefore = before; heldStatus = status
+        arrival = XCTestExpectation(description: "request intercepted at " + path)
     }
-    func waitUntilHeld() async {
-        if didHold { return }
-        await withCheckedContinuation { waiting = $0 }
+    func waitUntilHeld(timeout: TimeInterval = 10) async throws {
+        let signal = try XCTUnwrap(arrival)
+        let result = await XCTWaiter.fulfillment(of: [signal], timeout: timeout)
+        guard result == .completed else {
+            // Disarm a late request so it cannot suspend after the test has failed.
+            heldPath = nil
+            release()
+            throw MissingRequest(stage: signal.description, result: result)
+        }
+    }
+    struct MissingRequest: Error {
+        let stage: String
+        let result: XCTWaiter.Result
     }
     func release() { held?.resume(); held = nil }
 
@@ -782,8 +814,8 @@ actor StubTransport: HTTPTransport {
         let queryBefore = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
         if heldPath == url.path, heldBefore == nil || heldBefore == queryBefore {
             let body = heldBody, status = heldStatus
-            heldPath = nil; didHold = true
-            waiting?.resume(); waiting = nil
+            heldPath = nil
+            arrival?.fulfill()
             await withCheckedContinuation { held = $0 }
             return (body, response(url, status))
         }

@@ -78,6 +78,17 @@ final class FrontendPolishRegressionTests: XCTestCase {
         }
     }
 
+    /// feat-1188: butter hero keeps dark legible text, and the toggle "on" track stays distinct from its white thumb.
+    func testHeroAndToggleOnStayReadableInLightAndDarkMode() {
+        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
+            let mode = style == .dark ? "dark" : "light"
+            let hero = contrastRatio(fg: NanoTheme.heroForeground, bg: NanoTheme.hero, style: style)
+            XCTAssertGreaterThanOrEqual(hero, 4.5, "hero contrast too low in \(mode) mode: \(hero)")
+            let thumb = contrastRatio(fg: Color.white, bg: NanoTheme.toggleOn, style: style)
+            XCTAssertGreaterThanOrEqual(thumb, 2.5, "toggle thumb vs on-track contrast too low in \(mode) mode: \(thumb)")
+        }
+    }
+
     func testEditableTableNumericCellWithValueOver1000RemainsValid() {
         let columns: [JSONValue] = [
             .object(["props": .object(["header": .string("Budget"), "type": .string("number")])])

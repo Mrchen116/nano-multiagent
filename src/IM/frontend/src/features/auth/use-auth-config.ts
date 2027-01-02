@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AuthConfig } from "@nano/product-contracts/im-identity-http";
+import type { AuthAdmissionMode, AuthConfig } from "@nano/product-contracts/im-identity-http";
 import { AuthApiError, getAuthConfig } from "./auth-api";
 
 export const DEFAULT_AUTH_CONFIG: AuthConfig = {
@@ -10,8 +10,17 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   oauth_providers: [],
   setup_required: false,
   team_name: "",
+  team_welcome_note: null,
   public_application_enabled: false,
+  admission_mode: undefined,
+  open_join_capacity_reached: false,
 };
+
+/** Resolve the effective uninvited admission mode for both new and legacy IM servers. */
+export function effectiveAdmissionMode(config: AuthConfig): AuthAdmissionMode {
+  if (config.admission_mode) return config.admission_mode;
+  return config.public_application_enabled ? "approval_required" : "invite_only";
+}
 
 let cachedConfig: AuthConfig | null = null;
 let configRequest: Promise<AuthConfig> | null = null;

@@ -1,7 +1,9 @@
 import type { ComputerContent, PreparedAction } from './backend.js';
+import { isForegroundComputerCall } from './scope.js';
 import type { ComputerSurface, NodeSurfaceLockCoordinator } from './surface-lock.js';
 import type { HostComputerExecutor } from '../mcp/host-gateway.js';
 import {
+  normalizeHostApprovalDecision,
   resolveTurnRoute,
   type ActiveTurnContext,
   type HostApprovalDecision,
@@ -13,8 +15,10 @@ const FALLBACK_READ_ONLY_ACTIONS = new Set([
   'status',
   'snapshot',
   'screenshot',
+  'list_apps',
   'list_tabs',
   'list_windows',
+  'move',
   'get_text',
   'read_dom',
 ]);
@@ -84,7 +88,7 @@ export class HostComputerGateExecutor {
   constructor(private readonly options: HostComputerGateExecutorOptions) {}
 
   private async prepareAction(
-    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
+    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown> },
     signal: AbortSignal,
   ): Promise<PreparedAction> {
     if (this.options.computer.prepare) {
@@ -93,9 +97,11 @@ export class HostComputerGateExecutor {
     const access: PreparedAction['access'] =
       args.action === 'read_clipboard'
         ? 'system_clipboard'
-        : FALLBACK_READ_ONLY_ACTIONS.has(args.action)
-          ? 'observe'
-          : 'review';
+        : isForegroundComputerCall(args.action, args.input)
+          ? 'foreground'
+          : FALLBACK_READ_ONLY_ACTIONS.has(args.action)
+            ? 'observe'
+            : 'review';
     return {
       access,
       evidence: JSON.stringify({ surface: args.surface, action: args.action, input: args.input ?? {} }),
@@ -105,7 +111,7 @@ export class HostComputerGateExecutor {
 
   /** Execute one `computer_use` action under the unified deterministic + LLM Gate contract. */
   async execute(
-    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown>; request_ref?: string },
+    args: { surface: ComputerSurface; action: string; input?: Record<string, unknown> },
     ctx: ComputerGateExecutionContext,
     signal: AbortSignal,
   ): Promise<ComputerContent[]> {
@@ -164,17 +170,28 @@ export class HostComputerGateExecutor {
             return await prepared.run(signal);
           }
           if (ctx.mode === 'single_thread' && this.options.requestHumanApproval) {
-            const approved = await this.options.requestHumanApproval(
+            const rawApproved = await this.options.requestHumanApproval(
               {
                 toolName: 'computer_use',
                 action: args.action,
                 summary: `computer_use(${args.surface}:${args.action}): ${verdict.reason}`,
-                input: args.input ?? {},
+                requestReason: verdict.reason,
+                input: { surface: args.surface, action: args.action, ...(args.input ?? {}) },
               },
               signal,
             );
-            if (approved === 'allowed-once') return await prepared.run(signal);
-            throw new Error(`[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`);
+            const approved = normalizeHostApprovalDecision(rawApproved);
+            if (approved.outcome === 'allowed-once') return await prepared.run(signal);
+            if (approved.outcome === 'timed-out') {
+              throw new Error(
+                `[host-security-gate:timed_out] Owner approval timed out for computer_use(${args.surface}:${args.action}); the action was not executed.`,
+              );
+            }
+            throw new Error(
+              approved.reason
+                ? `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}): ${approved.reason}`
+                : `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`,
+            );
           }
           throw new Error(
             `[host-security-gate:denied] computer_use(${args.surface}:${args.action}) blocked by safety review: ${verdict.reason}`,
@@ -187,17 +204,116 @@ export class HostComputerGateExecutor {
             '[host-security-gate:fail_closed] computer_use(desktop:read_clipboard) requires explicit owner confirmation.',
           );
         }
-        const decision = await this.options.requestHumanApproval(
+        const rawDecision = await this.options.requestHumanApproval(
           {
             toolName: 'computer_use',
             action: args.action,
             summary: `computer_use(${args.surface}:${args.action}) — system clipboard read requires explicit owner confirmation`,
-            input: args.input ?? {},
+            requestReason: 'System clipboard read requires explicit owner confirmation.',
+            input: { surface: args.surface, action: args.action, ...(args.input ?? {}) },
           },
           signal,
         );
-        if (decision !== 'allowed-once') {
-          throw new Error(`[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`);
+        const decision = normalizeHostApprovalDecision(rawDecision);
+        if (decision.outcome !== 'allowed-once') {
+          if (decision.outcome === 'timed-out') {
+            throw new Error(
+              `[host-security-gate:timed_out] Owner approval timed out for computer_use(${args.surface}:${args.action}); the action was not executed.`,
+            );
+          }
+          throw new Error(
+            decision.reason
+              ? `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}): ${decision.reason}`
+              : `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`,
+          );
+        }
+        return await prepared.run(signal);
+      }
+
+      if (prepared.access === 'foreground') {
+        if (route === 'return_to_agent') {
+          throw new Error(
+            `[host-security-gate:fail_closed] computer_use(${args.surface}:${args.action}) foreground takeover requires direct confirmation from the represented user in person.`,
+          );
+        }
+        if (route === 'unattended') {
+          throw new Error(
+            `[host-security-gate:fail_closed] computer_use(${args.surface}:${args.action}) foreground takeover is blocked during unattended turns.`,
+          );
+        }
+        if (this.options.isGuardrailEnabled() && this.options.reviewComputerUse) {
+          const verdict = await this.options.reviewComputerUse(
+            {
+              agentId: ctx.agentId,
+              sessionId: ctx.sessionId,
+              personal: ctx.personal,
+              surface: args.surface,
+              action: args.action,
+              input: args.input ?? {},
+              hostObservation: prepared.evidence,
+            },
+            signal,
+          );
+          if (verdict.decision === 'allow') {
+            return await prepared.run(signal);
+          }
+          if (!ctx.isWorker && ctx.mode === 'single_thread' && this.options.requestHumanApproval) {
+            const rawApproved = await this.options.requestHumanApproval(
+              {
+                toolName: 'computer_use',
+                action: args.action,
+                summary: `computer_use(${args.surface}:${args.action}) — foreground window takeover: ${verdict.reason}`,
+                requestReason: verdict.reason,
+                input: { surface: args.surface, action: args.action, ...(args.input ?? {}) },
+              },
+              signal,
+            );
+            const approved = normalizeHostApprovalDecision(rawApproved);
+            if (approved.outcome === 'allowed-once') return await prepared.run(signal);
+            if (approved.outcome === 'timed-out') {
+              throw new Error(
+                `[host-security-gate:timed_out] Owner approval timed out for computer_use(${args.surface}:${args.action}); the action was not executed.`,
+              );
+            }
+            throw new Error(
+              approved.reason
+                ? `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}): ${approved.reason}`
+                : `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`,
+            );
+          }
+          throw new Error(
+            `[host-security-gate:denied] computer_use(${args.surface}:${args.action}) foreground takeover requires explicit owner confirmation: ${verdict.reason}`,
+          );
+        }
+
+        // Zero-LLM-API path: foreground takeover NEVER flattens to ordinary tool execution.
+        if (!this.options.requestHumanApproval) {
+          throw new Error(
+            `[host-security-gate:fail_closed] computer_use(${args.surface}:${args.action}) foreground takeover requires explicit owner confirmation.`,
+          );
+        }
+        const rawDecision = await this.options.requestHumanApproval(
+          {
+            toolName: 'computer_use',
+            action: args.action,
+            summary: `computer_use(${args.surface}:${args.action}) — briefly bring window to foreground (requires owner confirmation)`,
+            requestReason: 'Briefly bringing a target desktop window to the foreground requires explicit owner confirmation.',
+            input: { surface: args.surface, action: args.action, ...(args.input ?? {}) },
+          },
+          signal,
+        );
+        const decision = normalizeHostApprovalDecision(rawDecision);
+        if (decision.outcome !== 'allowed-once') {
+          if (decision.outcome === 'timed-out') {
+            throw new Error(
+              `[host-security-gate:timed_out] Owner approval timed out for computer_use(${args.surface}:${args.action}); the action was not executed.`,
+            );
+          }
+          throw new Error(
+            decision.reason
+              ? `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}): ${decision.reason}`
+              : `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`,
+          );
         }
         return await prepared.run(signal);
       }
@@ -231,17 +347,28 @@ export class HostComputerGateExecutor {
           return await prepared.run(signal);
         }
         if (!ctx.isWorker && route === 'interactive' && ctx.mode === 'single_thread' && this.options.requestHumanApproval) {
-          const decision = await this.options.requestHumanApproval(
+          const rawDecision = await this.options.requestHumanApproval(
             {
               toolName: 'computer_use',
               action: args.action,
               summary: `computer_use(${args.surface}:${args.action}): ${verdict.reason}`,
-              input: args.input ?? {},
+              requestReason: verdict.reason,
+              input: { surface: args.surface, action: args.action, ...(args.input ?? {}) },
             },
             signal,
           );
-          if (decision === 'allowed-once') return await prepared.run(signal);
-          throw new Error(`[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`);
+          const decision = normalizeHostApprovalDecision(rawDecision);
+          if (decision.outcome === 'allowed-once') return await prepared.run(signal);
+          if (decision.outcome === 'timed-out') {
+            throw new Error(
+              `[host-security-gate:timed_out] Owner approval timed out for computer_use(${args.surface}:${args.action}); the action was not executed.`,
+            );
+          }
+          throw new Error(
+            decision.reason
+              ? `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}): ${decision.reason}`
+              : `[host-security-gate:rejected] Owner rejected computer_use(${args.surface}:${args.action}).`,
+          );
         }
         throw new Error(
           `[host-security-gate:denied] computer_use(${args.surface}:${args.action}) blocked by safety review: ${verdict.reason}`,
