@@ -43,7 +43,10 @@ export async function deliverScheduledReminder(
       const proof = await runtime.request('session.lookup', { sessionId: prior, inputId: payload.messageId });
       if (proof.accepted) return { accepted: true, targetSessionId: prior };
     } catch (error) {
-      if (!attempt?.supersededByRecurrence) throw error;
+      const missingBinding =
+        (error as { code?: unknown })?.code === -32004 ||
+        /Session has no trusted product binding/i.test(String(error));
+      if (!attempt?.supersededByRecurrence && !missingBinding) throw error;
     }
     if (attempt?.supersededByRecurrence) attempt.abandonUnconfirmed?.();
     return { accepted: false };

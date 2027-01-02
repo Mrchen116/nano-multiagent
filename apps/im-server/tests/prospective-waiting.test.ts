@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { checkGatewayReply, checkNodeChatOperation, imToNodeFrame } from '@nano/product-contracts/im-chat-http';
 import type { TaskWaitInspection } from '@nano/product-contracts';
 import { fixture } from './control-fixture.js';
+import { taskExecution } from '../src/gateway-task-commands.js';
 import { EXPIRED_EVENT_CUE_CHANGE_NOTE, TaskGraphService } from '../src/task-graphs.js';
 import { Messaging } from '../src/messaging.js';
 
@@ -545,5 +546,77 @@ describe('prospective waiting structured fields, edit preservation, and silent e
       payload: { request_id: 'req-exp-1', ok: true, result: res1 },
     };
     expect(() => checkGatewayReply('task.execution.expire_waiting', imToNodeFrame(reply), reqPayload)).not.toThrow();
+  });
+
+  it('re-checks PA authority (including suspended owner membership) inside expire_waiting reauthorize callback', async () => {
+    const { db, ctx, tasks, inspect, graph } = setup();
+    const now = Date.now();
+    const dueIso = new Date(now + 60_000).toISOString();
+    const pastDue = new Date(now + 120_000).toISOString();
+
+    db.prepare(
+      `INSERT INTO personal_agent_bindings (
+        binding_id, owner_id, owner_user_id, agent_id, node_id, node_epoch, conversation_id, display_name, request_key, status, created_at
+      ) VALUES ('bind-pa-1', 'u1', 'u1', 'a', 'n', 1, 'chat', 'PA', 'rk-pa-1', 'active', ?)`,
+    ).run(new Date(now).toISOString());
+
+    inspect.mockResolvedValueOnce({
+      valid: true,
+      owner_agent_id: 'a',
+      session_id: 'session-a',
+      next_check_at: dueIso,
+      checked_at: new Date(now).toISOString(),
+    });
+    await tasks.executeChecked(agentActor, 'apply', {
+      graph_id: graph.graph_id,
+      base_revision: 1,
+      request_key: 'pa-composite-wait',
+      change_note: '',
+      operations: [{
+        op: 'update_task',
+        node_id: 'n1',
+        patch: {
+          status: 'waiting',
+          wait: {
+            reason: 'Wait or expire',
+            kind: 'event_cue',
+            condition: 'Partner replies',
+            schedule_id: 'sched-pa-1',
+          },
+        },
+      }],
+    });
+
+    // While `inspect()` is in flight during expire_waiting, suspend the PA owner (`u1`).
+    let suspendOnInspect = true;
+    inspect.mockImplementationOnce(async () => {
+      if (suspendOnInspect) {
+        suspendOnInspect = false;
+        db.prepare(`UPDATE users SET membership_status='suspended' WHERE id='u1'`).run();
+      }
+      return {
+        valid: false,
+        reason_code: 'missing',
+        checked_at: pastDue,
+      };
+    });
+
+    const conn = { node_id: 'n', owner_id: 'u1', node_epoch: 1 } as never;
+    const gateway = {
+      ctx,
+      tasks,
+      connectionActive: () => true,
+      requireAgent: () => ({ id: 'a', owner_id: 'u1', node_id: 'n' }),
+    } as never;
+
+    const reply = await taskExecution(gateway, conn, 'task.execution.expire_waiting', {
+      request_id: 'req-exp-suspend',
+      agent_id: 'a',
+      now_iso: pastDue,
+    });
+    expect(reply.payload.ok).toBe(false);
+    // Task must remain waiting because reauthorize rejected the suspended owner before commit.
+    const after = tasks.execute(humanActor, 'get', { graph_id: graph.graph_id, view: 'all' });
+    expect(after.nodes[0].status).toBe('waiting');
   });
 });

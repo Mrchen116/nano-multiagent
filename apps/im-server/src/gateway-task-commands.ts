@@ -67,11 +67,15 @@ export async function taskExecution(gateway: TaskGateway, c: Connection, type: s
       const result = await gateway.tasks.expireDueEventCues(actor, effectiveNowIso, personalPolicy, () => {
         if (!gateway.connectionActive(c)) fail(403, 'node_not_registered');
         gateway.requireAgent(c, p.agent_id);
-        const currentPersonal = personalBinding();
-        if (
-          (initialPersonal?.binding_id ?? null) !== (currentPersonal?.binding_id ?? null) ||
-          (initialPersonal?.conversation_id ?? null) !== (currentPersonal?.conversation_id ?? null)
-        ) {
+        if (initialPersonal) {
+          const verified = gateway.ctx.personal!.authority(c, {
+            agent_id: p.agent_id,
+            binding_id: String(initialPersonal.binding_id),
+          });
+          if (String(verified.conversation_id) !== String(initialPersonal.conversation_id)) {
+            fail(403, 'personal_binding_not_authorized');
+          }
+        } else if (personalBinding()) {
           fail(403, 'personal_binding_not_authorized');
         }
       });

@@ -2150,7 +2150,7 @@ export default class NanoRuntime {
         const checked_at=new Date(nowMs).toISOString();
         if(!config||this.bindings.get(sessionId)?.agentId!==agentId)return {valid:false,checked_at,reason_code:'owner_or_session_mismatch'};
         const catalog = this.cron.isHostBridged
-          ? (await this.peer.request('host.schedule.command', { agentId, sessionId, action: 'catalog', args: {} }) as ScheduleOutput<'catalog'>)
+          ? (await this.peer.request('host.schedule.command', { agentId, action: 'catalog', args: {} }) as ScheduleOutput<'catalog'>)
           : await this.cron.catalog(agentId);
         const task=catalog.find(t=>t.id===scheduleId);
         if(task&&task.sessionId!==sessionId)return {valid:false,checked_at,reason_code:'owner_or_session_mismatch'};
