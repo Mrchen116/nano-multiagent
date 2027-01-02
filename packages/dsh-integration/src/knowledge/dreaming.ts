@@ -23,7 +23,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent';
 import { SessionId, SessionSeq, snapshotSessionEvent } from '@deepseek-ai/dsh-session';
 import { SUBAGENT_DESCRIPTOR_VERSION, type OneShotSubagentDescriptorData } from '@deepseek-ai/dsh-subagent';
-import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, ToolCallId, type ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { capabilityDraft } from '../capability-state.js';
 import { assembleAgentPrompt } from '../prompt-assembly.js';
@@ -68,6 +68,7 @@ async function awaitBounded(promise: Promise<unknown>, timeoutMs: number): Promi
 }
 
 interface Options {
+  nativeEffort(config: AgentConfiguration): ReasoningEffortId | undefined;
   childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined>;
   configOf(agent: Agent): AgentConfiguration | undefined; configs: Map<string, AgentConfiguration>; bindings: Map<string, SessionBinding>;
   held?(agentId: string): boolean; notify(): void;
@@ -1108,6 +1109,8 @@ export class Dreaming {
           throw new Error(`${DREAMING_TIMEOUT_CODE}: Dreaming already finalized`);
         }
         return runDreamingAgent(this.ctx,{parent,config,signal:work.controller.signal,run,owner,library,input,sources:this.sources,
+          // Maintenance has no Nano preset and keeps its own route across chat overrides and fallback.
+          reasoningEffort:this.options.nativeEffort(config),
           conversations:()=>[...new Set(status.sources?.allowed??run.batch.conversations??[])].filter(id=>!status.sources?.excluded.includes(id)),
           save:()=>this.saveRun(run),opened:handle=>{work.handle=handle;},
           verifyCurrent:()=>this.verifyCurrent(parent,config,work,run,library),

@@ -14,6 +14,7 @@ const configuration = {agent_id:'english-coach',display_name:'English coach',col
 
 function setup(catalog:Record<string,unknown>={models:[{name:'model'}],platform_default_model:'model'}) {
   const f=personalFixture();
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=json_insert(tool_allowlist_json,'$[#]','agent_creation') WHERE agent_id='a'").run();
   connectFixtureGateway(f);
   const receipts=new Map<string,any>();
   const intents:any[]=[];
@@ -212,4 +213,81 @@ it('leaves no recommendation or create intent without an engine and rejects an u
       .rejects.toMatchObject({statusCode:422});
     expect(f.intents).toHaveLength(0);
   }
+});
+
+it('keeps the owner’s direct chat hidden when the PA checks or replays a finished creation',async()=>{
+  const f=setup();
+  const created=await f.call(f.create);
+  const cid=created.urls.chat.split('/').at(-1)!;
+  f.db.prepare("INSERT INTO conversation_user_hidden(conversation_id,user_id,hidden_at) VALUES(?,'u1',?)").run(cid,new Date().toISOString());
+  const hidden=()=>f.db.prepare("SELECT hidden_at FROM conversation_user_hidden WHERE conversation_id=? AND user_id='u1'").get(cid);
+  const before=hidden();
+  expect(await f.call({action:'status',request_key:f.create.request_key})).toMatchObject({status:'created'});
+  expect(hidden()).toEqual(before);
+  await f.call(f.create);
+  expect(hidden()).toEqual(before);
+  f.db.prepare('UPDATE conversations SET direct_key=NULL WHERE id=?').run(cid);
+  const count=()=>f.db.prepare('SELECT COUNT(*) AS n FROM conversations').get();
+  const total=count();
+  await f.call({action:'status',request_key:f.create.request_key});
+  expect(count()).toEqual(total);
+});
+
+it('does not submit the agent again when a status read finds no accepted operation on the node',async()=>{
+  const f=setup();
+  f.pending(true);
+  expect((await f.call(f.create)).status).toBe('pending');
+  const send=f.ctx.gateway.request;
+  f.ctx.gateway.request=async(node,method,args)=>method==='agent.config.operation.status'
+    ?{status:'pending',operation_id:args.operation_id}:send(node,method,args);
+  expect((await f.call({action:'status',request_key:f.create.request_key})).status).toBe('pending');
+  expect(f.intents).toHaveLength(1);
+  expect(f.db.prepare("SELECT 1 FROM agent_profiles WHERE agent_id='english-coach'").get()).toBeUndefined();
+});
+
+it('finishes the original direct chat exactly once after status reconciles an accepted creation',async()=>{
+ const f=setup();
+ f.pending(true);
+ await f.call(f.create);
+ f.pending(false);
+ const status=await f.call({action:'status',request_key:f.create.request_key});
+ expect(status.status).toBe('created');
+ expect(status.urls.chat).toBeUndefined();
+ const completed=await f.call(f.create);
+ expect(completed.urls.chat).toBeTruthy();
+ expect((await f.call(f.create)).urls.chat).toBe(completed.urls.chat);
+ expect(f.intents).toHaveLength(1);
+});
+
+it('requires a bound owner card when adding a sensitive capability during creation',async()=>{
+ const f=setup();
+ const config={...configuration,features:{...configuration.features,computer_use:true},tool_allowlist:['computer_use']};
+ await expect(f.call({...f.create,configuration:config})).rejects.toMatchObject({statusCode:409,detail:{code:'owner_card_required'}});
+ expect(f.intents).toHaveLength(0);
+});
+
+it('rechecks the original creation tool switch for every RPC, including autonomous lookups',async()=>{
+ const f=setup();
+ f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[]' WHERE agent_id='a'").run();
+ for(const args of [{action:'options'},{action:'status',request_key:'none'},f.create])
+   await expect(f.call(args)).rejects.toMatchObject({statusCode:403});
+ expect(f.intents).toHaveLength(0);
+});
+
+it('freezes the recommended tools when ordinary creation omits the list, without widening explicit choices',async()=>{
+  const catalog={models:[{name:'model'}],platform_default_model:'model',tools:[
+    {name:'web_search',default_on:true},{name:'edit',default_on:false},
+  ]};
+  const f=setup(catalog);
+  const options=await f.call({action:'options'});
+  expect(options.defaults.tool_allowlist).toContain('web_search');
+  const input={...f.create,configuration:{agent_id:'weekly',display_name:'Weekly',collaboration_scope:'owner_only'}};
+  await f.call(input);
+  expect(f.intents[0].agent.tool_allowlist).toEqual(options.defaults.tool_allowlist);
+  catalog.tools[1]!.default_on=true;
+  expect((await f.call(input)).agent.agent_id).toBe('weekly');
+  expect(f.intents).toHaveLength(1);
+  const limited=setup(catalog);
+  await limited.call(limited.create);
+  expect(limited.intents[0].agent.tool_allowlist).not.toContain('web_search');
 });

@@ -9,6 +9,7 @@ import {
   type AgentStatusInput,
   type DeviceConnectivityStatus,
 } from "@nano/product-contracts/agent-health";
+import type { PersonalAgentBinding } from "@nano/product-contracts/im-personal-http";
 import type { Contact } from "./contacts-api";
 
 export type { AgentAvatarDotStatus, AgentDisplayStatus, AgentStatusInput, DeviceConnectivityStatus };
@@ -46,6 +47,20 @@ export function resolveContactStatus(
   return resolveAgentDisplayStatus({
     ...contactPresence(contact),
     ...overrides,
+  });
+}
+
+/** Resolve the sidebar PA status without treating a missing directory entry as offline. */
+export function resolvePersonalAgentStatus(
+  binding: Pick<PersonalAgentBinding, "agent_id" | "status"> | null,
+  agents: readonly Contact[],
+): AgentDisplayStatus | null {
+  if (!binding?.agent_id) return null;
+  const contact = agents.find(agent => agent.agent_id === binding.agent_id);
+  const unavailable = binding.status === "unavailable";
+  if (!contact) return unavailable ? "offline" : null;
+  return resolveContactStatus(contact, {
+    runtime_unavailable: contact.runtime_unavailable || unavailable,
   });
 }
 

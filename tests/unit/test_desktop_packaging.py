@@ -75,8 +75,29 @@ def test_origin_and_release_base_security_rules() -> None:
 
 
 def test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge() -> None:
+    import subprocess
+
     bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
     bwa = _load_module("build_windows_archives", "scripts/build-windows-archives.py")
+
+    # Exercise the published profile catalog so new CLI-only bundles cannot slip into installers.
+    alternate = set(
+        json.loads(
+            subprocess.check_output(
+                [
+                    "node",
+                    "-e",
+                    """
+                    const {PROFILE_TEMPLATES, OPTIONAL_BUNDLES} = require('@deepseek-ai/dsh-official-bundles');
+                    const profiles = Object.values(PROFILE_TEMPLATES).flatMap(p => p.bundles);
+                    console.log(JSON.stringify([...profiles, ...OPTIONAL_BUNDLES]));
+                    """,
+                ],
+                cwd=ROOT / "node_modules/@deepseek-ai/dsh",
+            )
+        )
+    ) - {"@deepseek-ai/dsh-base"}
+    alternate.add("@deepseek-ai/dsh-session-persistence-sqlite")
 
     for graph_fn in (lambda: bda.build_graph(set()), bwa.build_graph):
         _app, runtime, groups = graph_fn()
@@ -88,6 +109,14 @@ def test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge() -> None:
         ]
         assert missing_hoists == [], f"Missing fallback hoists: {missing_hoists}"
         assert "p/node_modules/zod" in deps
+        assert {
+            "@deepseek-ai/dsh-base",
+            "@deepseek-ai/dsh-llm-deepseek-api-key",
+            "@deepseek-ai/dsh-session-persistence-jsonl",
+            "@deepseek-ai/dsh-tool-registry-ptc",
+        } <= visited_pkg_names
+        cli = deps["p/node_modules/@deepseek-ai/dsh"]
+        assert not {name for name in alternate if f"{cli}/node_modules/{name}" in deps}
 
         dsh_web_prefixes = [
             prefix

@@ -54,13 +54,15 @@ const observation=z.object({...threadPrincipals,event_id:integer,kind:id,policy_
 const createStatus=z.discriminatedUnion('status',[
   z.object({status:z.enum(['not_started','pending','deleted']),request_key:id}),
   z.object({status:z.literal('rejected'),request_key:id,error:z.object({code:text,message:text})}),
-  z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text})}),
+  z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text.optional()})}),
 ]);
+const awaitingDecision=z.object({state:z.literal('pending_approval'),operation_ref:id,status:text});
 const paResults = {
+  'pa.operation':record,
   'pa.state':personalHttp.state.response,
   'pa.sources':personalHttp.sources.response,
   'pa.runtime.status':z.object({recorded:z.literal(true)}),
-  'pa.observations.read':z.object({items:z.array(observation),policy_revision:integer}),
+  'pa.observations.read':z.object({items:z.array(observation),policy_revision:integer,approved_deliveries:z.array(z.object({decision_ref:id,proposal_ref:id,verdict_ref:id.nullable()})).optional()}),
   'pa.observations.ack':z.object({acknowledged:z.array(integer),stage:z.enum(['received','processed'])}),
   'pa.authorization':z.object({policy:personalPolicy,owner_messages:z.array(evidence),guard_messages:z.array(evidence),
     conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),
@@ -69,9 +71,9 @@ const paResults = {
     sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer,owner_recently_active:flag.optional()}),
   ]),
   'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
-  'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
+  'pa.action.prepare':z.union([awaitingDecision,z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
   'pa.action.review-result':z.object({state:z.enum(['confirmed','allowed','deny','needs_owner','unavailable']),verdict_ref:text.nullable()}),
-  'pa.action.commit':z.union([confirmed,paResult.extend({state:z.literal('unknown')}),paResult.extend({state:z.literal('sending'),payload:record}),
+  'pa.action.commit':z.union([awaitingDecision,confirmed,paResult.extend({state:z.literal('unknown')}),paResult.extend({state:z.literal('sending'),payload:record}),
     z.object({state:z.literal('not_sent'),changed_reason:text,proposal_ref:id})]),
   'pa.action.complete':z.object({state:z.enum(['confirmed','unknown','not_sent']),provider_message_id:text.nullable()}),
   'pa.incident.report':z.object({id,binding_id:id,actor_id:id,conversation_id:id,source_message_id:id,category:text,reason:text,status:text}),
@@ -299,7 +301,7 @@ const managementResults={
   }),
   update:z.object({status:z.literal('updated'),agent:managementAgentProfile,urls:managementUrls}),
   get_role:z.object({agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
-  update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
+  update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),recoverable:flag.optional(),urls:z.object({settings:text})}),
   set_enabled:z.object({
     status:z.enum(['applied','pending_confirmation','unchanged']),
     agent_id:id,

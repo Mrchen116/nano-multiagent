@@ -88,6 +88,14 @@ export function useMembershipCache() {
       if (applyRealtimeStatusEvent(client, event, { isDisposed: () => disposed })) {
         return;
       }
+      if (event.eventType === "agent.config.updated" && event.payload.status === "committed"
+          && Array.isArray(event.payload.changed_keys) && event.payload.changed_keys.includes("profile")) {
+        // A deferred rename can settle after the PA's reply. The open pane reads its own detail cache.
+        void client.invalidateQueries({ queryKey: ["chat", "conversation-detail"] });
+        void client.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        void client.invalidateQueries({ queryKey: ["personal-agent"] });
+        return;
+      }
       if (event.eventType === "conversation.preference_updated") {
         const {conversation_id, is_pinned, is_muted} = event.payload;
         if (typeof conversation_id !== "string" || typeof is_pinned !== "boolean" || typeof is_muted !== "boolean") return;

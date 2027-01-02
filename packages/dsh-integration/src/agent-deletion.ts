@@ -2,7 +2,7 @@ import { lstat, mkdir, open, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { SESSION_FORMAT_VERSION, SessionId, type SessionHeader } from '@deepseek-ai/dsh-session/types';
-import { name as jsonlPersistenceName, type Config as JsonlPersistenceConfig } from '@deepseek-ai/dsh-session-persistence-jsonl';
+import { JsonlSessionPersistence } from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import { normalizeWorkspacePathForMatch } from '@nano/product-contracts';
 import { z } from 'zod';
@@ -19,7 +19,7 @@ const safeId = z.string().regex(/^(?!\.{1,2}$)[a-zA-Z0-9._-]+$/);
 const generationPattern = /^session(?:\.v([1-9]\d*))?\.jsonl(?:\.zstd)?$/;
 const headerSchema = z.object({
   id: safeId, version: z.literal(SESSION_FORMAT_VERSION), cwd: z.string().optional(), createdAt: z.number(),
-  isSeeded: z.boolean(), parentSession: safeId.optional(), origin: z.literal('subagent').optional(),
+  isSeeded: z.boolean(), parentSession: safeId.optional(), origin: z.enum(['subagent', 'side', 'rewind']).optional(),
   delegationDepth: z.number().int().optional(), agentPreset: z.string().optional(),
 });
 const artifactSchema = z.object({ name: z.string().refine(isGeneration), witness: z.string() });
@@ -100,24 +100,6 @@ async function syncDirectory(path: string): Promise<void> {
   try { await directory.sync(); } finally { await directory.close(); }
 }
 
-interface ManagedJsonlPersistence {
-  readonly name?: string;
-  readonly config: JsonlPersistenceConfig;
-  list(): ReturnType<Context['sessionPersistence']['list']>;
-  stat(id: SessionId): ReturnType<Context['sessionPersistence']['stat']>;
-  resolveCurrentLog(id: SessionId): Promise<string | undefined>;
-  acquireWriteLease(header: SessionHeader): Promise<{ release(): Promise<void> }>;
-}
-
-function isManagedJsonlPersistence(storage: unknown): storage is ManagedJsonlPersistence {
-  if (!storage || typeof storage !== 'object') return false;
-  const candidate = storage as Partial<ManagedJsonlPersistence>;
-  return candidate.name === jsonlPersistenceName
-    && typeof candidate.config?.root === 'string'
-    && typeof candidate.resolveCurrentLog === 'function'
-    && typeof candidate.acquireWriteLease === 'function';
-}
-
 /** Owns the runtime retirement fence and the locked JSONL layout used by Nano. */
 export class SessionDeletion {
   private readonly state;
@@ -125,7 +107,7 @@ export class SessionDeletion {
   private readonly active = new Map<string, Set<Promise<unknown>>>();
   private readonly root: string;
 
-  constructor(private readonly ctx: Context, private readonly storage: ManagedJsonlPersistence,
+  constructor(private readonly ctx: Context, private readonly storage: JsonlSessionPersistence,
     private readonly home: string) {
     this.root = resolve(home, 'sessions');
     if (resolve(storage.config.root) !== this.root) throw new Error('Unsupported session deletion storage root');
@@ -136,10 +118,9 @@ export class SessionDeletion {
   /** Activate this capability only for the locked ordinary-host composition. */
   static forRuntime(ctx: Context, home: string): SessionDeletion | undefined {
     const storage = ctx.sessionPersistence;
-    const query = ctx.sessionQuery as typeof ctx.sessionQuery & {config?: {openAt?: string}};
-    // The supported profile never opens an FTS index. The optional SQLite
-    // service exposes no scoped purge operation in this pinned version.
-    if (!ctx.get('sessionProjectionCache') && isManagedJsonlPersistence(storage) && query.config?.openAt === 'never')
+    // DSH 0.4 separates FTS from session queries. Neither shared SQLite
+    // index has a scoped purge operation, so both must be absent.
+    if (!ctx.get('sessionProjectionCache') && !ctx.get('sessionSearch') && storage instanceof JsonlSessionPersistence)
       return new SessionDeletion(ctx, storage, home);
   }
 

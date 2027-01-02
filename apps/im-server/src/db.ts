@@ -47,6 +47,8 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
 
   addColumn("pa_operations", "result_json", "TEXT");
+  // Only newly accepted requests start at NULL. A legacy receipt must never recreate a lost chat.
+  addColumn("pa_agent_creations", "direct_chat_id", "TEXT DEFAULT ''");
   addColumn("pa_source_events", "dedupe_key", "TEXT");
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS pa_source_events_dedupe ON pa_source_events(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL');
   addColumn("messages", "caller_payload_json", "TEXT");

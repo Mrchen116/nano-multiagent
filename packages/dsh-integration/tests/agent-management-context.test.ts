@@ -28,6 +28,7 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
       { name: 'skill', input: { name: 'nano-agent-management' } },
       { name: 'agent_management', input: { action: 'list' } },
       { name: 'agent_management', input: { action: 'get', agent_id: 'nano-manager' } },
+      { name: 'inbox', input: { action: 'read', target: 'dm' } },
       { name: 'agent_management', input: { action: 'update', agent_id: 'nano-manager', source_message_id: 'owner-manage', expected_profile_version: 1, changes: { default_model: 'gpt-5.4' } } },
       undefined,
       { name: 'agent_management', input: { action: 'list' } },
@@ -81,6 +82,14 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     registerNoopTaskHosts(ordinaryClient);
     client.rpc.handle('product.call', value => {
       const call = value as any;
+      if (call.method === 'inbox.prepare') return { prepared: true };
+      if (call.method === 'inbox') return {
+        target: 'dm', delivery: 'participant', conversation_type: 'direct',
+        messages: [{
+          id: 'owner-manage', sender: { type: 'user', is_owner: true },
+          content: [{ type: 'text', text: 'Check nano-manager and switch its model to gpt-5.4.' }],
+        }],
+      };
       calls.push(call);
       if (call.args.action === 'list') {
         return { agents: [{ agent_id: 'nano-manager', display_name: '禅', node_id: 'macbook', node_online: true, workspace_root: '/repos/nano-multiagent' }] };
@@ -143,12 +152,12 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     ordinaryClient = undefined;
     await rm(ordinaryHome, { recursive: true, force: true });
 
-    // Run PA turn: load skill -> list -> get -> update
-    await submitOwnerText(client, 'root', 'owner-manage', 'Check nano-manager and switch its model to gpt-5.4.');
-    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'owner-manage' }) as any).terminal, { timeout: 10000 }).toBeTruthy();
+    // Only the live participant Inbox message can authorize the update.
+    await submitOwnerText(client, 'root', 'wake', 'Check Inbox');
+    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'wake' }) as any).terminal, { timeout: 10000 }).toBeTruthy();
 
-    expect(requests).toHaveLength(5);
-    // Prompt cache stability: system & tools prefix stays byte-identical across all 5 requests
+    expect(requests).toHaveLength(6);
+    // Prompt cache stability: system & tools prefix stays byte-identical across all requests
     const firstTools = requests[0].tools;
     for (const [index, request] of requests.entries()) {
       expect(request.tools.map((tool: any) => tool.name), `request ${index + 1} tool order`)
@@ -195,14 +204,14 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     await client.rpc.request('configuration.apply', { ...paConfig, revision: '2', toolAllowlist: ['skill'] });
     await submitOwnerText(client, 'root', 'disabled', 'List agents now.');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'disabled' }) as any).terminal, { timeout: 10000 }).toBeTruthy();
-    expect(requests.slice(5, 7).every(r => !r.tools.some((t: any) => t.name === 'agent_management'))).toBe(true);
+    expect(requests.slice(6, 8).every(r => !r.tools.some((t: any) => t.name === 'agent_management'))).toBe(true);
     expect(calls).toHaveLength(3);
 
     // Reopen agent_management -> restores exact original tools prefix
     await client.rpc.request('configuration.apply', { ...paConfig, revision: '3', toolAllowlist: ['skill', 'agent_management'] });
     await submitOwnerText(client, 'root', 'reopened', 'List agents again.');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'reopened' }) as any).terminal, { timeout: 10000 }).toBeTruthy();
-    expect(requests.slice(7).every(r => JSON.stringify(r.tools) === JSON.stringify(requests[0].tools))).toBe(true);
+    expect(requests.slice(8).every(r => JSON.stringify(r.tools) === JSON.stringify(requests[0].tools))).toBe(true);
     expect(calls).toHaveLength(4);
   } finally {
     if (client) await client.shutdown().catch(() => {});

@@ -9,9 +9,10 @@ allowBuilds:
   protobufjs: false
   "@google/genai": false
   '@deepseek-ai/dsh-subprocess-local': true
-  "@deepseek-ai/dsh-subprocess-local@0.2.2-rc.5": true
+  "@deepseek-ai/dsh-subprocess-local@0.4.0-rc.2": true
   '@openuidev/lang-core': false
 
 # Public storage-domain schemas share the exact Zod type vocabulary.
 overrides:
   "@deepseek-ai/dsh-storage-domain>zod": "4.6.6"
+  "@deepseek-ai/dsh-llm-pi-ai>@earendil-works/pi-ai": "1.12.0"

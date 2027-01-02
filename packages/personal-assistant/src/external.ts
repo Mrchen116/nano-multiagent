@@ -60,6 +60,13 @@ export interface VerifiedExternalAttachment {
   ownerPrivateFallback?: boolean;
 }
 
+export interface ApprovedPublication {
+  content:string;
+  transport:{kind:string;destination:{app_id?:string;bot_id?:string;chat_id:string;source_id:string}};
+  attachment_snapshots: Array<VerifiedExternalAttachment & {image?:boolean}>;
+}
+type DispatchOptions={bypassPersonalReview?:boolean;approved?:ApprovedPublication};
+
 export interface ExternalDelivery {
   provider: ExternalProvider;
   agentId: string;
@@ -98,7 +105,7 @@ interface Options {
   collaborationScope?(agentId: string): 'team' | 'project' | 'owner_only' | undefined;
   ownerOnly?(agentId: string): boolean;
   attention?(input: RelayInput): boolean;
-  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  relay: { readonly ready: boolean; request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> };
   im(path: string, options?: RequestInit): Promise<unknown>;
   receive(input: RelayInput): Promise<void>;
   permission(payload: Record<string, unknown>): Promise<void>;
@@ -138,8 +145,10 @@ export class ExternalChannels {
       ...options,
       relay: {
         get ready() { return relay.ready; },
-        request: (type, payload) =>
-          relay.request(type, type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload)),
+        request: (type, payload, requestOptions) => {
+          const admitted = type === 'node.delivery_receipt' ? payload : options.store.executionPayload(payload);
+          return requestOptions ? relay.request(type, admitted, requestOptions) : relay.request(type, admitted);
+        },
       },
       im: (path, request) => {
         const identity = options.store.lifecycle.current();
@@ -497,22 +506,46 @@ export class ExternalChannels {
       void Promise.resolve(connection.setTyping(chat.chatId, true)).catch(this.options.onError);
     }
 
-    // Refresh scope_skipped before downloading any external media so skipped/history-only messages never leak errors or waste bandwidth.
+    // Refresh scope_skipped before downloading any external media so skipped messages never leak errors or waste bandwidth.
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
-    const skipFileDownload = Boolean(row.input.metadata.scope_skipped || row.message.contextOnly);
+    const scopeSkipped = Boolean(row.input.metadata.scope_skipped);
+    const contextOnly = Boolean(row.message.contextOnly);
+    const backgroundGroupMessage = Boolean(
+      contextOnly || (row.message.isGroup && row.input.metadata.addressed_to_agent === false),
+    );
+    let skippedOrDegradedMedia = false;
 
     // Persist actual image/file bytes before admitting the input so restart never changes its content.
     for (const part of row.message.parts) {
       if (part.type === 'image') {
         const url = `${id}:${part.key}`;
-        if (!this.state.imageMeta(url, chat.agentId)) {
+        if (this.state.imageMeta(url, chat.agentId)) continue;
+        if (scopeSkipped) {
+          skippedOrDegradedMedia = true;
+          continue;
+        }
+        try {
           const image = await connection.image(row.message.messageId, part.key);
           this.state.saveImage(url, chat.agentId, image.data, image.mediaType, part.fileName, id);
+        } catch (error) {
+          const deterministicMessage = formatDeterministicInboundMediaError(error, 'image', part.fileName);
+          if (!deterministicMessage) throw error;
+          if (backgroundGroupMessage) {
+            // Historical or unmentioned group images that fail deterministically degrade quietly without spamming the group or dropping text context.
+            skippedOrDegradedMedia = true;
+            this.options.onError(error);
+            continue;
+          }
+          await this.reportInboundMediaFailure(row, chat, deterministicMessage);
+          return;
         }
       } else if (part.type === 'file') {
         const url = `${id}:${part.key}`;
         if (this.state.imageMeta(url, chat.agentId)) continue;
-        if (skipFileDownload || !connection.file) continue;
+        if (scopeSkipped || contextOnly || !connection.file) {
+          skippedOrDegradedMedia = true;
+          continue;
+        }
         try {
           const downloaded = await connection.file(row.message.messageId, part.key);
           let resolvedMime = downloaded.mediaType && downloaded.mediaType !== 'application/octet-stream'
@@ -523,9 +556,15 @@ export class ExternalChannels {
           }
           this.state.saveImage(url, chat.agentId, downloaded.data, resolvedMime, part.fileName, id);
         } catch (error) {
-          const deterministicMessage = formatDeterministicInboundFileError(error, part.fileName);
+          const deterministicMessage = formatDeterministicInboundMediaError(error, 'file', part.fileName);
           if (!deterministicMessage) throw error;
-          await this.reportInboundFileFailure(row, chat, deterministicMessage);
+          if (backgroundGroupMessage) {
+            // Unmentioned group files that fail deterministically degrade quietly without spamming the group.
+            skippedOrDegradedMedia = true;
+            this.options.onError(error);
+            continue;
+          }
+          await this.reportInboundMediaFailure(row, chat, deterministicMessage);
           return;
         }
       }
@@ -536,8 +575,22 @@ export class ExternalChannels {
       attachment.content_type = meta.mediaType;
       return true;
     });
+    const retainedAttachmentUrls = new Set(row.input.message.attachments.map(attachment => attachment.url));
+    if (Array.isArray(row.input.metadata.content_parts)) {
+      const retainedParts = (row.input.metadata.content_parts as Array<{ type: string; text?: string; url?: string }>)
+        .filter(part => part.type === 'text' || (typeof part.url === 'string' && retainedAttachmentUrls.has(part.url)));
+      if (retainedParts.length) {
+        row.input.metadata.content_parts = retainedParts;
+      } else {
+        delete row.input.metadata.content_parts;
+      }
+    }
     this.options.store.lifecycle.assert(chat.agentId);
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
+    if (skippedOrDegradedMedia && !row.input.message.content.trim() && row.input.message.attachments.length === 0) {
+      // No text or downloadable attachment survived skip/degradation; mirror a readable placeholder without waking PA or feeding an empty turn.
+      row.input.metadata.scope_skipped = true;
+    }
     this.state.updateInput(id, row.message, row.input);
 
     if (this.options.personalAgent?.(chat.agentId)) {
@@ -695,41 +748,46 @@ export class ExternalChannels {
     return { url, content_type: finalMime, file_name: name };
   }
 
-  private async reportInboundFileFailure(row: ExternalInbound, chat: ExternalChat, reason: string): Promise<void> {
+  private async reportInboundMediaFailure(row: ExternalInbound, chat: ExternalChat, reason: string): Promise<void> {
     const noticeOp = `inbound-file-error:${row.id}`;
     const revision = row.input.lifecycle_revision ?? 1;
-    // Strip undownloaded file attachments and record a human-readable inbound placeholder so the shadow history stays coherent.
+    // Strip undownloaded media attachments and record a human-readable inbound placeholder so the shadow history stays coherent.
     const fileNames = row.message.parts
       .filter((part): part is Extract<typeof part, { type: 'file' }> => part.type === 'file')
       .map(part => part.fileName);
+    const hasImages = row.message.parts.some(part => part.type === 'image');
     row.input.message.attachments = [];
     if (!row.input.message.content.trim()) {
-      row.input.message.content = fileNames.length ? fileNames.map(name => `[文件: ${name}]`).join(' ') : '[文件]';
+      row.input.message.content = fileNames.length
+        ? fileNames.map(name => `[文件: ${name}]`).join(' ')
+        : hasImages
+          ? '[图片]'
+          : '[附件]';
     }
+    // Gateway terminally handled this failed inbound message; mark scope_skipped so IM shadow mirroring never extra-wakes PA.
+    row.input.metadata.scope_skipped = true;
+    this.state.deleteInboundStagingImages(row.id);
     this.state.updateInput(row.id, row.message, row.input);
     this.state.accept(row.id);
 
     const output = this.state.prepare(chat.id, noticeOp, row.id, revision);
-    this.state.frame(output.id, {
-      lifecycle_revision: revision,
-      kind: 'turn_start',
-      conversation_id: chat.id,
-      agent_id: chat.agentId,
-      idempotency_key: output.operationId,
-    });
-    const complete: CompletedMessage = {
-      lifecycle_revision: revision,
-      kind: 'message_completed',
-      message_id: output.id,
-      final_content: reason,
-      delivery_status: 'completed',
-    };
     try {
       // Gateway-authored deterministic inbound failure notices contain no owner private data and must not be dropped by PA review or pending shadowId sync.
-      await this.finish(output, complete, undefined, undefined, { bypassPersonalReview: true });
+      await this.publish(output, reason, undefined, undefined, undefined, { bypassPersonalReview: true });
     } catch (error) {
       this.options.onError(error);
     }
+    // Mirror the deterministic failure notice as a non-waking `inbound_media_rejected` system notice so neither
+    // ordinary-Agent shadows nor PA group/non-owner shadows wake PA or fail `personal_reviewed_delivery_required`.
+    this.state.frame(output.id, {
+      lifecycle_revision: revision,
+      kind: 'system_notice',
+      conversation_id: chat.id,
+      agent_id: chat.agentId,
+      idempotency_key: output.operationId,
+      text: reason,
+      system_notice: { kind: 'inbound_media_rejected', source_agent_id: chat.agentId },
+    });
     await this.removeReaction(row.id);
     await this.stopTyping(chat);
     void this.flush().catch(this.options.onError);
@@ -778,8 +836,8 @@ export class ExternalChannels {
     return task;
   }
 
-  async request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> {
-    if (type === 'node.delivery_receipt') return this.requestAdmitted(type, payload);
+  async request(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> {
+    if (type === 'node.delivery_receipt') return this.requestAdmitted(type, payload, options);
     const output = this.state.output(String(payload.message_id));
     const agentId = output
       ? this.state.chat(output.chatId)!.agentId
@@ -788,12 +846,12 @@ export class ExternalChannels {
         : typeof payload.from_session_id === 'string'
           ? payload.from_session_id.split('|')[0]
           : this.options.store.lifecycle.current()?.agentId;
-    if (!agentId) return this.requestAdmitted(type, payload);
+    if (!agentId) return this.requestAdmitted(type, payload, options);
     const revision = output?.lifecycle_revision ?? (typeof payload.lifecycle_revision === 'number' ? payload.lifecycle_revision : undefined);
-    return this.options.store.lifecycle.run(agentId, revision, () => this.requestAdmitted(type, this.options.store.executionPayload(payload)));
+    return this.options.store.lifecycle.run(agentId, revision, () => this.requestAdmitted(type, this.options.store.executionPayload(payload), options));
   }
 
-  private async requestAdmitted(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> {
+  private async requestAdmitted(type: string, payload: Record<string, unknown>, options?: {priority?:'control'|'normal'; timeoutMs?:number}): Promise<ProtocolFrame> {
     if (type === 'node.delivery_receipt' && typeof payload.external_source_message_id === 'string') {
       const status = String(payload.delivery_status);
       const source = typeof payload.agent_id === 'string' ? this.state.inboundByMirror(payload.external_source_message_id, payload.agent_id) : undefined;
@@ -974,7 +1032,9 @@ export class ExternalChannels {
       }
       return this.options.relay.request(type, { ...publication });
     }
-    if (type !== 'node.streaming_delta') return this.options.relay.request(type, payload);
+    if (type !== 'node.streaming_delta') return options
+      ? this.options.relay.request(type, payload, options)
+      : this.options.relay.request(type, payload);
     const stream = decodeChatStream(payload);
     if (stream.kind === 'run_terminal_reconcile' || stream.kind === 'worker_permission_request') return this.forwardStream(stream);
     if (stream.kind === 'turn_start') {
@@ -1073,12 +1133,39 @@ export class ExternalChannels {
     }
   }
 
+  /** Resolve only known, synchronized provider chats under the current agent account. */
+  approvalDestination(agentId:string,target:string){
+    const chat=this.state.chat(target);
+    if(!chat)return;
+    if(chat.agentId!==agentId||chat.isGroup||!chat.shadowId)throw new RelayDeliveryError('External destination unavailable','not-sent');
+    this.assertOutboundScopeAllowed(agentId,chat);
+    const kind=chatProvider(chat);
+    return {conversation_id:chat.shadowId,transport:{kind,destination:{
+      ...(kind==='wechat'?{bot_id:chat.appId}:{app_id:chat.appId}),source_id:chat.sourceId,chat_id:chat.chatId}}};
+  }
+
+  /** Resume a frozen delivery using the existing output and verified attachment path. */
+  async resumeApproved(agentId:string,target:string,proposal:string,revision:number,approved:ApprovedPublication){
+    const current=this.approvalDestination(agentId,target);
+    const chat=this.state.chat(target),{kind,destination}=approved.transport;
+    if(!current||!chat||chat.shadowId!==target||current.transport.kind!==kind||chat.appId!==(destination.app_id??destination.bot_id)||
+        chat.sourceId!==destination.source_id||chat.chatId!==destination.chat_id)
+      throw new RelayDeliveryError('External destination changed','not-sent');
+    const output=this.state.prepare(chat.id,agentId+'|approved|'+proposal,'explicit',revision);
+    if(output.state!=='prepared')throw new RelayDeliveryError('Delivery already claimed','unknown');
+    this.state.frame(output.id,{lifecycle_revision:revision,kind:'turn_start',conversation_id:chat.id,agent_id:agentId,idempotency_key:output.operationId});
+    await this.finish(output,{lifecycle_revision:revision,kind:'message_completed',message_id:output.id,final_content:approved.content,delivery_status:'completed'},undefined,undefined,{approved});
+    const settled=this.state.output(output.id);
+    if(!settled?.platformId)throw new RelayDeliveryError('Provider receipt unavailable','unknown');
+    return settled.platformId;
+  }
+
   private async finish(
     output: ExternalOutput,
     payload: CompletedMessage,
     taskCards?: TaskCardRef[],
     rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
-    options?: { bypassPersonalReview?: boolean },
+    options?: DispatchOptions,
   ): Promise<void> {
     const chat = this.state.chat(output.chatId)!;
     const provider = chatProvider(chat);
@@ -1189,7 +1276,7 @@ export class ExternalChannels {
     metadata?: CompletedMessage,
     taskCards?: TaskCardRef[],
     rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
-    options?: { bypassPersonalReview?: boolean },
+    options?: DispatchOptions,
   ): Promise<ChatAttachment[] | undefined> {
     const agentId = this.state.chat(output.chatId)!.agentId;
     return this.options.store.lifecycle.run(agentId, output.lifecycle_revision, () =>
@@ -1203,7 +1290,7 @@ export class ExternalChannels {
     metadata?: CompletedMessage,
     taskCards?: TaskCardRef[],
     rawDeliveryAttachments?: Array<ChatAttachment & { local_path?: string }>,
-    options?: { bypassPersonalReview?: boolean },
+    options?: DispatchOptions,
   ): Promise<ChatAttachment[] | undefined> {
     const active = this.dispatches.get(output.id);
     if (active) return active;
@@ -1322,7 +1409,10 @@ export class ExternalChannels {
           throw new RelayDeliveryError('External send outcome is unknown; it will not be automatically repeated', 'unknown');
         }
       };
-      if (this.options.personalAgent?.(chat.agentId) && !options?.bypassPersonalReview) {
+      if(options?.approved){
+        const {content,attachment_snapshots}=options.approved;
+        await dispatch(content,undefined,attachment_snapshots.map(s=>({...s,isImage:s.image===true})));
+      }else if (this.options.personalAgent?.(chat.agentId) && !options?.bypassPersonalReview) {
         if (!this.options.personalDelivery) throw new Error('Personal delivery adapter unavailable');
         const deliveryAttachments = rawDeliveryAttachments?.length ? rawDeliveryAttachments : metadata?.attachments;
         const id = await this.options.personalDelivery({
@@ -1625,10 +1715,8 @@ export class ExternalChannels {
     }
     const content = provider === 'wechat'
       ? row.input.message.content
-      : (row.message.parts.length > 1
-        ? row.message.parts
-            .map(part => (part.type === 'text' ? part.text : part.type === 'file' ? `[文件: ${part.fileName}]` : '[图片]'))
-            .join('')
+      : (row.message.parts.length > 1 || (!row.input.message.content.trim() && attachments.length === 0)
+        ? summarizeExternalMediaPlaceholders(row.message.parts)
         : row.input.message.content);
     const route = this.options.personalAgent?.(chat.agentId) ? chatRelayHttp.externalIncoming : chatRelayHttp.gatewayMessage;
     const op = route.request({params:{conversation_id:chat.shadowId!},query:{agent_id:chat.agentId},body:{
@@ -1877,15 +1965,28 @@ function stripLocalPaths(attachments: ReadonlyArray<ChatAttachment & { local_pat
   return attachments.map(stripLocalPath);
 }
 
-function formatDeterministicInboundFileError(error: unknown, fileName: string): string | undefined {
+function summarizeExternalMediaPlaceholders(parts: ExternalStoredMessage['parts']): string {
+  return parts
+    .map(part => (part.type === 'text' ? part.text : part.type === 'file' ? `[文件: ${part.fileName}]` : '[图片]'))
+    .join('');
+}
+
+function formatDeterministicInboundMediaError(error: unknown, kind: 'image' | 'file', fileName?: string): string | undefined {
   if (error instanceof FeishuPermissionError) {
-    return `无法接收文件「${fileName}」：飞书应用缺少 ${error.scope}（获取与上传图片或文件资源）权限，请在飞书开放平台开通并重新发布应用后再试。`;
+    const label = kind === 'file' ? `文件「${fileName ?? '文件'}」` : '图片';
+    return `无法接收${label}：飞书应用缺少 ${error.scope}（获取与上传图片或文件资源）权限，请在飞书开放平台开通并重新发布应用后再试。`;
   }
   if (error instanceof FeishuFileValidationError) {
     if (error.code === 'feishu_file_empty') {
-      return `无法接收文件「${fileName}」：文件内容为空（0 字节），无法处理。`;
+      return `无法接收文件「${fileName ?? '文件'}」：文件内容为空（0 字节），无法处理。`;
     }
-    return `无法接收文件「${fileName}」：文件大小超过 25 MiB 上限，请压缩或拆分后重新发送。`;
+    if (error.code === 'feishu_file_too_large') {
+      return `无法接收文件「${fileName ?? '文件'}」：文件大小超过 25 MiB 上限，请压缩或拆分后重新发送。`;
+    }
+    if (error.code === 'feishu_image_empty') {
+      return '无法接收图片：图片内容为空（0 字节），无法处理。';
+    }
+    return '无法接收图片：图片大小超过 20 MiB 上限，请压缩后重新发送。';
   }
   return undefined;
 }

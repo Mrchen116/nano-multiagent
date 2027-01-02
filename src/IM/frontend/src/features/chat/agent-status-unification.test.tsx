@@ -11,6 +11,7 @@ import {
   deviceStatusLabel,
   resolveAgentStatus,
   resolveContactStatus,
+  resolvePersonalAgentStatus,
   resolveDeviceStatus,
 } from "./agent-presence";
 import { AgentRow, statusOf } from "../settings/agents/agent-row";
@@ -46,6 +47,23 @@ describe("feat-989 Web unified agent status contract & UI surfaces", () => {
       expect(avatarDotForStatus(display), vector.name).toBe(vector.expected.avatar_dot);
       expect(resolveDeviceStatus(vector.input.node_status), vector.name).toBe(vector.expected.device_status);
     }
+  });
+
+  it("combines the bound PA status with only its own directory entry", () => {
+    const binding = { agent_id: "pa", status: "active" } as const;
+    const unavailable = { ...binding, status: "unavailable" } as const;
+    const pa: Contact = {
+      kind: "agent", agent_id: "pa", user_id: "u_pa", display_name: "PA",
+      status: "online", node_name: "Mac", lifecycle_disabled: false, lifecycle_stopping: false,
+    };
+    const other = { ...pa, agent_id: "other", lifecycle_disabled: true };
+    expect(resolvePersonalAgentStatus(null, [pa])).toBeNull();
+    expect(resolvePersonalAgentStatus(binding, [other])).toBeNull();
+    expect(resolvePersonalAgentStatus(unavailable, [])).toBe("offline");
+    expect(resolvePersonalAgentStatus(binding, [other, pa])).toBe("online");
+    expect(resolvePersonalAgentStatus(unavailable, [pa])).toBe("offline");
+    expect(resolvePersonalAgentStatus(binding, [{ ...pa, runtime_unavailable: true }])).toBe("offline");
+    expect(resolvePersonalAgentStatus(unavailable, [{ ...pa, lifecycle_disabled: true }])).toBe("disabled");
   });
 
   it("never renders a green dot on a disabled or stopping agent on an online node across list, sidebar, modals, and identity header", async () => {

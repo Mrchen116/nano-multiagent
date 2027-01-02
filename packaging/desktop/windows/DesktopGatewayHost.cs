@@ -822,8 +822,12 @@ internal static class DesktopGatewayHost {
         if (File.Exists(bundled)) return bundled;
         string envNode = Environment.GetEnvironmentVariable("CREWDEN_NODE_BIN");
         if (!String.IsNullOrEmpty(envNode) && File.Exists(envNode)) return envNode;
-        string cached = Path.Combine(package, @".cache\desktop-archives\node-v24.22.1-win-x64\node.exe");
-        if (File.Exists(cached)) return cached;
+        string pin = Path.Combine(package, @"packaging\node-version");
+        if (File.Exists(pin)) {
+            string version = File.ReadAllText(pin).Trim();
+            string cached = Path.Combine(package, @".cache\desktop-archives", "node-v" + version + "-win-x64", "node.exe");
+            if (File.Exists(cached)) return cached;
+        }
         return bundled;
     }
     static int Serve(string config, string taskKey, string pipeKey, int grace, string encodedOrigin) {

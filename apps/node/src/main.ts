@@ -236,7 +236,7 @@ const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   snapshot: () => workerModelCatalog.snapshot(),
   cachedSnapshot: () => workerModelCatalog.cachedSnapshot(),
   refresh: () => workers.refreshWorkerCatalogAndBroadcast('always'),
-});
+}, () => capabilityRequests.getModelReasoningCache());
 const verification = new RuntimeVerification(configuration, runtime, modelSetup);
 const signatures = new AgentSignatures(
   agents,

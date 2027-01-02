@@ -34,6 +34,9 @@ it('uses isolated real DSH for all candidate models and removes its private home
     res.end(`data: ${JSON.stringify({id: 'probe', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{index: 0, delta: {}, finish_reason: 'stop'}]})}\n\ndata: [DONE]\n\n`);
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  // Other validation stacks use the same temporary-home prefix. Count only the processes started here.
+  const isolatedTmp = await mkdtemp(join(tmpdir(), 'nano-verifier-homes-'));
+  vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', isolatedTmp);
   const homes = async () => (await readdir(tmpdir())).filter(name => name.startsWith('nano-model-probe-')).sort();
   const before = await homes();
   const candidate = {provider: 'test-service', providers: {'test-service': {api: 'openai-completions', baseURL: `http://127.0.0.1:${(server.address() as {port: number}).port}/v1`, models: [{id: 'one'}, {id: 'two'}], retryPolicy: {mode: 'normal', maxRetries: 0}}}, models: ['one', 'two'], api_key: 'probe-key'};
@@ -61,7 +64,12 @@ it('uses isolated real DSH for all candidate models and removes its private home
     finally {abort.abort();}
     expect(await cancelled).toBeInstanceOf(Error);
     expect(await homes()).toEqual(before);
-  } finally {server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));}
+  } finally {
+    vi.unstubAllEnvs();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(isolatedTmp, {recursive: true, force: true});
+  }
 }, 30_000);
 
 it('reports a local verifier startup failure separately from invalid model credentials', async () => {
@@ -160,3 +168,108 @@ it.each(['success', 'preparation timeout', 'stream timeout'])('separates credent
     await rm(fixture, {force:true, recursive:true});
   }
 }, 20_000);
+
+it('probes the official Messages route and returns newly listed model capabilities through the isolated runtime', async () => {
+  const fixture = await mkdtemp(join(tmpdir(), 'nano-deepseek-probe-'));
+  const preload = join(fixture, 'loopback.cjs');
+  const provider = 'deepseek-official';
+  const ids = ['deepseek-v4-pro', 'deepseek-flash', 'future-small', 'future-large'];
+  const requests: Array<{ path?: string; key?: string | string[]; body?: any }> = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const part of req) raw += part;
+    const body = raw ? JSON.parse(raw) : undefined;
+    requests.push({ path: req.url, key: req.headers['x-api-key'], body });
+    if (req.url === '/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [...ids, 'unselected'].map(id => ({
+        id, name: 'Listed ' + id, context_window: 320000, max_output_tokens: 64000,
+        client_requirements: { 'deepseek-harness': { min_version: '0.3.0' } },
+        input_modalities: ['text', 'image'], api_capabilities: { anthropic_messages: {} },
+      })) }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const event of [
+      { type: 'message_start', message: { id: 'probe', type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'READY' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
+    ]) res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+    res.end();
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    // DSH follows /models only on the official origin. Redirect every request inside this child to loopback.
+    await writeFile(preload, `
+      const localFetch = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const url = new URL(input);
+        if (url.origin !== 'https://api.deepseek.com') throw new Error('Unexpected probe origin');
+        return localFetch('http://127.0.0.1:${(server.address() as { port: number }).port}' + url.pathname, init);
+      };
+    `);
+    vi.stubEnv('NODE_OPTIONS', '--require=' + JSON.stringify(preload));
+    vi.stubEnv('DEEPSEEK_BASE_URL', undefined);
+    vi.stubEnv('DEEPSEEK_API_KEY', undefined);
+    const result = await probeModels({
+      provider, providers: { [provider]: { models: ids.map(id => ({ id })) } },
+      api_key: 'synthetic-api-key', models: ids,
+      reasoning_efforts: { [ids[1]!]: 'off', [ids[2]!]: 'low', [ids[3]!]: 'max' },
+    }, new AbortController().signal);
+    expect(requests.map(item => item.path)).toEqual(['/models', ...ids.map(() => '/anthropic/v1/messages')]);
+    expect(requests.every(item => item.key === 'synthetic-api-key')).toBe(true);
+    expect(requests.slice(1).map(({ body }) => [body.model, body.thinking.type, body.output_config?.effort])).toEqual([
+      [ids[0], 'enabled', 'high'], [ids[1], 'disabled', undefined], [ids[2], 'enabled', 'low'], [ids[3], 'enabled', 'max'],
+    ]);
+    const reasoning = { default: 'high', levels: ['off', 'low', 'high', 'max'] };
+    expect(result.resolved_models).toEqual(ids.map(id => ({ id, reasoning })));
+    expect(result.deepseek_models?.find(item => item.id === 'unselected')).toMatchObject({
+      name: 'Listed unselected', contextWindow: 320000, maxTokens: 64000, inputModalities: ['text', 'image'], reasoning,
+    });
+    expect(JSON.stringify(result)).not.toContain('synthetic-api-key');
+  } finally {
+    vi.unstubAllEnvs();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(fixture, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it('serializes the displayed built-in Anthropic default and an explicit effort through pi-ai', async () => {
+  const {beginAnthropicReply} = await import('../../../scripts/fixtures/anthropic-test-wire.mjs');
+  const {defaultReasoning, providerProfiles} = await import('../src/providers.js');
+  const requests: any[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    requests.push(body);
+    const response = beginAnthropicReply(res, 'probe-'+requests.length, {model:body.model});
+    response.text('READY');
+    response.finish('end_turn', 4);
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const id = 'claude-sonnet-4-6';
+    const model = {name:'builtin-sonnet',id};
+    const provider = {name:'anthropic',native:true,models:[model], base_url:'http://127.0.0.1:'+(server.address() as {port:number}).port};
+    const {providers} = providerProfiles({default_model:model.name,providers:[provider]});
+    const configured = defaultReasoning(model, provider);
+    expect(configured).toBe('off');
+    for (const effort of [configured!, 'high']) {
+      await probeModels({provider:provider.name,providers,api_key:'loopback-only',models:[id],
+        reasoning_efforts:{[id]:effort}},new AbortController().signal);
+    }
+    expect(requests.map(body=>body.model)).toEqual([id,id]);
+    expect(requests[0].thinking?.type ?? 'disabled').toBe('disabled');
+    expect(requests[0].output_config?.effort).toBeUndefined();
+    expect(requests[1].thinking.type).toBe('adaptive');
+    expect(requests[1].output_config.effort).toBe('high');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(()=>resolve()));
+  }
+}, 30000);

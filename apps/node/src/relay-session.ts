@@ -121,6 +121,7 @@ export function createRelaySession(options: SessionOptions) {
             agent_lifecycle_v1: true,
             agent_deletion_v1: true,
             pa_deletion_v1: true,
+            work_interrupt_turn_v1: true,
             work_edge_relay: true,
           },
         },

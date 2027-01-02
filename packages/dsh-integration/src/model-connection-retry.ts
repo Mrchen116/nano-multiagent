@@ -57,7 +57,9 @@ export function attachModelConnectionRetry(agent: Agent, takeConnectionFailure: 
   const maxDurationMs = options.maxDurationMs ?? positiveIntEnv('NANO_MODEL_CONNECTION_MAX_DURATION_MS', defaultMaxDurationMs);
   const now = options.now ?? (() => Date.now());
   let state: { signal: AbortSignal; step: number; retryId: RetryId; retry: number; delayMs: number; startedAt: number } | undefined;
-  agent.ctx.on('agent/request-error', async ({ turn, step, provider, signal, failure }, next) => {
+  agent.ctx.on('agent/request-finish', async ({ turn, step, config: { provider }, signal, reason }, next) => {
+    if (reason.kind !== 'error') return next();
+    const { failure } = reason;
     const connectionFailed = takeConnectionFailure(signal);
     // Sleep can leave a request silent until its watchdog expires without a socket error.
     const timedOut = isModelStreamIdleTimeout(failure);

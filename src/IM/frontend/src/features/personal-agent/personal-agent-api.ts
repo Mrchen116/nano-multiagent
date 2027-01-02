@@ -1,5 +1,5 @@
 import { personalHttp, type CreatePersonalAgent } from '@nano/product-contracts/im-personal-http';
-import type { PersonalAgentPolicy } from '@nano/product-contracts/im-personal-http';
+import type { PersonalAgentPolicy, PaOperationCard } from '@nano/product-contracts/im-personal-http';
 import { sendImJson } from '../auth/auth-fetch';
 
 export type { PersonalAgentBinding, PersonalAgentPolicy, PersonalAgentState } from '@nano/product-contracts/im-personal-http';
@@ -17,3 +17,8 @@ export const respondToPersonalIncident = (id: string, action: 'block' | 'misunde
 export const getBlockedPersonalContacts = () => sendImJson(personalHttp.blocks.request({}));
 export const getBlockedPersonalContactSettings = (signal?: AbortSignal) => sendImJson(personalHttp.blocks.request({}), signal);
 export const unblockPersonalContact = (actorId: string) => sendImJson(personalHttp.unblock.request({params:{actorId}}));
+
+export const getPaOperation = (operation_ref: string, signal?: AbortSignal) =>
+  sendImJson(personalHttp.operation.request({params: {operation_ref}}), signal);
+export const decidePaOperation = (operation_ref: string, revision: number, decision: PaOperationCard['actions'][number]) =>
+  sendImJson(personalHttp.decideOperation.request({params: {operation_ref}, body: {revision, decision}}));

@@ -345,6 +345,10 @@ export class ExternalStore {
     });
     return released;
   }
+  /** Remove unmirrored inbound staging rows when an inbound message fails deterministically before admission. */
+  deleteInboundStagingImages(inboundId: string): void {
+    this.db.prepare("DELETE FROM images WHERE inbound_id=? AND uploaded IS NULL AND url NOT LIKE 'external:out:%'").run(inboundId);
+  }
   /** Sweep pre-existing or newly settled inbound staging BLOBs and settled outbound `external:out:*` rows. */
   sweepSettledImages(): { releasedInbound: number; deletedOutbound: number } {
     const unreleasedInbound = this.db.prepare(

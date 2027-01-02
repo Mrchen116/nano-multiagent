@@ -50,7 +50,9 @@ Mini 官网 IM 复用固定 detached `prod-main` 并安装锁定依赖；Mini Ga
 
 需要更新公网 IM 或 Tunnel 运行服务时，在停服务前用 Mini 的 `~/.nanoassistant/runtime/tunnel-venv/bin/python ~/.nanoassistant/bin/prod-tunnel.py --ready` 检查已安装的路径。目标版本包含待更新 supervisor 时，先用 `git show <目标SHA>:scripts/prod_tunnel.py` 提取到本机临时文件，再用同一独立 Python 执行该临时文件的 `--ready`；这一步不切 live checkout，检查完成后移除临时文件。常规部署须两项均通过后才允许停止服务和切换版本。旧版仅识别有线、隧道已停时见[仅修复守护脚本](#tunnel-ipv6-路径与-supervisor)；目标版本未跟踪该脚本时保留已安装版本，不用未提交文件覆盖。脚本核对显式传输协议、IPv6、受管 metrics 地址和 Mini 的有线或 Wi-Fi 网卡路由；失败先恢复出口，不继续部署。当前路径与依赖以生产舰队的「源站与隧道」为准。
 
-以下为 Mini 官网 IM 与前端更新顺序，由 Air SSH 发起。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点；准备阶段只 fetch，不切开发主仓。更新时先停 IM（若本次仅源码直出热修 Mini Gateway 再停源码 Gateway；常规 Release 升级时 Mini 无头托管 Gateway 保持运行或待官网清单切换后在 IM「节点」页一键更新），切 `prod-main` 并构建，不能在 live checkout 上边运行边覆盖产物。前端构建前备份旧 `src/IM/frontend/dist` 并通过 `IM_PREVIOUS_FRONTEND_DIST_DIR` 传入，确保已打开页面平滑加载旧分块。Tunnel 已有独立 Python，普通代码更新无需重启它。
+以下为 Mini 官网 IM 与前端更新顺序，由 Air SSH 发起。首次升级到 DSH 0.4.0-rc.2 时，先按[Node 运行时升级](#node-运行时升级)完成准备，将启动路径和自启定义的切换纳入同一次停机窗口。
+
+下面的常规流程仅适用于受管服务已使用目标 Node 的环境。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点。准备阶段只 fetch，不切开发主仓。更新时先停 IM（若本次仅源码直出热修 Mini Gateway 再停源码 Gateway；常规 Release 升级时 Mini 无头托管 Gateway 保持运行或待官网清单切换后在 IM「节点」页一键更新），切 `prod-main` 并构建，不能在 live checkout 上边运行边覆盖产物。前端构建前备份旧 `src/IM/frontend/dist` 并通过 `IM_PREVIOUS_FRONTEND_DIST_DIR` 传入，确保已打开页面平滑加载旧分块。Tunnel 已有独立 Python，普通代码更新无需重启它。
 
 ```bash
 ssh mini 'git -C ~/Repos/nano-multiagent fetch origin --tags'
@@ -59,7 +61,10 @@ set -e
 : "${target:?set the reviewed deployment SHA}"
 : "${prev_dist_dir:?set path to copied previous frontend dist}"
 prod_worktree="$HOME/.nanoassistant/prod-main/nano-multiagent"
-export PATH="$HOME/.local/share/nano-runtime/node-v24.22.1-darwin-arm64/bin:$PATH"
+node_bin="$HOME/.local/share/nano-runtime/node-v24.22.3-darwin-arm64/bin"
+export PATH="$node_bin:$PATH"
+test "$(node -p 'process.execPath')" = "$node_bin/node"
+test "$(node -v)" = v24.22.3
 test -z "$(git -C "$prod_worktree" status --porcelain)" || exit 1
 if git -C "$prod_worktree" symbolic-ref -q HEAD; then exit 1; fi
 cd "$prod_worktree"
@@ -82,7 +87,7 @@ done
 
 ### Mini 无头托管节点更新
 
-Mini Gateway（`mac-mini`）已运行在官网无头托管目录 `~/.nanoassistant/releases/<sha256>`（`release.kind: managed`），复用 `~/.nanoassistant/config.yaml`、原 `node_id=mac-mini`、owner、设备密钥、`.dsh-runtime`、工作区与固定 Node 24.22.1 运行时，并在 `~/.nanoassistant/tooling` 预装私有 `pnpm@11.7.0` 供自动更新器使用。
+Mini Gateway（`mac-mini`）已运行在官网无头托管目录 `~/.nanoassistant/releases/<sha256>`（`release.kind: managed`），复用 `~/.nanoassistant/config.yaml`、原 `node_id=mac-mini`、owner、设备密钥、`.dsh-runtime`、工作区与生产舰队记录的固定 Node 运行时（见[Node 运行时](../../../../docs/operations/prod-fleet.md#node-运行时)），并在 `~/.nanoassistant/tooling` 预装私有 `pnpm@11.7.0` 供自动更新器使用。
 
 - **日常正式发版升级**：完成 Mini 官网 IM 更新与四份清单切换后，在 IM 页面「设置 → 节点」找到 `mac-mini` 点击更新（由节点内 `NodeUpdater` 通过配置的 `HTTP_PROXY` 拉取官网 `manifest.json` 指定的 `nano-node.tgz`、校验 SHA-256、安装依赖并平滑切换重启）。
 - **重装或从源码回迁到无头托管**：停掉旧 Gateway 后，从 `https://im.nanoim.win/install/manifest.json` 校验并下载 `nano-node.tgz` 安装到 `~/.nanoassistant/releases/<sha256>`（写入 `.release-manifest.json` 与 `.installed`，确保 `~/.nanoassistant/tooling/node_modules/pnpm/bin/pnpm.cjs` 存在），再用固定 Node 执行 `"$node_bin/node" "$HOME/.nanoassistant/releases/<sha256>/apps/node/lib/cli.js" start --config ~/.nanoassistant/config.yaml` 重建 LaunchAgent。

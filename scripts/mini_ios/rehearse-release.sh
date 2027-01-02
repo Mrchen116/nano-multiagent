@@ -27,7 +27,7 @@ cd "$3/source"
 git fetch -q --depth=1 origin "$2"
 git checkout -q --detach "$2"
 test "$(git rev-parse HEAD)" = "$2"
-test "$(node -v)" = v24.22.1
+test "$(node -v)" = v24.22.3
 test "$(pnpm -v)" = 11.7.0
 [[ "$(python3 --version)" == "Python 3.12."* ]] || exit 2
 rustc -Vv

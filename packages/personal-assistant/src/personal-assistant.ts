@@ -1,7 +1,9 @@
+import { setTimeout as wait } from 'node:timers/promises';
+import { isPaAutonomousRead } from '@nano/product-contracts/capabilities';
 import type {PersonalAgentMethod} from '@nano/product-contracts';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import type { ExternalDelivery } from './external.js';
+import type { ExternalChannels, ExternalDelivery, ApprovedPublication } from './external.js';
 import { randomUUID } from 'node:crypto';
 import { chatTaskCards, formatStickerForAgent, interactiveResponse, isRasterImageMime, workObject, type AgentConfiguration, type ChatAttachment, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
@@ -23,6 +25,7 @@ export interface BatchReviewSummary {
 }
 type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.review'>;
 interface Options {
+  deliveryHost?:Partial<Pick<ExternalChannels,'approvalDestination'|'resumeApproved'>>;
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
   relay: {request(type: string, payload: Data, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame>}; onError(error: unknown): void;
   queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
@@ -36,6 +39,14 @@ interface Options {
 }
 
 const MAX_REVIEW_BATCH = 20;
+
+function uncertainOperation(error: unknown, args: Data) {
+  if (isPaAutonomousRead('crewden', args.action) || !(error instanceof RelayDeliveryError) || error.delivery !== 'unknown') throw error;
+  return {
+    status: 'unknown', operation_ref: args.operation_ref, request_key: args.request_key,
+    message: 'Check status by operation_ref or the original source_message_id and request_key. Do not repeat the operation.',
+  };
+}
 
 /** Check whether an Agent runs on an external CLI main runtime (`codex` / `claude` / `antigravity` / `acp:*`). */
 export function isExternalCliMainRuntime(config: Pick<AgentConfiguration, 'mainRuntime'>): boolean {
@@ -74,6 +85,7 @@ export function isAttachmentOnlyInput(input: RelayInput): boolean {
 
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
+  private readonly pendingCard = new Map<string,{ref:string;revision:number;turn?:number}>();
   private readonly reviewBatches = new Map<string, Promise<BatchReviewSummary>>();
   constructor(private readonly options: Options) {}
 
@@ -466,6 +478,39 @@ export class PersonalAssistant {
     return this.request(config,'pa.sources',call.args);
   }
 
+  /** Forward a bound main PA operation and preserve the original recovery key on lost acknowledgements. */
+  async operate(config: AgentConfiguration, binding: SessionBinding, call: ProductCall, signal?: AbortSignal): Promise<unknown> {
+    if (config.mode !== 'global' || binding.conversationId.startsWith('history:') || call.sessionId !== binding.sessionId || call.rootSessionId !== binding.sessionId) {
+      throw new Error('Only the bound main PA can use Crewden operations');
+    }
+    if (config.toolAllowlist && !config.toolAllowlist.includes('crewden')) throw new Error('Crewden tool is not enabled');
+    const { args } = call;
+    try {
+      if(args.action==='request'&&args.operation==='message.send'){
+        const body=args.args as Data;
+        if(!args.request_key||!args.source_message_id||typeof body?.conversation_id!=='string'||typeof body.text!=='string'||
+           (body.as_owner!==undefined&&typeof body.as_owner!=='boolean')||
+           Object.keys(body).some(k=>!['conversation_id','text','as_owner','attachments','in_thread_of'].includes(k)))
+          throw new Error('Provide a single concrete message with its original instruction and stable key');
+        const target=this.options.store.canonicalConversation(config.agentId,body.conversation_id.replace(/^conversation:/,''));
+        const destination=this.options.deliveryHost?.approvalDestination?.(config.agentId,target);
+        const conversation_id=destination?.conversation_id??await this.resolve(config,binding,target);
+        await this.options.flushConversation?.(config,binding,conversation_id);
+        const proposal=await this.request(config,'pa.action.prepare',{
+          conversation_id,transport:destination?.transport,request_key:args.request_key,owner_card_source:args.source_message_id,
+          representation:body.as_owner?'owner':'self',content:body.text,in_thread_of:body.in_thread_of,
+          attachments:body.attachments,lifecycle_revision:call.lifecycle_revision,
+        });
+        if(proposal.state==='pending_approval')return {status:proposal.status,operation_ref:proposal.operation_ref};
+        if(!proposal.proposal_ref||proposal.state!=='prepared')throw new Error('No fresh delivery proposal. Check the original request status.');
+        return await this.submitOperation(config,call,{...args,args:{proposal_ref:proposal.proposal_ref}},signal);
+      }
+      return await this.submitOperation(config,call,args,signal);
+    } catch (error) {
+      return uncertainOperation(error, args);
+    }
+  }
+
   /** Preserve caller identity while forwarding a separately chosen creation target. */
   async createAgent(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
     if (call.sessionId !== binding.sessionId) throw new Error('Only the main PA can create Agents');
@@ -478,6 +523,33 @@ export class PersonalAssistant {
         return {status:'unknown',request_key:args.request_key,message:'Outcome unknown. Query status using the same request_key before retrying.'};
       throw error;
     }
+  }
+
+  private async submitOperation(config:AgentConfiguration,call:ProductCall,input:Data,signal?:AbortSignal){
+    const {wait_for_decision,...args}=input;
+    signal?.throwIfAborted();
+    const lifecycle_revision=call.lifecycle_revision;
+    let result=await this.request(config,'pa.operation',{...args,lifecycle_revision},{timeoutMs:90_000});
+    // Keep the current owner turn for dependent work. Waiting can only observe the original operation.
+    const shouldWait=wait_for_decision??args.operation==='agent.create';
+    if(args.action==='request'&&shouldWait&&result.status==='pending'&&typeof result.operation_ref==='string'){
+      const operation_ref=result.operation_ref;
+      const deadline=this.now()+30*60_000;
+      let delay=500;
+      while((result.status==='pending'||result.status==='running')&&this.now()<deadline){
+        await wait(delay,undefined,{signal});
+        delay=Math.min(delay*2,5000);
+        result=await this.request(config,'pa.operation',{action:'status',operation_ref,lifecycle_revision})
+          .catch(error=>uncertainOperation(error,{...args,operation_ref}));
+        signal?.throwIfAborted();
+      }
+    }
+    // After reconnect the first observable card may come from a status lookup.
+    if(result.owner_notified&&typeof result.operation_ref==='string'&&typeof result.revision==='number'){
+      const position=await this.ownerReplyPosition(call);
+      this.pendingCard.set(call.sessionId,{ref:result.operation_ref,revision:result.revision,turn:position?.turn});
+    }
+    return result;
   }
 
   /** Preserve caller PA identity while forwarding management operations for another owned Agent. */
@@ -551,13 +623,17 @@ export class PersonalAssistant {
   /** Private tasks continue through the ordinary command; shared writes review the complete command. */
   async task(config:AgentConfiguration,call:ProductCall,task:Data):Promise<unknown> {
     const proposal=await this.request(config,'pa.action.prepare',{request_key:call.operationId,task});
+    if(proposal.state==='pending_approval')return {ok:true,result:proposal};
     if(proposal.owner_private === true) return undefined;
     const result=await this.executeReviewed(config,{},call.sessionId,proposal,call.callId);
+    if(result.state==='pending_approval')return {ok:true,result};
     return result.state==='confirmed'?{ok:true,result:result.result}:{ok:false,error:result};
   }
 
   private async executeReviewed(config:AgentConfiguration,args:Data,sessionId:string,prepared?:Data,callId?:string):Promise<Data> {
     const proposal=prepared ?? await this.request(config,'pa.action.prepare',args);
+    if(proposal.state==='pending_approval')return proposal;
+    if(proposal.owner_private)throw new Error('Use the ordinary private reply to the owner');
     if(['confirmed','sending','unknown'].includes(String(proposal.state))) return proposal.state==='sending'?{state:'unknown'}:proposal;
     const selfGoverned = !hasIndependentGuardrail(config);
     const verdict: Verdict = selfGoverned
@@ -856,6 +932,21 @@ export class PersonalAssistant {
     }
     if (conversation === config.personal!.conversationId) {
       if(representation==='owner')throw new Error('Owner representation cannot target the owner PA conversation');
+      // The user can click while the PA is still drafting the first acknowledgement.
+      const card=this.pendingCard.get(call.sessionId);
+      if(card&&!incident){
+        this.pendingCard.delete(call.sessionId);
+        if(card.turn===undefined||position?.turn===undefined||card.turn===position.turn){
+          const live:Data=await this.request(config,'pa.operation',{action:'status',operation_ref:card.ref,lifecycle_revision:call.lifecycle_revision})
+            .catch(()=>({status:'unavailable'}));
+          if(live.revision!==card.revision){
+            const held={status:'held_for_revalidation',target,operation_ref:card.ref,current_status:live.status,
+              message:'The private card changed. Discard this draft and check the current result before replying.'};
+            inbox.settlePublication(operationId,'held',held);
+            return held;
+          }
+        }
+      }
       // Private owner replies use the ordinary publication path, including IntelligentUI.
       inbox.settlePublication(operationId,'sending');
       try {
@@ -959,6 +1050,35 @@ export class PersonalAssistant {
       inbox.settlePublication(operationId,rejected?'rejected':'unknown');
       if (hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
       throw error;
+    }
+  }
+
+  /** Consume a reviewed owner decision once, without re-entering a model turn. */
+  async resumeDelivery(config:AgentConfiguration,refs:Data,sessionId:string){
+    const revision=this.options.store.lifecycle.assert(config.agentId);
+    let verdict_ref=refs.verdict_ref;
+    if(!verdict_ref){
+      const frozen=await this.request(config,'pa.action.prepare',{proposal_ref:refs.proposal_ref,decision_ref:refs.decision_ref,lifecycle_revision:revision});
+      const selfGoverned=!hasIndependentGuardrail(config);
+      const verdict:Verdict=selfGoverned?{decision:'allow',reason:'external_cli_self_governed'}:
+        await this.review(config,'action',frozen.evidence,sessionId);
+      const checked=await this.request(config,'pa.action.review-result',{proposal_ref:refs.proposal_ref,decision_ref:refs.decision_ref,
+        payload_digest:frozen.payload_digest,evidence_digest:frozen.evidence_digest,verdict,
+        ...(selfGoverned?{review_mode:'external_cli_self_governed'}:{})});
+      if(verdict.decision!=='allow'||!checked.verdict_ref)return;
+      verdict_ref=checked.verdict_ref;
+    }
+    const response=await this.request(config,'pa.action.commit',{...refs,verdict_ref,lifecycle_revision:revision});
+    if(response.state!=='sending')return;
+    const proposal_ref=String(refs.proposal_ref);
+    try{
+      const host=this.options.deliveryHost;
+      if(!host?.resumeApproved)throw new RelayDeliveryError('Channel unavailable','not-sent');
+      const id=await host.resumeApproved(config.agentId,String(response.conversation_id),proposal_ref,revision,response.payload as ApprovedPublication);
+      await this.request(config,'pa.action.complete',{proposal_ref,state:'confirmed',provider_message_id:id});
+    }catch(error){
+      const state=error instanceof RelayDeliveryError&&error.delivery==='not-sent'?'not_sent':'unknown';
+      await this.request(config,'pa.action.complete',{proposal_ref,state});
     }
   }
 

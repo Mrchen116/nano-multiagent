@@ -118,18 +118,36 @@ it('fails closed until Task controls synchronize, then preserves their identity 
     release();await f.idle(client);
     expect((await f.calls()).length).toBe(0);expect(f.state.consumed.has(message.inputId)).toBe(false);
 
+    const completed = async (inputId:string) => {
+      await expect.poll(async () => (await client.rpc.request('session.lookup', {sessionId:'s',inputId}) as {
+        terminal?: {kind:string};
+      }).terminal?.kind).toBe('completed');
+      await f.idle(client);
+    };
+    // DSH returns the unopened input to the front of the inbox. The next
+    // followup wakes that input and then gets a separate turn of its own.
     f.state.beforePrepare=undefined;await f.submit(client,'retry-after-context-sync');
-    await expect.poll(async()=>(await f.calls()).length).toBe(1);await f.idle(client);
-    const first=(await f.calls())[0]!;
-    expect(first.sessionId).toBe('s');
-    expect(first.messages.filter(value=>value.id===message.inputId)).toEqual([expect.objectContaining({
-      content:message.content,source:expect.objectContaining({kind:'nano-system',channel:'task-context',messageId:message.inputId,conversationId:message.conversationId}),
-    })]);
+    await completed('retry-after-context-sync');
+    const recovered=await f.calls();
+    expect(recovered).toHaveLength(2);
+    const [first,retry]=recovered;
+    expect(first!.sessionId).toBe('s');
+    expect(first!.messages.filter(m=>m.id==='human-before-context-sync')).toHaveLength(1);
+    expect(first!.messages.some(m=>m.id==='retry-after-context-sync')).toBe(false);
+    expect(retry!.messages.filter(m=>m.id==='retry-after-context-sync')).toHaveLength(1);
+    for (const call of recovered) {
+      expect(call.messages.filter(value=>value.id===message.inputId)).toEqual([expect.objectContaining({
+        content:message.content,source:expect.objectContaining({kind:'nano-system',channel:'task-context',messageId:message.inputId,conversationId:message.conversationId}),
+      })]);
+    }
     await expect.poll(()=>f.state.consumed.has(message.inputId)).toBe(true);
     await client.shutdown();client=f.client();await f.start(client);
     await f.submit(client,'human-after-restart');
-    await expect.poll(async()=>(await f.calls()).length).toBe(2);await f.idle(client);
-    expect((await f.calls())[1]!.messages.filter(value=>value.id===message.inputId)).toEqual([expect.objectContaining({content:message.content})]);
+    await completed('human-after-restart');
+    const reopened=await f.calls();
+    expect(reopened).toHaveLength(3);
+    expect(reopened[2]!.messages.filter(m=>m.id==='human-after-restart')).toHaveLength(1);
+    expect(reopened[2]!.messages.filter(value=>value.id===message.inputId)).toEqual([expect.objectContaining({content:message.content})]);
     const events=(await f.observe(client)).events.filter(event=>event.type==='user/message'&&event.data.id===message.inputId);
     expect(events).toHaveLength(1);
     expect(f.state.receipts).toContainEqual(expect.objectContaining({inputId:message.inputId,content:message.content,consumedSeq:events[0]!.seq}));

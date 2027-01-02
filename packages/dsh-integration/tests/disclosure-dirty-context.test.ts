@@ -54,11 +54,13 @@ export function makeMockDisclosureHarness(
   }));
   ctx.provide('tools', {
     get: (name: string) => readonlyTools.find(t => t.name === name),
-    schemas: () => readonlyTools,
+    getRegistration: (name: string) => readonlyTools.find(t => t.name === name), getAll: () => readonlyTools,
   } as any);
 
+  ctx.provide('sessionData', { create: async (sessionId: string, meta: unknown, seed: object) => ({sessionId, meta, ...seed}) } as any);
   ctx.provide('agents', {
-    create: async (options: any) => {
+    createFromData: async (data: any, start: any) => {
+      const options: any = {...data, ...start};
       const events: any[] = [...(options.seed ?? [])];
       let turnCounter = 0;
       let pending = Promise.resolve();

@@ -76,6 +76,8 @@ Before calling `propose_event_source`, run a bounded local dry-run of your scrip
 
 ## 6. Proposing Activation & Diagnosing Issues
 
+A main PA with Crewden operations enabled can directly pause one listener on its owner's explicit request. Query `events.list`, then request `events.pause` with only agent_id, source_id and expected_revision. Explain that events may be missed. Distinguish a saved pause from a confirmed stop. For a later explicit request to resume use `events.enable` and await owner approval. For creation and rule or script changes, keep the original proposal flow below.
+
 1. Call `propose_event_source` with:
    - `action: "create"` (or `"update"` / `"disable"` / `"delete"`, supplying `target_source_id`)
    - `request_key`: stable idempotency key for this proposal

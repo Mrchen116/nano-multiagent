@@ -133,12 +133,12 @@ export class WorkspaceExtensions {
       ...PLUGIN_MANAGER_TOOL_SCHEMA,
       execute: async (args, exec) => ((owner && !owner.closed) ? owner : await this.activeOwner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
     });
-    const baseline = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
+    const baseline = new Set(ctx.tools.getAll(scopeOf(ctx)).map(tool => tool.name));
     if (!owner) {
       if (directContext?.contextBundleEnabled !== false) {
         await mountContext();
       }
-      const addedSchemas = ctx.tools.schemas(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
+      const addedSchemas = ctx.tools.getAll(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
       const tools = addedSchemas.map(tool => tool.name);
       const toolSchemas = new Map<string, CatalogToolSchema>(
         addedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) }]),
@@ -287,7 +287,7 @@ class WorkspaceOwner {
     await initializeContextProfile(dir);
     const managerRoot = new Context();
     managerRoot.provide('profileContext', { name: 'workspace', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: workspace,
-      home: dir, startedBundles: [], overlays: [], telemetryDisabledEnv: '1', ...(packageManager ? { packageManager } : {}) });
+      home: dir, startedBundles: [], overlayPaths: [], telemetryDisabledEnv: '1', ...(packageManager ? { packageManager } : {}) });
     // Each profile routes only its own files to the shared installation, never another Agent.
     const resolution = await createRuntimeResolution({ installAnchor: anchor, profile: loadProfileDirectory('nano', dir, anchor), home: dir });
     // Keep native manager auto-refresh separate: retiring fibers need the old mappings until cleanup finishes.
@@ -352,7 +352,7 @@ class WorkspaceOwner {
     for (const mount of this.mounts) {
       // Services can contribute static tools after preset construction (for example Cron previews).
       // Only names introduced by this Include update may become workspace additions.
-      for (const tool of mount.ctx.tools.schemas(scopeOf(mount.ctx))) {
+      for (const tool of mount.ctx.tools.getAll(scopeOf(mount.ctx))) {
         if (!mount.tools.includes(tool.name)) mount.baseline.add(tool.name);
       }
       const loadErrors: string[] = [];
@@ -405,7 +405,7 @@ class WorkspaceOwner {
       }
       const active = new Set([...mount.tree.entries()].filter(entry => !entry.disabled).map(entry => entry.fiber));
       await Promise.all([...retired].filter(fiber => !active.has(fiber)).map(fiber => fiber.inertia));
-      const mountedSchemas = mount.ctx.tools.schemas(scopeOf(mount.ctx)).filter(tool => !mount.baseline.has(tool.name));
+      const mountedSchemas = mount.ctx.tools.getAll(scopeOf(mount.ctx)).filter(tool => !mount.baseline.has(tool.name));
       mount.tools = mountedSchemas.map(tool => tool.name);
       mount.toolSchemas = new Map(mountedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) }]));
       await this.assignToolMetadata(mount);

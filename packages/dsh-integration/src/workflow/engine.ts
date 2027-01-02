@@ -1,18 +1,11 @@
 import { isHumanSource, isPrincipalSource } from "../input-source.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import {
-  WorkflowEngine,
-  WorkflowRunId,
-  type WorkflowRun,
-  type WorkflowStartRequest,
-  type WorkflowResult,
-} from "@deepseek-ai/dsh-workflow";
-import type { Context } from "@deepseek-ai/cordis";
+import { Service, type Context } from "@deepseek-ai/cordis";
+import { attachWorkflowOutput, type WorkflowOutput } from "./output.js";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { Domain } from "@deepseek-ai/dsh-storage-domain";
 import type { PtcJsonValue } from "@deepseek-ai/dsh-ptc-runtime";
-import type { ObjectJsonSchema } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-sandbox-policy";
 import { ReasoningEffortId } from "@deepseek-ai/dsh-llm";
 import { SessionId, type Session } from "@deepseek-ai/dsh-session";
@@ -23,6 +16,8 @@ import { outputTokens } from "./budget.js";
 import {
   workflowDomain,
   type WorkflowDomain,
+  type WorkflowMeta,
+  type WorkflowResult,
   type WorkflowRecord,
   type BudgetRecord,
 } from "./state.js";
@@ -39,14 +34,33 @@ interface Live {
   control: WorkflowControl;
   abort: AbortController;
 }
-export interface NanoWorkflowRequest extends WorkflowStartRequest {
+declare module "@deepseek-ai/cordis" {
+  interface Context { workflowEngine: NanoWorkflowEngine }
+}
+
+interface WorkflowRun {
+  id: string;
+  meta: WorkflowMeta;
+  result: Promise<WorkflowResult>;
+  cancel(): void;
+  dispose(): Promise<void>;
+}
+
+export interface NanoWorkflowRequest {
+  parent: Agent;
+  meta: WorkflowMeta;
+  script: string;
+  args?: unknown;
+  signal?: AbortSignal;
+  maxTotalAgents?: number;
+  subagentProvider?: string;
   resumeFromRunId?: string;
   outputTokenTarget?: number;
 }
 const key = (value: string) => Buffer.from(value).toString("base64url");
 
 /** One durable Workflow owner built on public PTC and subagent services. */
-export class NanoWorkflowEngine extends WorkflowEngine {
+export class NanoWorkflowEngine extends Service {
   static inject = [
     "subagents",
     "ptcRuntime",
@@ -62,7 +76,7 @@ export class NanoWorkflowEngine extends WorkflowEngine {
   private readonly host: Context;
   private readonly live = new Map<string, Live>();
   private readonly budgets = new Map<string, BudgetRecord>();
-  private readonly creating = new AsyncLocalStorage<{configuration: AgentConfiguration; record: WorkflowRecord}>();
+  private readonly creating = new AsyncLocalStorage<{configuration: AgentConfiguration; record: WorkflowRecord; output?: WorkflowOutput}>();
   private readonly workChildren = new Map<string, {parentSessionId: string; runId: string}>();
   private writes = Promise.resolve();
   private pendingWrites = 0;
@@ -73,7 +87,7 @@ export class NanoWorkflowEngine extends WorkflowEngine {
     ctx: Context,
     private readonly options: Options,
   ) {
-    super(ctx);
+    super(ctx, "workflowEngine");
     this.host = ctx;
     this.storage = ctx.storageDomain.open(workflowDomain);
     this.ready = this.recover();
@@ -101,6 +115,11 @@ export class NanoWorkflowEngine extends WorkflowEngine {
       await (await this.storage).close();
     });
   }
+  private emitWorkflowEvent(name: string, ...args: unknown[]) {
+    // Observer failures must not cancel the workflow or undo an already persisted step.
+    try { this.host.events.emit(name, ...args); }
+    catch (error) { this.host.logger.warn(`Workflow observer ${name} failed: ${String(error)}`); }
+  }
   /** A paused Workflow still owns unfinished work and blocks an update. */
   get busy(): boolean { return this.live.size > 0 || this.pendingWrites > 0 || this.undelivered.size > 0; }
   childConfiguration(parent: AgentConfiguration): AgentConfiguration {
@@ -108,8 +127,10 @@ export class NanoWorkflowEngine extends WorkflowEngine {
   }
   /** Persist the Work relationship before native creation publishes its parent catalog fact. */
   async recordWorkChild(agent: Agent): Promise<void> {
-    const record = this.creating.getStore()?.record;
-    if (!record || agent.session.header.parentSession !== record.parentSessionId) return;
+    const creating = this.creating.getStore();
+    if (!creating || agent.session.header.parentSession !== creating.record.parentSessionId) return;
+    const { record, output } = creating;
+    if (output) attachWorkflowOutput(agent, output);
     (record.workChildren ??= []).push(agent.id);
     await this.save(record);
     this.rememberWorkChild(record,agent.id);
@@ -299,8 +320,8 @@ export class NanoWorkflowEngine extends WorkflowEngine {
       throw new Error(
         "Workflow requires a JavaScript script, name and description",
       );
-    let id: WorkflowRunId;
-    do { id = WorkflowRunId(`wf_${randomBytes(4).toString('hex')}`); }
+    let id: string;
+    do { id = `wf_${randomBytes(4).toString("hex")}`; }
     while (this.live.has(id) || this.recoveredRecords.has(id));
     const abort = new AbortController();
     const turn = request.parent.session
@@ -396,7 +417,7 @@ export class NanoWorkflowEngine extends WorkflowEngine {
       this.options.configuration(request.parent),
     );
     const allowed = this.host.tools
-      .schemas(request.parent)
+      .getAll(request.parent)
       .map((tool) => tool.name)
       .filter(
         (name) => !["workflow", "subagent", "subagent_fork"].includes(name),
@@ -438,7 +459,8 @@ export class NanoWorkflowEngine extends WorkflowEngine {
           modelRouteFrozen: true,
           toolAllowlist: allowed,
         };
-        const child = await this.creating.run({configuration:config,record}, () =>
+        const output: WorkflowOutput | undefined = options.schema ? {schema: options.schema} : undefined;
+        const child = await this.creating.run({configuration:config,record,output}, () =>
           this.host.subagents.startActivation({
             provider: request.subagentProvider ?? "fork",
             delivery: "caller",
@@ -452,9 +474,6 @@ export class NanoWorkflowEngine extends WorkflowEngine {
                 ? ReasoningEffortId(route.reasoningEffort)
                 : undefined,
             },
-            ...(options.schema
-              ? { outputSchema: options.schema as ObjectJsonSchema }
-              : {}),
           }),
         );
         const onAbort = () => { void child.dispose().catch(() => {}); };
@@ -501,11 +520,14 @@ export class NanoWorkflowEngine extends WorkflowEngine {
                       : "failed",
                 },
               );
+              if (output && result.stopReason === "completed" && output.value === undefined) {
+                return { success: false, error: "Missing structured output", value: null };
+              }
               return {
                 success: result.stopReason === "completed",
                 ...(result.diagnostic ? {error: result.diagnostic} : {}),
                 value:
-                  result.structured ??
+                  output?.value ??
                   result.output
                     .filter((block) => block.type === "text")
                     .map((block) => block.text)

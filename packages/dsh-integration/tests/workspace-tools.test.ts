@@ -28,7 +28,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
     import { createUserMessage } from '@deepseek-ai/dsh-llm';
     if (!symbols.original || typeof createUserMessage !== 'function') throw new Error('HOST_PEERS_MISSING');
     export const inject=['tools']; export function apply(ctx) {
-    if (!(ctx.root instanceof Context)) throw new Error('DUPLICATE_HOST_CORDIS');
+    if (!(ctx[Context.root] instanceof Context)) throw new Error('DUPLICATE_HOST_CORDIS');
     ctx.tools.register({name:'workspace_echo',description:'Return a workspace value',parameters:{type:'object',properties:{value:{type:'string'}},required:['value']},
       output:{schema:{type:'object'},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},execute:async args=>({echo:args.value})});
   }`;

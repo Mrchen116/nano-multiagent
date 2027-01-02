@@ -1,3 +1,7 @@
+import { controlHttp } from '@nano/product-contracts/im-control-http';
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { lifecycle } from './agent-lifecycle.js';
+import { activeConfigOperation, type AgentProfileRecord } from './configuration-records.js';
 import {requireLegacySecrets} from './node-secrets.js';
 import {
   MAX_CUSTOM_ACP_MODES,
@@ -20,7 +24,7 @@ import {
 import type { DesktopPermissions, NodeInput } from '@nano/product-contracts/node-rpc';
 import { fail, type ImContext } from './context.js';
 import { requireOwnedNode } from './agent-creation.js';
-import { settingsConnection } from './agent-settings.js';
+import { requireSettingsNodeOnline, settingsConnection } from './agent-settings.js';
 import { catalogReads } from './catalog-reads.js';
 import { CLI_PROBE_REQUEST_TIMEOUT_MS, NODE_CONTROL_MUTATION_TIMEOUT_MS } from './node-rpc.js';
 import { isRecord } from './node-rpc-values.js';
@@ -567,4 +571,42 @@ export async function ensureNodeDesktopControl(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Apply only the existing settings fields for a currently owned computer. */
+export function configureOwnedNode(ctx: ImContext, owner: string, id: string, input: unknown) {
+  const node = requireOwnedNode(ctx,id,owner);
+  const checked = settingsHttp.nodeConfig.bodySchema.safeParse(input);
+  if (!checked.success) fail(422,'Invalid node configuration');
+  const fields = checked.data;
+  ctx.db.prepare("UPDATE nodes SET alias=?,relay_enabled=?,reporting_enabled=? WHERE node_id=?").run(
+    fields.alias ?? node.alias,
+    fields.relay_enabled == null ? node.relay_enabled : +fields.relay_enabled,
+    fields.reporting_enabled == null ? node.reporting_enabled : +fields.reporting_enabled,
+    id,
+  );
+  return requireOwnedNode(ctx,id,owner);
+}
+
+/** Verify a runtime against the online owner-bound computer. Tickets stay inside the control boundary. */
+export async function verifyOwnedRuntime(ctx: ImContext, owner: string, id: string, input: unknown) {
+  const node = requireOwnedNode(ctx,id,owner);
+  requireSettingsNodeOnline(ctx,node);
+  const payload = controlHttp.verifyRuntime.bodySchema.safeParse(input);
+  if (!payload.success) fail(422,'invalid verification request');
+  return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(id,'node.runtime.verify',payload.data));
+}
+
+/** Restart only a current enabled Global profile with no outstanding configuration transaction. */
+export async function restartOwnedRuntime(ctx: ImContext, profile: AgentProfileRecord, input: unknown) {
+  const id = profile.agent_id;
+  const state = lifecycle(ctx.db,id);
+  if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
+  if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
+  requireSettingsNodeOnline(ctx, profile);
+  if (activeConfigOperation(ctx.db,id,profile.owner_id)) fail(409, {code:'config_operation_pending'});
+  if (!controlHttp.restart.bodySchema.safeParse(input).success) fail(422,'invalid restart request');
+  return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
+    agent_id:id, lifecycle_revision:state.revision,
+  }));
 }

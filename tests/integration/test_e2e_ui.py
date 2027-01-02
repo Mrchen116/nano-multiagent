@@ -52,7 +52,7 @@ def repository(tmp_path: Path) -> Repository:
         " patch = trajectory / 'patches/view.patch'\n"
         " if patch.exists(): (trajectory / 'src/component.ts').write_bytes(patch.read_bytes())\n"
         "if pathlib.Path(sys.argv[0]).name == 'node':\n"
-        " if sys.argv[1] == '--version': print('v24.22.1')\n"
+        " if sys.argv[1] == '--version': print('v24.22.3')\n"
         " else: restore(pathlib.Path(sys.argv[1]).parent)\n"
         " sys.exit(0)\n"
         "target = pathlib.Path(sys.argv[2])\n"

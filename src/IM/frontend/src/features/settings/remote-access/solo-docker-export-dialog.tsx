@@ -7,6 +7,7 @@ import {
   type DesktopSoloDockerExportResponse,
   type DesktopSoloNetworkStatus,
 } from "../../../desktop/desktop-api";
+import { desktopDigest, type DesktopSubmit } from "../../../desktop/pa-desktop-handoff";
 import { getDesktopPlatform } from "../../../desktop/desktop-context";
 import { isImeComposing } from "../../chat/ime-guard";
 import { getCurrentLanguage } from "../../../i18n";
@@ -16,6 +17,7 @@ export interface SoloDockerExportDialogProps {
   onClose: () => void;
   currentUsername?: string | null;
   soloNetwork?: DesktopSoloNetworkStatus | null;
+  submit?: DesktopSubmit;
 }
 
 function formatArchiveSize(bytes: number): string {
@@ -30,6 +32,7 @@ export function SoloDockerExportDialog({
   onClose,
   currentUsername,
   soloNetwork,
+  submit,
 }: SoloDockerExportDialogProps) {
   const zh = getCurrentLanguage() === "zh";
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -162,11 +165,14 @@ export function SoloDockerExportDialog({
     setExporting(true);
     setError(null);
     try {
-      const exported = await exportDesktopSoloDockerArchive({
+      const run = () => exportDesktopSoloDockerArchive({
         admin_username: trimmedUser,
         admin_password: adminPassword,
         public_url: trimmedUrl,
       });
+      const exported = submit ? await submit(run, result => ({
+        kind: "exported", file_digest: desktopDigest(result.file_name), bytes: result.size_bytes,
+      })) : await run();
       if (exportRunIdRef.current !== runId || !isOpenRef.current) return;
       setResult(exported);
     } catch (err) {
@@ -220,6 +226,7 @@ export function SoloDockerExportDialog({
         aria-modal="true"
         aria-labelledby="solo-docker-export-title"
       >
+        {submit && !result && <p>{text("保存位置为这台电脑的 Crewden 导出目录。", "Saved in the Crewden exports folder on this computer.")}</p>}
         <h2 id="solo-docker-export-title" style={{ marginTop: 0 }}>
           {result
             ? text("Docker 迁移包已生成", "Docker migration package ready")

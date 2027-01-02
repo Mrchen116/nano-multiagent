@@ -1,3 +1,5 @@
+import { Session } from '@deepseek-ai/dsh-session-store';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
 import { evaluationApps } from './mcp-apps.js';
 import {
   capEvaluationOutput,
@@ -9,7 +11,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
-import { SESSION_FORMAT_VERSION, Session, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
+import { SESSION_FORMAT_VERSION, checkSessionLog, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence';
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -23,7 +25,7 @@ import type {} from '../owned-sessions.js';
 import type {} from '../knowledge/runtime.js';
 
 export const name = 'nano-dolphinbench-evaluation';
-export const inject = ['nanoKnowledge', 'nanoSessions', 'sessionPersistence', 'sessions', 'tools', 'llm', 'tokenMeter'];
+export const inject = ['nanoKnowledge', 'nanoSessions', 'sessionData', 'sessionPersistence', 'sessions', 'tools', 'llm', 'tokenMeter'];
 
 export interface DolphinBenchRuntimeConfig {
   socket: string;
@@ -150,12 +152,12 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     const sections = assembly.sections.filter(section =>
       !section.name.startsWith('tool:') || allowedForegroundTool(section.name.slice('tool:'.length)));
     sections.push({
-      name: 'nano-dolphinbench-direct-tools',
+      name: 'nano-dolphinbench-direct-tools', order: sections.length,
       text: 'Benchmark environment note: local workspace coding worker delegation (delegate_worker, subagent) is disabled here. Handle requests directly using your connected application tools and memory.',
     });
     if (!config.allowConversationSearch) {
       sections.push({
-        name: 'nano-dolphinbench-memory-only',
+        name: 'nano-dolphinbench-memory-only', order: sections.length,
         text: 'Evaluation ablation (memory-only): historical chat search tools (conversations, read_messages, search_messages, threads) are unavailable in this session. Use .nanoassistant/memory and inbox(action="read") for the current turn.',
       });
     }
@@ -389,7 +391,9 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
         const { events: prior } = await handle.read();
         if (!prior.length) return { rolledOver: false };
         const restored = snapshotSessionEvent({ type: 'session/end-seed', seq: SessionSeq(prior.length), time: timestamp, data: {} });
-        const native = Session.create(handle.id, [...prior, restored], handle.header);
+        const native = Session.fromData(new ArraySessionData(
+          checkSessionLog(handle.id, handle.header, [...prior, restored], undefined, 'snapshot'), ctx.sessionData,
+        ), {mode: 'restore'});
         const startIndex = prior[native.surface.nodes[0] ?? -1]?.type === 'system/message' ? 1 : 0;
         const nodes = native.surface.nodes.slice(startIndex);
         if (!nodes.length) return { rolledOver: false };
