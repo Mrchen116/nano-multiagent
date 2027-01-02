@@ -68,10 +68,18 @@ export class ModelPolicy extends Service {
   }
   /** Pending between-turn commands and fallback work block a safe update. */
   get busy(): boolean { return this.commands.size > 0 || this.fallback.busy; }
+  private mappedEffort(route: ModelRoute): string | undefined {
+    if (!route.reasoningEffort) return undefined;
+    const map = this.options.setup().effortMap(route.provider, route.model);
+    if (!map) return route.reasoningEffort;
+    // Preserve an unsupported persisted effort here without throwing or silently substituting
+    // so session attach, pending replay, and providersChanged stay isolated; agent/request rejects actual turns.
+    return Object.hasOwn(map, route.reasoningEffort) ? map[route.reasoningEffort] : route.reasoningEffort;
+  }
   private syncAgentRoute(agent: Agent): void {
     if (!this.configs.has(agent.id)) return;
     const route = this.route(agent);
-    const desired = toSelection({...route, reasoningEffort:this.options.setup().nativeEffort(route.provider,route.model,route.reasoningEffort)});
+    const desired = toSelection({...route, reasoningEffort: this.mappedEffort(route)});
     if (sameSelection(agent.model.current(), desired)) return;
     try {
       agent.model.select(desired);
@@ -147,13 +155,10 @@ export class ModelPolicy extends Service {
       let modelInfo: Awaited<ReturnType<Context['llm']['resolveModelInfo']>> | undefined;
       const resolveInfo = async () => (modelInfo ??= await this.host.llm.resolveModelInfo(request.provider, request.model, signal));
       if (route.reasoningEffort && request.provider === route.provider && request.model === route.model) {
-        const overrides = this.options.setup().effortMap(route.provider, route.model);
         const info = await resolveInfo();
-        if (overrides || info.reasoning) {
-          const allowed = this.allowedEfforts(route, info);
-          if (!allowed.includes(route.reasoningEffort)) {
-            throw new Error(`Unsupported reasoning effort "${route.reasoningEffort}" for ${route.provider}/${route.model}`);
-          }
+        const allowed = this.allowedEfforts(route, info);
+        if (!allowed.includes(route.reasoningEffort)) {
+          throw new Error(`Unsupported reasoning effort "${route.reasoningEffort}" for ${route.provider}/${route.model}`);
         }
       }
       // DSH seeds later steps from the previous request header, including our
