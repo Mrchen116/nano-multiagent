@@ -5,8 +5,9 @@
 - 编号沿革。原 PR [#1075](https://github.com/Mrchen116/nano-multiagent/pull/1075) 在 `23ff75d79` 完成验证。其间 [#1071](https://github.com/Mrchen116/nano-multiagent/pull/1071) 先合入并登记 1270。此单改为 1274，保留历史提交、当时的编号及证据路径。
 
 - validated_at: `c4180dd07`
-- effective_through: `e6e614e70`
-- executed_base: `493852b89` (origin/develop)。此前两轮分别基于 `2d16a620c`、`f9e5c221b`。
+- effective_through: `4882369bb`
+- executed_base: `0ebe7f484` (origin/develop)。此前分别基于 `2d16a620c`、`f9e5c221b`、`493852b89`。
+- 改号集成核对。相对 [原通过版本](https://github.com/Mrchen116/nano-multiagent/actions/runs/53257215783)，新基线按需补查桌面本机节点详情，未改变 PA 操作协议、权限和模型输入。归档及登记分离，保留两单。桌面范围与受托接手两文件 10 项、前端类型检查通过。
 - PR #1075 原草稿为 `6720d74c1`。A 复核至最终运行版本。B 的真实双端场景基于 `f0ba5ffdb`，之后的失权和回执更新分别在 `5c2dc721f` 复验。能力占用补测至 `2b2b3c223`，提炼草稿回归至 `c4180dd07`。下方各轮按当时版本保留，旧判断由本节和逐项表更新。
 - 维护者要求可以做的真实测，确实无法实测的才予以豁免。仅列明的外部条件适用。独审、可复现实测、真实工具、原生客户端升级及 CI 均不豁免。
 
