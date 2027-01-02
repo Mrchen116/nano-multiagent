@@ -2,7 +2,7 @@
 
 - **Change Unit**：`bugfix-1276-ios-capability-queue-generation`（Bugfix lite，关联 `#951`）
 - **基线提交（base）**：`7ef65066ddc48bf23fc363fd5f0055a0026a16ee`（`origin/develop`）
-- **受审版本（validated_at / effective_through）**：`f44a673cb9c790c09cf66a748ed1635839fa22cc`
+- **受审版本（validated_at / effective_through）**：`2c02e884e`
 - **整体结论（Final Verdict）**：`Approved`
 - **Delta-Spec 校对**：`no spec delta`（内部 iOS 单例状态与登出清理修复，不改变公开产品契约）
 
